@@ -785,6 +785,30 @@ async def test_sin_poder_crecer_ni_soltar_la_vision_pasa_al_preset_mayor() -> No
     assert request_state.runtime_worker_key == "llamacpp_mks/qwen3.8:27b::dual"
 
 
+@pytest.mark.asyncio
+async def test_un_worker_recien_cargado_por_debajo_crece_antes_de_la_peticion() -> None:
+    """2026-11-27: «extended» de ornith arrancó en 94 208 y la petición de
+    174 466 tokens se rechazó («the pool holds 94208») sin hacerlo crecer."""
+    from ocabra.core.inference.loading import _grow_for_request
+
+    mm = MagicMock()
+    mm.grow_context_back = AsyncMock()
+    state = SimpleNamespace(model_id="w", live_context={"n_ctx": 94208, "n_ctx_slot": 94208})
+
+    await _grow_for_request(mm, state, 174_466)
+    mm.grow_context_back.assert_awaited_once_with("w", required_tokens=174_466)
+
+    mm.grow_context_back.reset_mock()
+    await _grow_for_request(mm, state, 50_000)  # cabe: nada
+    await _grow_for_request(mm, SimpleNamespace(model_id="w", live_context=None), 174_466)
+    mm.grow_context_back.assert_not_awaited()
+
+    mm.grow_context_back = AsyncMock(side_effect=RuntimeError("no VRAM"))
+    with pytest.raises(HTTPException) as caught:
+        await _grow_for_request(mm, state, 174_466)
+    assert caught.value.status_code == 503
+
+
 # -- internal endpoint -----------------------------------------------------------
 
 

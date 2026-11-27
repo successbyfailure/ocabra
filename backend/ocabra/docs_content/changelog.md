@@ -16,6 +16,26 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.145.20 — 2026-11-27
+
+### Errores corregidos
+
+- **Una petición larga a un preset de dos GPUs recién cargado ya no se
+  rechaza con «the pool holds …».** Esos presets arrancan con menos contexto
+  del máximo, para dejar libre la reserva de whisper en la 3060, y crecen
+  cuando una petición lo necesita. Pero si se cargaban precisamente para esa
+  petición, la recibían con el contexto inicial: ornith-1.5:35b `extended`
+  devolvió 500 a una de 174 466 tokens con el pool en 94 208. Ahora crecen
+  antes de atenderla.
+- **Una petición que cabía justo en el contexto encogido ya no recibe un 400
+  `exceed_context_size_error` del motor.** Cuando un modelo tiene el contexto
+  reducido (por la visión) y la estimación de tokens queda cerca de lo que
+  admite ahora, se cuentan los tokens exactos para hacerlo crecer si de verdad
+  no cabe. La estimación se había quedado un 18 % corta: 120 745 frente a
+  142 268 reales.
+
+---
+
 ## 0.145.19 — 2026-11-27
 
 ### Errores corregidos

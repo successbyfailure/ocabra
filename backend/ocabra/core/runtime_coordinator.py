@@ -292,6 +292,11 @@ async def exact_prompt_tokens(model_manager: Any, profile: Any, body: dict[str, 
     return None
 
 
+# Below this factor of a shrunk worker's live context the estimate is trusted;
+# above it the prompt is counted exactly (the heuristic fell 18 % short).
+_LIVE_CONTEXT_ESTIMATE_MARGIN = 1.5
+
+
 def estimate_request_token_budget(
     body: dict[str, Any], *, default_output_reservation: int | None = None
 ) -> int:
@@ -989,6 +994,39 @@ async def plan_profile_runtime(
     # context than usual) is always on_demand — a one-off excursion outside
     # the steady-state configuration shouldn't become pinned/warm residency.
     worker_load_policy = state.load_policy.value if chosen.is_default else "on_demand"
+    live_effective_context = (
+        live_context_by_key.get(chosen.runtime_key)
+        if chosen.runtime_key is not None
+        and live_context_by_key.get(chosen.runtime_key, chosen.effective_context)
+        < chosen.effective_context
+        else None
+    )
+    if (
+        live_effective_context is not None
+        and required_tokens <= live_effective_context
+        and required_tokens * _LIVE_CONTEXT_ESTIMATE_MARGIN > live_effective_context
+    ):
+        # The worker is shrunk and the estimate lands just under what it holds
+        # now: the heuristic can fall short (2026-11-27: 120 745 estimated,
+        # 142 268 real, so nothing grew it and llama-server answered 400).
+        # Count exactly so the resolver grows it when it really is too small.
+        exacto = await exact_prompt_tokens(model_manager, profile, body)
+        if exacto is not None:
+            reserva_por_defecto = (
+                default_output_reservation
+                if default_output_reservation is not None
+                else settings.runtime_preset_default_output_reservation_tokens
+            )
+            medido_vivo = exacto + output_reservation(body, reserva_por_defecto)
+            logger.info(
+                "token_budget_measured_for_live_context",
+                profile_id=profile.profile_id,
+                estimated=required_tokens,
+                measured=medido_vivo,
+                live_context=live_effective_context,
+            )
+            required_tokens = max(required_tokens, medido_vivo)
+            medido = True
     return RuntimePlan(
         worker_key=worker_key,
         load_overrides=overrides,
@@ -1005,11 +1043,5 @@ async def plan_profile_runtime(
             chosen.effective_context,
             parallelism=chosen.parallelism,
         ),
-        live_effective_context=(
-            live_context_by_key.get(chosen.runtime_key)
-            if chosen.runtime_key is not None
-            and live_context_by_key.get(chosen.runtime_key, chosen.effective_context)
-            < chosen.effective_context
-            else None
-        ),
+        live_effective_context=live_effective_context,
     )

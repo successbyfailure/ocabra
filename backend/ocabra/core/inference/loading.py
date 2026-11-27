@@ -346,6 +346,7 @@ async def _ensure_worker_loaded(
     """
 
     async def _mark_runtime(state: ModelState) -> None:
+        await _grow_for_request(model_manager, state, required_tokens)
         marker = getattr(model_manager, "mark_runtime_request", None)
         if marker is None:
             return
@@ -384,6 +385,49 @@ async def _ensure_worker_loaded(
     state = await _do_ensure_loaded(model_manager, worker_key)
     await _mark_runtime(state)
     return state
+
+
+async def _grow_for_request(
+    model_manager: ModelManager, state: ModelState, required_tokens: int | None
+) -> None:
+    """Grow a worker that was just loaded below its maximum to fit the request.
+
+    The resolver only grows workers that were already loaded when it planned.
+    One loaded for this request (a two-GPU preset starts at a smaller context
+    to keep whisper's reserve on the 3060) got the request at that starting
+    size: 2026-11-27, ornith-1.5:35b's "extended" answered "request needs
+    174466 KV tokens but the pool holds 94208".
+    """
+    live = getattr(state, "live_context", None)
+    if not required_tokens or not isinstance(live, dict):
+        return
+    try:
+        current = int(live.get("n_ctx_slot") or live.get("n_ctx") or 0)
+    except (TypeError, ValueError):
+        return
+    if current <= 0 or required_tokens <= current:
+        return
+    grow = getattr(model_manager, "grow_context_back", None)
+    if grow is None:
+        return
+    try:
+        await grow(state.model_id, required_tokens=required_tokens)
+    except Exception as exc:  # noqa: BLE001 - the request then meets the real pool
+        logger.warning(
+            "live_context_grow_after_load_failed",
+            model_id=state.model_id,
+            required_tokens=required_tokens,
+            live_context=current,
+            error=str(exc),
+        )
+        raise _openai_error(
+            "The model loaded with a reduced context and could not grow to fit "
+            f"{required_tokens} tokens right now; retry shortly.",
+            "server_error",
+            code="context_temporarily_reduced",
+            status_code=503,
+            headers={"Retry-After": "5"},
+        ) from exc
 
 
 async def prepare_worker_state(

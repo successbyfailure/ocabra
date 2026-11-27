@@ -794,3 +794,64 @@ async def test_plan_reports_live_context_of_loaded_worker(monkeypatch, live_slot
     )
 
     assert plan.live_effective_context == expected
+
+
+@pytest.mark.asyncio
+async def test_cerca_del_contexto_encogido_se_cuenta_exacto(monkeypatch) -> None:
+    """2026-11-27: estimado 120 745 con 142 268 reales y el worker en 139 264;
+    sin contar exacto no se le hacía crecer y llama-server respondía 400."""
+    preset = _preset("extended", 262_144, default=False)
+    profile = SimpleNamespace(
+        profile_id="ornith-1.5:35b",
+        base_model_id="llamacpp_mks/ornith-1.5:35b",
+        load_overrides=None,
+        runtime_policy={"selection": "prefer_loaded"},
+        runtime_presets=[preset],
+    )
+    state = SimpleNamespace(
+        model_id=profile.base_model_id,
+        backend_type="llamacpp_mks",
+        status=SimpleNamespace(value="configured"),
+        load_policy=SimpleNamespace(value="warm"),
+        extra_config={},
+    )
+    loaded = SimpleNamespace(
+        model_id=f"{profile.base_model_id}::abc",
+        status=SimpleNamespace(value="loaded"),
+        extra_config={"_runtime": {"runtime_key": "runtime:extended"}},
+        live_context={"n_ctx": 139_264, "n_ctx_slot": 139_264},
+    )
+    manager = SimpleNamespace(
+        get_state=AsyncMock(return_value=state),
+        gpu_manager=SimpleNamespace(get_all_states=AsyncMock(return_value=[])),
+        list_states=AsyncMock(return_value=[state, loaded]),
+    )
+    monkeypatch.setattr(
+        "ocabra.core.runtime_coordinator.runtime_capacity_cache.resolve",
+        AsyncMock(
+            return_value=[
+                {
+                    "preset_key": "extended",
+                    "resolved": True,
+                    "fits": True,
+                    "effective_context": 262_144,
+                    "effective_parallelism": 4,
+                    "runtime_key": "runtime:extended",
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        "ocabra.core.runtime_coordinator.estimate_request_token_budget",
+        lambda body, default_output_reservation=None: 120_745,
+    )
+    exact = AsyncMock(return_value=142_268)
+    monkeypatch.setattr("ocabra.core.runtime_coordinator.exact_prompt_tokens", exact)
+
+    plan = await plan_profile_runtime(
+        profile, manager, {"messages": [{"role": "user", "content": "x"}], "max_tokens": 8}
+    )
+
+    exact.assert_awaited()
+    assert plan.required_tokens >= 142_268
+    assert plan.live_effective_context == 139_264
