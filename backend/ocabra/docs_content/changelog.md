@@ -16,6 +16,22 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.145.22 — 2026-11-27
+
+### Errores corregidos
+
+- **Las peticiones en streaming ya no reciben un error a mitad de respuesta
+  cuando el modelo se carga con poco contexto y no puede crecer al momento.**
+  En streaming, la respuesta ya ha empezado con un 200 cuando el modelo
+  termina de cargar, así que un fallo al crecer llegaba como un error dentro
+  del stream (500 en las estadísticas) en vez de como un 503 que se pueda
+  reintentar. Las causas habituales duran unos segundos: otra petición del
+  mismo cliente todavía en curso, u otra carga moviendo memoria en la
+  tarjeta. Ahora el servidor reintenta el crecimiento hasta cuatro veces,
+  cada 5 segundos, antes de rendirse.
+
+---
+
 ## 0.145.21 — 2026-11-27
 
 ### Errores corregidos

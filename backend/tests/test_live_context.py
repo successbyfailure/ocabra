@@ -786,7 +786,7 @@ async def test_sin_poder_crecer_ni_soltar_la_vision_pasa_al_preset_mayor() -> No
 
 
 @pytest.mark.asyncio
-async def test_un_worker_recien_cargado_por_debajo_crece_antes_de_la_peticion() -> None:
+async def test_un_worker_recien_cargado_por_debajo_crece_antes_de_la_peticion(monkeypatch) -> None:
     """2026-11-27: «extended» de ornith arrancó en 94 208 y la petición de
     174 466 tokens se rechazó («the pool holds 94208») sin hacerlo crecer."""
     from ocabra.core.inference.loading import _grow_for_request
@@ -803,10 +803,17 @@ async def test_un_worker_recien_cargado_por_debajo_crece_antes_de_la_peticion() 
     await _grow_for_request(mm, SimpleNamespace(model_id="w", live_context=None), 174_466)
     mm.grow_context_back.assert_not_awaited()
 
+    monkeypatch.setattr("ocabra.core.inference.loading._GROW_AFTER_LOAD_RETRY_S", 0)
+    # Lo pasajero (otra petición en curso, otra carga) se reintenta.
+    mm.grow_context_back = AsyncMock(side_effect=[RuntimeError("stayed busy"), None])
+    await _grow_for_request(mm, state, 174_466)
+    assert mm.grow_context_back.await_count == 2
+
     mm.grow_context_back = AsyncMock(side_effect=RuntimeError("no VRAM"))
     with pytest.raises(HTTPException) as caught:
         await _grow_for_request(mm, state, 174_466)
     assert caught.value.status_code == 503
+    assert mm.grow_context_back.await_count == 4
 
 
 # -- internal endpoint -----------------------------------------------------------

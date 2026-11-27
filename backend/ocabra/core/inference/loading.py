@@ -387,6 +387,10 @@ async def _ensure_worker_loaded(
     return state
 
 
+_GROW_AFTER_LOAD_ATTEMPTS = 4
+_GROW_AFTER_LOAD_RETRY_S = 5.0
+
+
 async def _grow_for_request(
     model_manager: ModelManager, state: ModelState, required_tokens: int | None
 ) -> None:
@@ -410,9 +414,21 @@ async def _grow_for_request(
     grow = getattr(model_manager, "grow_context_back", None)
     if grow is None:
         return
-    try:
-        await grow(state.model_id, required_tokens=required_tokens)
-    except Exception as exc:  # noqa: BLE001 - the request then meets the real pool
+    # Streaming requests already answered 200 when this runs: a failure here
+    # reaches the client as an error inside the stream, which it may not
+    # retry. The usual causes (another request of the same client still in
+    # flight, another load moving memory) clear in seconds, so retry first.
+    last: Exception | None = None
+    for attempt in range(_GROW_AFTER_LOAD_ATTEMPTS):
+        try:
+            await grow(state.model_id, required_tokens=required_tokens)
+            return
+        except Exception as exc:  # noqa: BLE001 - retried, then reported below
+            last = exc
+            if attempt + 1 < _GROW_AFTER_LOAD_ATTEMPTS:
+                await asyncio.sleep(_GROW_AFTER_LOAD_RETRY_S)
+    if last is not None:
+        exc = last
         logger.warning(
             "live_context_grow_after_load_failed",
             model_id=state.model_id,
