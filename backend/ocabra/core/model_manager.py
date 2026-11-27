@@ -5446,13 +5446,35 @@ class ModelManager:
             return target <= current
         share = (target - current) / (nominal_ctx - current)
         current_mb = self._worker_vram_by_gpu(state)
+        # A projector loaded since the shrink is in the worker's footprint but
+        # not in the nominal one: without discounting it, growing looked cheaper.
+        vision_mb = {int(g): int(mb) for g, mb in (live.get("vision_mb") or {}).items()}
         for gpu_key, nominal_mb in (live.get("nominal_vram_mb") or {}).items():
             gpu = int(gpu_key)
-            needed = max(0, int(nominal_mb) - int(current_mb.get(gpu, 0))) * share
+            kv_now = int(current_mb.get(gpu, 0)) - vision_mb.get(gpu, 0)
+            needed = max(0, int(nominal_mb) - kv_now) * share
             free = int(await self._gpu_manager.get_physical_free_vram(gpu))
             if needed > free:
                 return False
         return True
+
+    @staticmethod
+    def _partial_grow_target(state: ModelState, required_tokens: int | None) -> int | None:
+        """Pool size (``n_ctx``) that gives each slot ``required_tokens``, rounded
+        up to 4096, when it lies between the live and the nominal context."""
+        live = state.live_context or {}
+        current = int(live.get("n_ctx") or 0)
+        nominal = int((live.get("nominal") or {}).get("n_ctx") or 0)
+        if not required_tokens or current <= 0 or nominal <= current:
+            return None
+        per_slot = int(live.get("n_ctx_slot") or current)
+        # Separate (non-unified) KV: each slot holds n_ctx / n_parallel.
+        ratio = current / per_slot if per_slot > 0 else 1.0
+        step = 4096
+        target = -(-int(required_tokens * ratio) // step) * step
+        if target <= current or target >= nominal:
+            return None
+        return target
 
     async def _return_to_initial(self, model_id: str) -> None:
         """Back to the starting context after a request took the worker higher,
@@ -5606,13 +5628,22 @@ class ModelManager:
         await self.unload(model_id, reason="vision_release")
         return True
 
-    async def grow_context_back(self, model_id: str) -> ModelState:
+    async def grow_context_back(
+        self, model_id: str, required_tokens: int | None = None
+    ) -> ModelState:
         """Give a shrunk worker its loaded context back, making room if needed.
 
         Called when a request needs more than the reduced context. If the GPUs
         no longer have the room it gave up, the usual last-resort eviction frees
         it (the models that moved in meanwhile go, as they would for a load),
         all under the load gate so it does not race other loads.
+
+        With ``required_tokens``, when the full context does not fit but the
+        request's does, the worker grows only that far and nothing is evicted.
+        2026-11-27: ornith-1.5:35b shrank from 229k to 143k to load its vision
+        projector, and with the projector in it the 3090 could never hold the
+        229k again; a 143 688-token conversation with an image got a 503 on
+        every retry although ~147k fit.
         """
         state = self._states.get(model_id)
         if state is None:
@@ -5632,7 +5663,18 @@ class ModelManager:
                 )
             if state.live_context is None:
                 return state
-            for gpu_idx, missing_mb in (await self._missing_vram_to_grow(state)).items():
+            missing = await self._missing_vram_to_grow(state)
+            partial = self._partial_grow_target(state, required_tokens) if missing else None
+            if partial is not None and await self._room_to_grow_to(state, partial):
+                logger.info(
+                    "live_context_grow_partial",
+                    model_id=model_id,
+                    context=partial,
+                    required_tokens=required_tokens,
+                    missing_mb=missing,
+                )
+                return await self.resize_context(model_id, context=partial)
+            for gpu_idx, missing_mb in missing.items():
                 logger.info(
                     "live_context_grow_back_evicting",
                     model_id=model_id,

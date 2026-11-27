@@ -1194,6 +1194,51 @@ async def test_el_paso_ajusta_los_perfiles_del_nodo():
     assert b'"temperature": 1.0' in patched[0][2]
 
 
+async def test_el_nombre_publico_sirve_en_el_pod_el_backend_de_aqui():
+    """2026-11-27: llama_cpp/ornith-1.5:35b se registró antes en el pod y se
+    quedó con el nombre; la medida «llamacpp_mks» de ornith fue la de llama.cpp."""
+    from ocabra.core.cloud import preload
+
+    calls = []
+
+    async def proxy_get(peer, path, headers=None, timeout=None):  # noqa: ASYNC109
+        calls.append(("GET", path))
+        if path.startswith("/ocabra/logical-models/"):
+            return httpx.Response(200, json={"defaultBackend": "llama_cpp"})
+        return httpx.Response(200, json=[])
+
+    async def proxy_raw(peer, method, path, content, headers=None):
+        calls.append((method, path, content))
+        return httpx.Response(200, json={})
+
+    fm = SimpleNamespace(proxy_get=proxy_get, proxy_raw=proxy_raw)
+    steps = preload.with_defaults_step([{"kind": "load"}], None, None, "llamacpp_mks")
+    item = {
+        "model_id": "llamacpp_mks/ornith-1.5:35b",
+        "node_model_id": "llamacpp_mks/ornith-1.5:35b",
+        "steps": steps,
+        "step": 0,
+    }
+    assert await preload._start_step(fm, SimpleNamespace(), item, {}, ("p", "m")) is True
+    assert ("GET", "/ocabra/logical-models/ornith-1.5:35b") in calls
+    patch_call = next(c for c in calls if c[0] == "PATCH")
+    assert patch_call[1] == "/ocabra/logical-models/ornith-1.5:35b"
+    assert b'"defaultBackend": "llamacpp_mks"' in patch_call[2]
+
+    # Si ya es el bueno, no se toca.
+    calls.clear()
+
+    async def proxy_get_ok(peer, path, headers=None, timeout=None):  # noqa: ASYNC109
+        if path.startswith("/ocabra/logical-models/"):
+            return httpx.Response(200, json={"defaultBackend": "llamacpp_mks"})
+        return httpx.Response(200, json=[])
+
+    fm.proxy_get = proxy_get_ok
+    item["step"] = 0
+    await preload._start_step(fm, SimpleNamespace(), item, {}, ("p", "m"))
+    assert not [c for c in calls if c[1].startswith("/ocabra/logical-models/")]
+
+
 @requires_db
 async def test_se_toman_los_valores_del_perfil_de_aqui(our_model):
     from ocabra.core.cloud.preload import hub_request_defaults

@@ -16,6 +16,31 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.145.18 — 2026-11-27
+
+### Errores corregidos
+
+- **Una conversación larga a un modelo con la visión cargada ya no recibe
+  `503 context_temporarily_reduced` una y otra vez.** Para cargar el proyector
+  de visión, el modelo encoge su contexto (ornith-1.5:35b pasa de 229 376 a
+  143 360 tokens). Cuando llegaba una petición más larga que eso, el servidor
+  solo sabía devolver el modelo al contexto completo. Con el proyector dentro
+  ese contexto no cabe en la tarjeta, así que, si la petición también llevaba
+  imágenes y no se podía descargar la visión, cada reintento daba el mismo
+  503. Ahora el modelo crece solo hasta lo que necesita la petición, si cabe,
+  y no expulsa nada para ello; en ornith, hasta unos 147 000 tokens con la
+  visión cargada.
+- **Benchmarks: BFCL puntúa los modelos pedidos con su backend**
+  (`llama_cpp/gemma4:26b`). Generaba los 400 casos y después la puntuación
+  fallaba («El runner terminó con código 1»). BFCL, al deshacer el nombre del
+  directorio de resultados, convertía cada `_` en `/`.
+- **Benchmarks en pod: el nombre del modelo mide el mismo backend que en el
+  hub.** Al copiar al pod dos backends del mismo modelo, el nombre a secas se
+  lo quedaba el primero que se registraba. En la batería del 27/11,
+  `ornith-1.5:35b` midió llama.cpp en vez de `llamacpp_mks`.
+
+---
+
 ## 0.145.17 — 2026-11-27
 
 ### Cambios

@@ -140,7 +140,9 @@ async def resolve_profile_runtime_plan(
         and plan.required_tokens > live_effective_context
     ):
         try:
-            await model_manager.grow_context_back(plan.worker_key)
+            grown = await model_manager.grow_context_back(
+                plan.worker_key, required_tokens=plan.required_tokens
+            )
         except Exception as exc:  # noqa: BLE001 - any failure leaves it small
             logger.warning(
                 "live_context_regrow_failed",
@@ -166,7 +168,14 @@ async def resolve_profile_runtime_plan(
                     status_code=503,
                     headers={"Retry-After": "5"},
                 ) from exc
-        live_effective_context = None
+        else:
+            # Grown only as far as this request needs: the rest stays reduced.
+            live = getattr(grown, "live_context", None)
+            live_effective_context = (
+                int(live.get("n_ctx_slot") or live.get("n_ctx"))
+                if isinstance(live, dict) and (live.get("n_ctx_slot") or live.get("n_ctx"))
+                else None
+            )
     effective_context = plan.effective_context
     if live_effective_context is not None and effective_context is not None:
         effective_context = min(effective_context, live_effective_context)

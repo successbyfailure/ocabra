@@ -402,6 +402,69 @@ async def test_grow_back_evicts_what_took_the_room(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_grow_back_only_as_far_as_the_request_when_full_does_not_fit(monkeypatch) -> None:
+    """2026-11-27: ornith con el proyector cargado no volvía nunca a 229k y una
+    conversación de 143 688 tokens recibía 503 aunque cabían ~147k."""
+    mm, state, _, ctx, free_mb = _elastic_manager(monkeypatch)
+    await mm._try_shrink_for_space(state.model_id, 1, 2500)  # now 65k
+    mm._evict_last_resort_for_space = AsyncMock()
+    # Full growth needs 1500/3000 MB; only 500/1000 are free.
+    free_mb.update({0: -1000, 1: -2000})
+
+    grown = await mm.grow_context_back(state.model_id, required_tokens=100_000)
+
+    assert ctx["n"] == 102400  # 100k rounded up to 4096
+    assert grown.live_context["n_ctx"] == 102400
+    mm._evict_last_resort_for_space.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_grow_back_still_evicts_when_not_even_the_request_fits(monkeypatch) -> None:
+    mm, state, _, ctx, free_mb = _elastic_manager(monkeypatch)
+    await mm._try_shrink_for_space(state.model_id, 1, 2500)
+
+    async def evict(requesting, gpu_idx, needed):
+        free_mb[gpu_idx] += needed
+        return needed
+
+    mm._evict_last_resort_for_space = AsyncMock(side_effect=evict)
+    free_mb.update({0: -1500, 1: -3000})  # nothing free at all
+
+    await mm.grow_context_back(state.model_id, required_tokens=100_000)
+
+    assert mm._evict_last_resort_for_space.await_count >= 1
+    assert ctx["n"] == 262144
+
+
+def test_partial_target_follows_per_slot_kv() -> None:
+    state = _state(
+        live_context={
+            "n_ctx": 65536,
+            "n_ctx_slot": 16384,
+            "n_parallel": 4,
+            "nominal": {"n_ctx": 262144},
+        }
+    )
+    # Separate KV per slot: 20k per slot is an 80k pool, rounded to 4096.
+    assert ModelManager._partial_grow_target(state, 20_000) == 81920
+    assert ModelManager._partial_grow_target(state, 70_000) is None  # past nominal
+    assert ModelManager._partial_grow_target(state, None) is None
+
+
+@pytest.mark.asyncio
+async def test_request_uses_the_partially_grown_context() -> None:
+    mm = MagicMock()
+    mm.grow_context_back = AsyncMock(
+        return_value=SimpleNamespace(live_context={"n_ctx": 102400, "n_ctx_slot": 102400})
+    )
+    request_state = SimpleNamespace()
+    with patch("ocabra.core.inference.resolution.plan_profile_runtime", AsyncMock(return_value=_plan())):
+        await resolve_profile_runtime_plan(MagicMock(), mm, {}, request_state=request_state)
+
+    assert request_state.runtime_effective_context == 102400
+
+
+@pytest.mark.asyncio
 async def test_idle_regrow_only_when_there_is_room(monkeypatch) -> None:
     mm, state, _, ctx, free_mb = _elastic_manager(monkeypatch)
     await mm._try_shrink_for_space(state.model_id, 1, 2500)
@@ -639,7 +702,9 @@ async def test_request_larger_than_live_context_grows_worker_back() -> None:
     with patch("ocabra.core.inference.resolution.plan_profile_runtime", AsyncMock(return_value=_plan())):
         await resolve_profile_runtime_plan(MagicMock(), mm, {}, request_state=request_state)
 
-    mm.grow_context_back.assert_awaited_once_with("llamacpp_mks/qwen3.8:27b::abc")
+    mm.grow_context_back.assert_awaited_once_with(
+        "llamacpp_mks/qwen3.8:27b::abc", required_tokens=100_000
+    )
     assert request_state.runtime_effective_context == 262144
 
 

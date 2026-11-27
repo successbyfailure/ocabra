@@ -419,6 +419,30 @@ async def replication_rows(
     return out
 
 
+async def hub_default_backend(session_factory: Any, model_row: Any) -> str | None:
+    """*model_row*'s backend if it is the one our public name serves, else ``None``.
+
+    The pod makes the first deployment of a model it registers the default
+    for its name. A battery measuring ``llama_cpp/ornith-1.5:35b`` before
+    ``ornith-1.5:35b`` left the plain name on llama.cpp in the pod, so the
+    "llamacpp_mks" measurement was llama.cpp's again (2026-11-27).
+    """
+    from ocabra.db.model_config import LogicalModel
+
+    key = getattr(model_row, "model_key", None)
+    if session_factory is None or not key:
+        return None
+    try:
+        async with session_factory() as session:
+            logical = await session.get(LogicalModel, key)
+    except Exception:  # noqa: BLE001 — sin esto el pod sigue su propio orden
+        return None
+    backend = str(getattr(model_row, "backend_type", "") or "")
+    if logical is None or not backend or logical.default_backend != backend:
+        return None
+    return backend
+
+
 async def hub_request_defaults(session_factory: Any, model_id: str) -> dict[str, Any] | None:
     """The ``request_defaults`` our profile for *model_id* has, if any.
 
@@ -491,9 +515,10 @@ def with_defaults_step(
     steps: list[dict[str, Any]],
     defaults: dict[str, Any] | None,
     preset: dict[str, Any] | None = None,
+    default_backend: str | None = None,
 ) -> list:
     """*steps* plus setting the node's profiles up like ours, before loading."""
-    if not defaults and not preset:
+    if not defaults and not preset and not default_backend:
         return steps
     step = {
         "kind": "defaults",
@@ -501,6 +526,8 @@ def with_defaults_step(
         "ensure_preset": preset,
         "label": "valores por defecto",
     }
+    if default_backend:
+        step["default_backend"] = default_backend
     load = next((i for i, s in enumerate(steps) if s.get("kind") == "load"), len(steps))
     return [*steps[:load], step, *steps[load:]]
 
@@ -668,6 +695,18 @@ async def _start_step(fm: Any, peer: Any, item: dict, tasks: dict, key: tuple) -
         # request_defaults: sin esto un pod mide con los del llama-server
         # (las suites que no fijan muestreo salían con otro distinto).
         model_id = item["node_model_id"]
+        wanted = step.get("default_backend")
+        if wanted and "/" in model_id:
+            # Que el nombre público sirva en el pod el mismo backend que aquí,
+            # aunque otro despliegue del modelo se registrara antes.
+            key = model_id.split("/", 1)[1]
+            current = await fm.proxy_get(peer, f"/ocabra/logical-models/{key}")
+            if current.status_code == 200 and (current.json() or {}).get(
+                "defaultBackend"
+            ) not in (None, wanted):
+                await _node_json(
+                    fm, peer, "PATCH", f"/ocabra/logical-models/{key}", {"defaultBackend": wanted}
+                )
         resp = await fm.proxy_get(peer, f"/ocabra/models/{model_id}/profiles")
         if resp.status_code >= 400:
             raise CloudError(f"No se pudieron leer los perfiles: {resp.text[:200]}", 502)
@@ -912,6 +951,7 @@ async def _drive_item(fm: Any, peer: Any, active: dict, tasks: dict) -> None:
                     if backend is None
                     else None,
                     pod_preset(row) if (backend or str(row.backend_type)) != "ollama" else None,
+                    await hub_default_backend(fm.session_factory, row) if backend is None else None,
                 )
             if active.get("load") is False:
                 # «Solo descargar»: on the node, ready, loaded when asked for.

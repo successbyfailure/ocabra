@@ -151,7 +151,7 @@ def main() -> int:
     )
 
     model = args.models
-    MODEL_CONFIG_MAPPING[model] = ModelConfig(
+    MODEL_CONFIG_MAPPING[model] = config = ModelConfig(
         model_name=model,
         display_name=model,
         url="",
@@ -165,6 +165,11 @@ def main() -> int:
         # «nombre de función incorrecto» (simple, java y multiple).
         underscore_to_dot=True,
     )
+    # Al puntuar, BFCL saca el nombre del directorio de resultados, donde «/»
+    # pasó a «_», y lo deshace cambiando cada «_» por «/»: un backend como
+    # llama_cpp/gemma4:26b volvía como «llama/cpp/gemma4:26b» y la evaluación
+    # moría con KeyError tras generar los 400 casos (2026-11-27).
+    MODEL_CONFIG_MAPPING.setdefault(model.replace("_", "/"), config)
     result_dir = f"ocabra_bfcl_raw_{_safe_model(model)}"
     score_dir = f"ocabra_bfcl_scores_{_safe_model(model)}"
     categories = [item.strip() for item in args.categories.split(",") if item.strip()]
