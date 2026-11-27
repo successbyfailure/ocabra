@@ -751,6 +751,40 @@ async def test_si_el_sitio_lo_tiene_el_proyector_se_recarga_en_vez_de_503() -> N
     assert plan is not None
 
 
+@pytest.mark.asyncio
+async def test_sin_poder_crecer_ni_soltar_la_vision_pasa_al_preset_mayor() -> None:
+    """2026-11-27: ornith encogido en la 3090 por una imagen daba 503 para
+    siempre aunque su preset «extended» (3060 + 3090) cabía con la visión."""
+    mm = MagicMock()
+    mm.grow_context_back = AsyncMock(side_effect=RuntimeError("no VRAM"))
+    mm.release_vision_by_reload = AsyncMock(return_value=False)
+    profile = SimpleNamespace(
+        runtime_presets=[
+            SimpleNamespace(preset_key="normal", enabled=True),
+            SimpleNamespace(preset_key="extended", enabled=True),
+        ]
+    )
+    extended = _plan(
+        worker_key="llamacpp_mks/qwen3.8:27b::dual",
+        preset_key="extended",
+        live_effective_context=None,
+    )
+
+    async def planner(_profile, _mm, body):
+        if (body or {}).get("ocabra", {}).get("context_preset") == "extended":
+            return extended
+        return _plan(preset_key="normal")
+
+    request_state = SimpleNamespace()
+    with patch("ocabra.core.inference.resolution.plan_profile_runtime", side_effect=planner):
+        plan = await resolve_profile_runtime_plan(
+            profile, mm, {"messages": []}, request_state=request_state
+        )
+
+    assert plan is extended
+    assert request_state.runtime_worker_key == "llamacpp_mks/qwen3.8:27b::dual"
+
+
 # -- internal endpoint -----------------------------------------------------------
 
 

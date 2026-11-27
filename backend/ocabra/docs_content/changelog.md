@@ -16,6 +16,20 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.145.19 — 2026-11-27
+
+### Errores corregidos
+
+- **Un modelo encogido por la visión pasa a su preset más grande en vez de
+  dar 503.** Si el modelo cargado no puede volver a crecer (el proyector de
+  visión ocupa el sitio y la petición trae imágenes, así que no se puede
+  quitar), la petición pasa a otro preset que sí la cubra. En ornith-1.5:35b
+  es `extended`, repartido entre las dos GPUs, que con la visión cargada llega
+  a 262 144 tokens. Antes se elegía siempre el preset ya cargado y se
+  respondía 503 a cada reintento.
+
+---
+
 ## 0.145.18 — 2026-11-27
 
 ### Errores corregidos

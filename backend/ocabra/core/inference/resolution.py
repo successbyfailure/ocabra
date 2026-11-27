@@ -103,6 +103,49 @@ async def resolve_model(
     return resolved_id, resolved_state
 
 
+async def _larger_preset_plan(
+    profile: ModelProfile,
+    model_manager: ModelManager,
+    request_body: dict | None,
+    plan: RuntimePlan,
+) -> RuntimePlan | None:
+    """Plan of another preset that holds *plan*'s request at its full context.
+
+    For a loaded worker whose context was shrunk in place (for a vision
+    projector) and cannot grow back: the smallest other preset whose own
+    worker is not shrunk too. ``None`` if there is none.
+
+    2026-11-27: ornith-1.5:35b, shrunk on the 3090 to 143k by an image,
+    answered 503 to a 143 688-token conversation for good although its
+    "extended" preset (3060 + 3090) holds 262k with the projector.
+    """
+    body = dict(request_body or {})
+    extension = body.get("ocabra") if isinstance(body.get("ocabra"), dict) else {}
+    best: RuntimePlan | None = None
+    for preset in getattr(profile, "runtime_presets", None) or []:
+        key = getattr(preset, "preset_key", None)
+        if not getattr(preset, "enabled", False) or not key or key == plan.preset_key:
+            continue
+        try:
+            candidate = await plan_profile_runtime(
+                profile,
+                model_manager,
+                {**body, "ocabra": {**extension, "context_preset": key}},
+            )
+        except Exception:  # noqa: BLE001 - a preset that does not fit is no option
+            continue
+        if (
+            candidate.worker_key == plan.worker_key
+            or candidate.live_effective_context is not None
+            or candidate.effective_context is None
+            or (plan.required_tokens or 0) > candidate.effective_context
+        ):
+            continue
+        if best is None or candidate.effective_context < (best.effective_context or 0):
+            best = candidate
+    return best
+
+
 async def resolve_profile_runtime_plan(
     profile: ModelProfile,
     model_manager: ModelManager,
@@ -157,7 +200,23 @@ async def resolve_profile_runtime_plan(
             # full context) instead of a 503 that the client retries forever:
             # 2026-11-16, ornith-1.5:35b answered 11 consecutive 503s after one
             # image shrank it from 229k to 143k.
+            larger = None
             if await model_manager.release_vision_by_reload(plan.worker_key, request_body):
+                live_effective_context = None
+            elif (
+                larger := await _larger_preset_plan(profile, model_manager, request_body, plan)
+            ) is not None:
+                # The loaded preset was chosen for its nominal context, which the
+                # shrunk worker no longer has; another preset (ornith's
+                # "extended", over both GPUs) holds it with the projector.
+                logger.info(
+                    "live_context_moved_to_larger_preset",
+                    worker_key=plan.worker_key,
+                    from_preset=plan.preset_key,
+                    to_preset=larger.preset_key,
+                    required_tokens=plan.required_tokens,
+                )
+                plan = larger
                 live_effective_context = None
             else:
                 raise _openai_error(
