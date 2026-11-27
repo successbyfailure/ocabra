@@ -568,6 +568,53 @@ def _probe_vision_mb(policy: dict, preset_key: str) -> dict[str, int] | None:
         return None
 
 
+def _vision_context(policy: dict, preset_key: str) -> int | None:
+    """Context the preset keeps once its on-demand projector is loaded (probe)."""
+    probes = policy.get("context_probe") if isinstance(policy, dict) else None
+    probe = probes.get(preset_key) if isinstance(probes, dict) else None
+    vision = probe.get("vision") if isinstance(probe, dict) else None
+    value = vision.get("max_context_with_vision") if isinstance(vision, dict) else None
+    try:
+        return int(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _vision_capable(
+    candidates: list[ResolvedRuntimePreset],
+    policy: dict,
+    body: dict[str, Any],
+    required_tokens: int,
+) -> list[ResolvedRuntimePreset]:
+    """With images, the presets that still hold the request with the projector.
+
+    Loading the projector shrinks the context in place (``make_room_for_vision``):
+    ornith-1.5:35b's "normal" drops from 229k to ~143k on the 3090, so a
+    170k-token request with an image was planned there and llama-server
+    refused it (2026-11-27), while "extended" (3060 + 3090) keeps 262k.
+    Presets without probe data keep their nominal context. If none qualifies,
+    the list is returned unchanged and the engine has the last word.
+    """
+    from ocabra.backends.llama_cpp_backend import LlamaCppBackend
+
+    if not LlamaCppBackend._contains_image(body.get("messages") or body.get("input") or []):
+        return candidates
+    capable = [
+        item
+        for item in candidates
+        if (_vision_context(policy, item.preset_key) or item.effective_context)
+        >= required_tokens
+    ]
+    if capable and len(capable) < len(candidates):
+        logger.info(
+            "runtime_plan_vision_capacity",
+            required_tokens=required_tokens,
+            kept=[item.preset_key for item in capable],
+            dropped=[item.preset_key for item in candidates if item not in capable],
+        )
+    return capable or candidates
+
+
 def multi_gpu_launch_context(
     max_context: int,
     probe: dict,
@@ -839,7 +886,7 @@ async def plan_profile_runtime(
         reason = "explicit"
     else:
         selected = select_runtime_preset(
-            candidates,
+            _vision_capable(candidates, policy, body, required_tokens),
             required_tokens=required_tokens,
             loaded_runtime_keys=loaded_keys,
             selection=str(policy.get("selection", "prefer_loaded")),

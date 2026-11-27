@@ -855,3 +855,36 @@ async def test_cerca_del_contexto_encogido_se_cuenta_exacto(monkeypatch) -> None
     exact.assert_awaited()
     assert plan.required_tokens >= 142_268
     assert plan.live_effective_context == 139_264
+
+
+def test_con_imagen_se_elige_por_el_contexto_que_queda_con_la_vision() -> None:
+    """2026-11-27: una petición de 170k con imagen se planificó en «normal»
+    (229k sin visión, ~147k con ella) y llama-server la rechazó; «extended»
+    (3060 + 3090) guarda 262k con la visión cargada."""
+    from ocabra.core.runtime_coordinator import _vision_capable
+    from ocabra.core.runtime_presets import ResolvedRuntimePreset
+
+    def preset(key, ctx):
+        return ResolvedRuntimePreset(
+            preset_key=key, effective_context=ctx, parallelism=4, kv_cache_dtype="q8",
+            placement_policy="forced", gpu_indices=(), enabled=True,
+            is_default=key == "normal", priority=100, runtime_key=key,
+        )  # fmt: skip
+
+    candidates = [preset("normal", 229_376), preset("extended", 262_144)]
+    policy = {
+        "context_probe": {
+            "normal": {"vision": {"max_context_with_vision": 147_456}},
+            "extended": {"vision": {"max_context_with_vision": 262_144}},
+        }
+    }
+    image = {"messages": [{"role": "user", "content": [{"type": "image_url"}]}]}
+    text = {"messages": [{"role": "user", "content": "hola"}]}
+
+    assert [p.preset_key for p in _vision_capable(candidates, policy, image, 170_000)] == [
+        "extended"
+    ]
+    assert _vision_capable(candidates, policy, image, 100_000) == candidates
+    assert _vision_capable(candidates, policy, text, 170_000) == candidates
+    # Si ninguno vale, se deja como estaba.
+    assert _vision_capable(candidates, policy, image, 300_000) == candidates

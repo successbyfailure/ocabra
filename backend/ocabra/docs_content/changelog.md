@@ -16,6 +16,20 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.145.21 — 2026-11-27
+
+### Errores corregidos
+
+- **Una petición con imágenes se planifica con el contexto que el modelo
+  conserva con la visión cargada.** Cargar el proyector de visión encoge el
+  contexto (ornith-1.5:35b `normal` pasa de 229k a unos 147k). Una
+  conversación de 170 000 tokens con una imagen se mandaba a `normal` y el
+  motor la rechazaba con `400 exceed_context_size_error`. Ahora va al preset
+  que la cubre con la visión cargada, en ornith `extended` (3060 + 3090,
+  262 144 tokens).
+
+---
+
 ## 0.145.20 — 2026-11-27
 
 ### Errores corregidos
