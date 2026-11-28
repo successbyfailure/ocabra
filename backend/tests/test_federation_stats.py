@@ -93,6 +93,34 @@ async def test_decision_and_forced_node_are_recorded(_ctx, monkeypatch):
     assert exc.value.status_code == 503 and exc.value.headers["Retry-After"] == "15"
 
 
+async def test_un_modelo_auxiliar_de_la_suite_no_se_fija_al_nodo(_ctx, monkeypatch):
+    """2026-11-28: Escriba en un pod pedía al pod los embeddings
+    (qwen3-embedding:0.6b), que no los tiene, recibía 503 y no puntuaba."""
+    import ocabra.core.model_manager as mm_module
+    from tests.test_federation_proxy import _FakeModelStatus
+
+    monkeypatch.setattr(mm_module, "ModelStatus", _FakeModelStatus)
+    pod = _make_peer(peer_id="p1", name="pod", models=[{"model_id": "llamacpp_mks/m", "status": "loaded"}])
+    fm = _make_fm_with_peers(pod)
+    mm = _FakeModelManager({
+        "llamacpp_mks/m": _FakeModelState(model_id="llamacpp_mks/m", status="configured"),
+        "emb": _FakeModelState(model_id="emb", status="loaded"),
+    })
+    # El modelo medido sigue fijado al pod.
+    _ctx.update(force_node="pod", force_strict=True)
+    assert await resolve_federated("llamacpp_mks/m", mm, fm) == ("remote", pod)
+    # El auxiliar, que el pod no ofrece, se sirve donde esté (aquí).
+    _ctx.clear()
+    _ctx.update(force_node="pod", force_strict=True)
+    assert await resolve_federated("emb", mm, fm) == ("local", None)
+    assert _ctx["auxiliary_for"] == "pod" and _ctx["force_strict"] is False
+    # Un pod que aún no ha mandado su catálogo mantiene la fijación.
+    empty = _make_peer(peer_id="p3", name="nuevo", models=[])
+    _ctx.clear()
+    _ctx.update(force_node="nuevo", force_strict=True)
+    assert await resolve_federated("emb", mm, _make_fm_with_peers(empty)) == ("remote", empty)
+
+
 def test_collector_fields():
     pod = SimpleNamespace(peer_id="p1", name="pod", remote_node_id="pod-node")
     fm = SimpleNamespace(get_all_peers=lambda: [pod])

@@ -68,6 +68,30 @@ def note_federation(**fields: Any) -> None:
         info.update({k: v for k, v in fields.items() if v is not None})
 
 
+def _auxiliary_for_pinned(peer: Any, model_id: str, requested: str) -> bool:
+    """Whether a request pinned to *peer* asks for a model the peer does not offer.
+
+    Only for the URL pin (``/_node/<nodo>/``, the benchmarks), and only when the
+    peer has reported its catalog: an empty one (old heartbeat) keeps the pin.
+    """
+    if not (federation_request_info.get() or {}).get("force_strict"):
+        return False
+    models = getattr(peer, "models", None) or []
+    if not models:
+        return False
+    names = {model_id, requested}
+    for entry in models:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("model_id") in names or names & set(entry.get("profiles") or []):
+            return False
+        # ``<backend>/<key>``: a node lists the deployment; a request may name the key.
+        key = str(entry.get("model_id") or "").split("/", 1)[-1]
+        if key and key in names:
+            return False
+    return True
+
+
 def note_federation_fallback(peer: Any = None, detail: Any = None) -> None:
     """A peer was chosen but failed: the request is being served here instead.
 
@@ -1586,6 +1610,7 @@ async def resolve_federated(
             used to run before the group check, so a model warm on a peer was
             served to anyone. ``None`` skips the check (internal callers).
     """
+    original_model_id = model_id
     from fastapi import HTTPException
 
     from ocabra.core.model_manager import ModelStatus
@@ -1702,6 +1727,7 @@ async def resolve_federated(
     # Playground — not a routing strategy. A request that came from a peer is
     # never forwarded again, forced or not.
     forced = (federation_request_info.get() or {}).get("force_node")
+    requested_name = original_model_id
     if forced and federation_hop.get() is None:
         if str(forced).strip().lower() in LOCAL_NODE_NAMES:
             if local_known:
@@ -1717,11 +1743,23 @@ async def resolve_federated(
                 ),
                 None,
             )
-            if peer is not None:
+            if peer is not None and _auxiliary_for_pinned(peer, model_id, requested_name):
+                # The suite's helper (Escriba's embeddings, a judge…), not the
+                # measured model: the pinned node does not have it, so it is
+                # served wherever it is. 2026-11-28: Escriba on a pod asked the
+                # pod for qwen3-embedding:0.6b, got a 503 and scored nothing.
+                info = federation_request_info.get()
+                if info is not None:
+                    info.pop("force_node", None)
+                    info["force_strict"] = False
+                note_federation(auxiliary_for=str(forced)[:64])
+                forced = None
+            elif peer is not None:
                 _decide("remote", "forced", model_id, peer)
                 return ("remote", peer)
-        note_federation(forced_unavailable=str(forced)[:64])
-        if (federation_request_info.get() or {}).get("force_strict"):
+        if forced:
+            note_federation(forced_unavailable=str(forced)[:64])
+        if forced and (federation_request_info.get() or {}).get("force_strict"):
             raise HTTPException(
                 status_code=503,
                 detail={

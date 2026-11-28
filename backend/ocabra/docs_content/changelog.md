@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.146.1 — 2026-11-28
+
+### Errores corregidos
+
+- **Escriba vuelve a puntuar cuando mide en un nodo de la federación o en un
+  pod.** Las peticiones fijadas a un nodo por URL (`/_node/<nodo>/`) se
+  servían solo en ese nodo, también las de los modelos auxiliares de la
+  prueba, como los embeddings `qwen3-embedding:0.6b` con los que Escriba
+  compara las afirmaciones. El pod no los tiene, así que esas peticiones
+  fallaban y desde el 27/11 Escriba salía sin cobertura ni precisión. Ahora,
+  si el nodo fijado no ofrece el modelo pedido, la petición se sirve donde
+  esté ese modelo. El modelo medido sigue sin salir nunca del nodo.
+
+---
+
 ## 0.146.0 — 2026-11-28
 
 ### Cambios
