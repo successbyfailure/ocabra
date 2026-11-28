@@ -1514,3 +1514,24 @@ async def test_si_el_contexto_fijo_no_cabe_se_prueba_el_maximo():
     fm = SimpleNamespace(proxy_get=proxy_get, proxy_raw=proxy_raw)
     assert await preload._start_step(fm, SimpleNamespace(), item, {}, ("p", "m")) is True
     assert calls == [("PATCH", None), ("POST", "fixed"), ("POST", "max")]
+
+
+def test_un_tag_de_ollama_hecho_a_mano_se_baja_de_su_origen_en_hf():
+    """qwen3.8:27b-abliterated es un tag que creamos en nuestro Ollama a partir
+    del GGUF de huihui-ai: un pod no puede hacer pull de él, pero sí bajar el
+    mismo fichero de Hugging Face."""
+    from ocabra.core.cloud.preload import download_source
+
+    art = {
+        "kind": "gguf", "source": "ollama", "ref": "qwen3.8:27b-abliterated",
+        "origin": {"source": "huggingface", "repo": "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
+                   "file": "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf"},
+    }  # fmt: skip
+    assert download_source(art) == {
+        "source": "huggingface",
+        "model_ref": "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
+        "artifact": "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf",
+    }
+    # Sin origen, un tag de Ollama sigue siendo un pull de Ollama.
+    art.pop("origin")
+    assert download_source(art) == {"source": "ollama", "model_ref": "qwen3.8:27b-abliterated"}

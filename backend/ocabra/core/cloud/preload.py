@@ -78,6 +78,15 @@ def download_source(artifact: dict[str, Any] | None) -> dict[str, Any]:
     """``{"source", "model_ref"[, "artifact"]}`` to fetch *artifact* elsewhere."""
     art = artifact or {}
     ref = str(art.get("ref") or "")
+    # Where the file really comes from, when it reached us another way: a tag
+    # we built by hand in our Ollama from a Hugging Face GGUF exists nowhere
+    # else, so a node could never pull it. qwen3.8:27b-abliterated is
+    # huihui-ai's UD-Q5_K_XL, byte-identical (same sha256), imported into Ollama.
+    origin = art.get("origin")
+    if isinstance(origin, dict) and origin.get("source") == "huggingface":
+        repo, file = origin.get("repo"), origin.get("file")
+        if repo and file:
+            return {"source": "huggingface", "model_ref": str(repo), "artifact": str(file)}
     if art.get("source") == "ollama" and ref:
         return {"source": "ollama", "model_ref": ref}
     file = art.get("file")

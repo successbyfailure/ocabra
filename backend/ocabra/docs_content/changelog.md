@@ -16,6 +16,20 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.145.25 — 2026-11-28
+
+### Cambios
+
+- **Un modelo importado a mano en Ollama se puede copiar a un pod si se
+  conoce su origen.** El artefacto admite `origin: {source: "huggingface",
+  repo, file}`; si está, el pod baja ese fichero de Hugging Face en vez de
+  pedir a Ollama un tag que solo existe en este servidor.
+  `qwen3.8:27b-abliterated` lo lleva: es
+  `huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF`, fichero `UD-Q5_K_XL`
+  (identificado por su sha256).
+
+---
+
 ## 0.145.24 — 2026-11-28
 
 ### Errores corregidos
