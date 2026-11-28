@@ -101,7 +101,13 @@ export function BenchmarkResultsDashboard({ runs }: { runs: BenchmarkRun[] }) {
   const [metricKey, setMetricKey] = useState("")
   const effectiveSuite = suiteKeys.includes(suiteKey) ? suiteKey : suiteKeys[0] ?? ""
   const eligible = completed.filter((run) => `${run.app}/${run.suite}` === effectiveSuite)
-  const run = eligible.find((candidate) => candidate.id === runId) ?? eligible[0]
+  // Por defecto, la ejecución con más modelos (la más reciente entre las que
+  // empatan): la última suele ser de un solo modelo y no compara nada.
+  const widest = [...eligible].sort((left, right) => (
+    Object.keys(right.result).length - Object.keys(left.result).length
+    || right.createdAt.localeCompare(left.createdAt)
+  ))[0]
+  const run = eligible.find((candidate) => candidate.id === runId) ?? widest
   const rows = useMemo(() => run ? parseBenchmarkResults(run.result) : [], [run])
   const scopes = useMemo(() => Array.from(new Set(rows.map((row) => row.scope))), [rows])
   const effectiveScope = scopes.includes(scope) ? scope : scopes[0] ?? ""

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { paretoIds, scatterPointRows } from "@/pages/benchmarks/BenchmarkModelRanking"
 import {
+  backendComparison,
   buildModelRanking,
   RANKING_PROFILES,
   rankingFilterOptions,
@@ -78,17 +79,27 @@ describe("global benchmark ranking", () => {
       run("bfcl", "core", "qwen", 0.8),
       run("ifeval", "full", "qwen", 0.8),
       run("fulcrum", "orquestacion", "qwen", 0.8),
-      run("bfcl", "core", "qwen-ollama", 0.9, { backend: "ollama" }),
-      run("ifeval", "full", "qwen-ollama", 0.9, { backend: "ollama" }),
+      run("bfcl", "core", "ollama/qwen", 0.9, { backend: "ollama" }),
+      run("ifeval", "full", "ollama/qwen", 0.9, { backend: "ollama" }),
+      run("corrala", "llm", "ollama/qwen", 0.9, { backend: "ollama" }),
     ]
 
     const ranking = buildModelRanking(runs, balanced)
 
     expect(ranking).toHaveLength(2)
     expect(ranking[0]).toMatchObject({ model: "qwen", backend: "llama_cpp", coverage: 1, eligible: true })
-    expect(ranking[0].score).toBeCloseTo(85)
-    expect(ranking[1]).toMatchObject({ model: "qwen-ollama", backend: "ollama", coverage: 0.4, eligible: true })
+    // 0,8 de calidad en las cinco (90 % del peso) + la velocidad (10 %), que es la máxima.
+    expect(ranking[0].score).toBeCloseTo(82)
+    expect(ranking[1]).toMatchObject({ model: "qwen", backend: "ollama", coverage: 0.6, eligible: true })
     expect(ranking[1].score).toBeLessThan(ranking[0].score)
+  })
+
+  it("the node where a test ran is a detail of the cell, not another model", () => {
+    const pod = { ...run("bfcl", "core", "qwen", 0.9), node: "ocabra-bench-1" }
+    const ranking = buildModelRanking([pod, run("ifeval", "full", "qwen", 0.8), run("corrala", "llm", "qwen", 0.7)], balanced)
+    expect(ranking).toHaveLength(1)
+    expect(ranking[0].cells.bfcl).toMatchObject({ node: "ocabra-bench-1", label: "90 %" })
+    expect(ranking[0].nodes).toEqual(expect.arrayContaining(["ocabra-bench-1", "hub"]))
   })
 
   it("scores Fulcrum orchestration by its capability rate", () => {
@@ -101,18 +112,20 @@ describe("global benchmark ranking", () => {
     expect(ranking[0].sources.find((source) => source.dimension === "fulcrum")?.quality).toBeCloseTo(90)
   })
 
-  it("does not let a model with only one public benchmark enter the ranking", () => {
+  it("needs three tests to enter the classification", () => {
     const ranking = buildModelRanking([
       run("bfcl", "core", "partial", 1),
+      run("ifeval", "full", "partial", 1),
       run("corrala", "llm", "covered", 0.6),
       run("ifeval", "full", "covered", 0.6),
+      run("bfcl", "core", "covered", 0.6),
     ], balanced)
 
-    expect(ranking.find((row) => row.model === "partial")).toMatchObject({ eligible: false, coverage: 0.2 })
+    expect(ranking.find((row) => row.model === "partial")).toMatchObject({ eligible: false, coverage: 0.4 })
     expect(ranking[0].model).toBe("covered")
   })
 
-  it("merges legacy results without backend into the profile's only known backend", () => {
+  it("merges legacy results without backend into the model's only known backend", () => {
     const ranking = buildModelRanking([
       run("bfcl", "core", "bonsai", 0.8, { recordBackend: false }),
       run("ifeval", "full", "bonsai", 0.8, { backend: "llamacpp_mks" }),
@@ -123,7 +136,6 @@ describe("global benchmark ranking", () => {
       model: "bonsai",
       backend: "llamacpp_mks",
       dimensions: expect.arrayContaining(["bfcl", "ifeval"]),
-      eligible: true,
     })
   })
 
@@ -140,28 +152,29 @@ describe("global benchmark ranking", () => {
     expect(ranking.map((row) => row.model)).toEqual(["new"])
   })
 
-  it("identifies the quality-performance Pareto frontier", () => {
-    const row = (id: string, quality: number, performance: number): ModelRankingRow => ({
-      id, model: id, profile: id, backend: "test", score: 0, quality, reliability: 100,
-      performance, efficiency: 100, coverage: 1, dimensions: ["bfcl", "ifeval"], eligible: true,
-      versions: [], hardware: [], sources: [],
-      contributions: { corrala: 0, escriba: 0, bfcl: 0, ifeval: 0, fulcrum: 0, reliability: 0, performance: 0, efficiency: 0 },
+  it("identifies the quality-speed Pareto frontier", () => {
+    const row = (id: string, measuredQuality: number, speedTokS: number): ModelRankingRow => ({
+      id, model: id, profile: id, backend: "test", score: 0, quality: measuredQuality, measuredQuality,
+      speedTokS, speedHardware: null, speed: 0, reliability: 100, coverage: 1, dimensions: ["bfcl", "ifeval", "corrala"],
+      cells: {}, eligible: true, versions: [], hardware: [], nodes: [], sources: [],
+      contributions: { corrala: 0, escriba: 0, bfcl: 0, ifeval: 0, fulcrum: 0, speed: 0 },
     })
     expect([...paretoIds([row("balanced", 80, 80), row("slow", 90, 60), row("dominated", 70, 70)])].sort()).toEqual(["balanced", "slow"])
   })
 
-  it("labels every scatter point and disambiguates duplicate models by backend", () => {
+  it("disambiguates the same model on two backends in the chart labels", () => {
     const rows = buildModelRanking([
       run("bfcl", "core", "same-model", 0.8, { backend: "llama_cpp" }),
       run("ifeval", "full", "same-model", 0.8, { backend: "llama_cpp" }),
-      run("bfcl", "core", "same-model", 0.9, { backend: "ollama" }),
-      run("ifeval", "full", "same-model", 0.9, { backend: "ollama" }),
+      run("bfcl", "core", "ollama/same-model", 0.9, { backend: "ollama" }),
+      run("ifeval", "full", "ollama/same-model", 0.9, { backend: "ollama" }),
     ], balanced)
 
     expect(scatterPointRows(rows).map((row) => row.pointLabel).sort()).toEqual([
       "same-model · llama_cpp",
       "same-model · ollama",
     ])
+    expect(backendComparison(rows)).toHaveLength(1)
   })
 })
 

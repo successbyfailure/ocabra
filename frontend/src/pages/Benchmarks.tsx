@@ -15,6 +15,7 @@ import type {
 import { BenchmarkCloudFields, CLOUD_NODE, DEFAULT_CLOUD_SPEC } from "./benchmarks/BenchmarkCloudFields"
 import { BenchmarkDiagnoses } from "./benchmarks/BenchmarkDiagnosis"
 import { BenchmarkResultsDashboard } from "./benchmarks/BenchmarkResultsDashboard"
+import { BenchmarkRunsList } from "./benchmarks/BenchmarkRunsList"
 import { BenchmarkTimeEstimate } from "./benchmarks/BenchmarkTimeEstimate"
 import {
   estimateBenchmarkRemaining, estimateBenchmarkTime, formatEstimatedDuration,
@@ -775,11 +776,11 @@ export function Benchmarks() {
         </div>
 
         {!loading && visibleRuns.length === 0 && <div className="rounded-xl border border-dashed border-border p-10 text-center text-sm text-muted-foreground">{runs.length === 0 ? "No hay benchmarks todavía." : "Ninguna ejecución coincide con los filtros."}</div>}
-        {visibleRuns.map((run) => (
-          <RunCard key={run.id} run={run} history={runs} busy={busyId === run.id} log={logs[run.id]} logOpen={openLogs.has(run.id)}
+        {visibleRuns.length > 0 && <BenchmarkRunsList runs={visibleRuns} renderRun={(run) => (
+          <RunCard run={run} history={runs} busy={busyId === run.id} log={logs[run.id]} logOpen={openLogs.has(run.id)}
             onPause={() => void control(run, "pause")} onResume={() => void control(run, "resume")} onCancel={() => void control(run, "cancel")}
             onRetry={() => void retry(run)} onRerun={() => void rerun(run)} onBaseline={() => void setBaseline(run)} onToggleLog={() => toggleLog(run.id)} onRefreshLog={() => void loadLog(run.id, false)} />
-        ))}
+        )} />}
       </section>
       )}
     </div>

@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.146.0 — 2026-11-28
+
+### Cambios
+
+- **Benchmarks: comparativa por modelo y prueba.** Los resultados se agrupan
+  por modelo y backend, sin partir un modelo en varias entradas según el pod
+  donde se midió. Para cada una de las cinco pruebas se muestra la métrica
+  real (IFEval strict, BFCL, Corrala, Fulcrum, Escriba) y de dónde sale.
+  También hay una vista que compara el mismo modelo en distintos backends.
+  La velocidad pasa a ser los tokens/s medidos, y la cobertura se cuenta
+  sobre las cinco pruebas. Solo cambia la interfaz: la API de benchmarks
+  devuelve lo mismo que antes.
+
+---
+
 ## 0.145.30 — 2026-11-28
 
 ### Errores corregidos
