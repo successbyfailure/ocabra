@@ -187,6 +187,31 @@ async def test_los_pods_de_benchmarks_en_curso_quedan_reservados(tmp_path: Path)
         await _delete(run.id)
 
 
+@pytest.mark.requires_db
+@pytest.mark.asyncio
+async def test_un_pod_lanzado_a_mano_queda_reservado_mientras_un_benchmark_lo_usa(
+    tmp_path: Path,
+) -> None:
+    """2026-11-28: el pod de nemotron-super, lanzado a mano y medido con
+    ``node``, recibió peticiones de usuarios a mitad de BFCL y Fulcrum."""
+    import uuid
+
+    cloud = FakeCloud()
+    manager = _manager(cloud)
+    fm = manager._app.state.federation_manager
+    fm.reserved_peers = set()
+    cloud.nodes.append({"id": str(uuid.uuid4()), "status": "running", "peer_name": "Ocabra-Super-1"})
+    run = await _new_run(tmp_path, node="ocabra-super-1")
+    mapache = await _new_run(tmp_path, node="Mapache")
+    try:
+        await manager._sync_reserved_pods()
+        # El pod sí; Mapache (no es un pod) no.
+        assert fm.reserved_peers == {"ocabra-super-1"}
+    finally:
+        await _delete(run.id)
+        await _delete(mapache.id)
+
+
 def test_ifeval_espera_a_que_vuelva_el_nodo(monkeypatch) -> None:
     import io
     import json

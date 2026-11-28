@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.145.26 — 2026-11-28
+
+### Errores corregidos
+
+- **Un pod en el que se está midiendo un benchmark ya no recibe peticiones de
+  usuarios, aunque se haya lanzado a mano.** Solo se reservaban los pods que
+  pedía el propio benchmark. Uno lanzado aparte y luego usado para medir
+  (`node: <pod>`) seguía siendo un destino más de la federación: los routers
+  le mandaban tráfico (nemotron-super, cuatro peticiones a través de
+  `recomendado-sota`), con lo que esos datos salían a una máquina alquilada y
+  la medida se contaminaba. Los nodos que no son pods, como Mapache, siguen
+  atendiendo a sus usuarios.
+
+---
+
 ## 0.145.25 — 2026-11-28
 
 ### Cambios
