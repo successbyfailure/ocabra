@@ -4,7 +4,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.145.28"
+APP_VERSION = "0.145.29"
 
 
 class Settings(BaseSettings):
@@ -830,7 +830,11 @@ class Settings(BaseSettings):
     # p50 180 tokens, p95 2.530, p99 18.905. Por encima de 65536 solo hay un
     # punado de generaciones historicas, todas de los modelos que ya se
     # desbocaron. 0 = sin tope por defecto.
-    default_max_output_tokens: int = 65536
+    #
+    # 2026-11-28: bajado de 65536 a 32768 a petición del usuario. El p99 real
+    # es ~19k, y un tope de 64k que nadie usa hace que cada petición reserve
+    # 64k de KV en la admisión y deje sin sitio a las demás.
+    default_max_output_tokens: int = 32768
 
     # OpenAI Files + Batches API
     openai_files_dir: str = "/data/openai_files"

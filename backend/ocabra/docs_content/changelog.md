@@ -16,6 +16,20 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.145.29 — 2026-11-28
+
+### Cambios
+
+- **El tope de salida por defecto baja de 65 536 a 32 768 tokens.** Solo se
+  aplica a las peticiones que no mandan `max_tokens` (ni
+  `max_completion_tokens` ni `num_predict`) y a modelos cuyo perfil no declara
+  su propio tope. Una petición que pide más explícitamente sigue aceptándose.
+  El 99 % de las respuestas reales están por debajo de ~19 000 tokens.
+  **Acción:** si dependías de que una petición sin `max_tokens` pudiera
+  generar más de 32 768 tokens, manda `max_tokens` explícito.
+
+---
+
 ## 0.145.28 — 2026-11-28
 
 ### Errores corregidos
