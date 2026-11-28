@@ -468,11 +468,18 @@ async def hub_request_defaults(session_factory: Any, model_id: str) -> dict[str,
             )
     except Exception:  # noqa: BLE001 — copiar los valores es una mejora, no un requisito
         return None
-    ordered = sorted(profiles, key=lambda p: (not bool(p.is_default), p.backend is not None))
-    for profile in ordered:
-        if isinstance(profile.request_defaults, dict) and profile.request_defaults:
-            return dict(profile.request_defaults)
-    return None
+    # Only the profile a plain request gets: another profile of the same
+    # deployment is a variant with its own purpose. 2026-11-27: qwen3.8:27b's
+    # default profile has no defaults, so the pod took those of the LoRA
+    # profile qwen3.8:27b-pi (reasoning_effort "off") and every pod measured
+    # qwen3.8 without reasoning (IFEval 0.84 vs 0.92 on the hub).
+    default = next(
+        iter(sorted((p for p in profiles if p.is_default), key=lambda p: p.backend is not None)),
+        None,
+    )
+    if default is None or not isinstance(default.request_defaults, dict):
+        return None
+    return dict(default.request_defaults) or None
 
 
 def pod_preset(model_row: Any) -> list[dict[str, Any]] | None:

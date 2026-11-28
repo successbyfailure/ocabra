@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.145.24 — 2026-11-28
+
+### Errores corregidos
+
+- **Un modelo copiado a un pod recibe los valores por defecto de su perfil
+  por defecto, no los de otra variante.** Si el perfil por defecto no tenía
+  `request_defaults`, se copiaban los del primer perfil del mismo despliegue
+  que sí tuviera. En qwen3.8:27b ese perfil era `qwen3.8:27b-pi` (LoRA, con
+  `reasoning_effort: "off"`), así que en los pods qwen3.8 no razonaba si el
+  cliente no lo pedía. Sus benchmarks en pods salían por debajo del hub
+  (IFEval 0.84 frente a 0.92). Los perfiles `-diarized` de whisper habrían
+  forzado la diarización de la misma manera.
+
+---
+
 ## 0.145.23 — 2026-11-28
 
 ### Cambios

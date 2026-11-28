@@ -1239,6 +1239,48 @@ async def test_el_nombre_publico_sirve_en_el_pod_el_backend_de_aqui():
     assert not [c for c in calls if c[1].startswith("/ocabra/logical-models/")]
 
 
+async def test_solo_se_copian_los_valores_del_perfil_por_defecto():
+    """2026-11-27: el perfil por defecto de qwen3.8:27b no tiene valores y el
+    pod copiaba los del perfil LoRA qwen3.8:27b-pi (reasoning_effort "off"):
+    qwen3.8 se medía sin razonar en todos los pods."""
+    from ocabra.core.cloud.preload import hub_request_defaults
+
+    def profile(pid, default, defaults, backend=None):
+        return SimpleNamespace(
+            profile_id=pid, is_default=default, request_defaults=defaults, backend=backend
+        )
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return self.rows
+
+    def factory(rows):
+        class Session:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def execute(self, _stmt):
+                return Result(rows)
+
+        return Session
+
+    pi = profile("qwen3.8:27b-pi", False, {"reasoning_effort": "off"})
+    plain = profile("qwen3.8:27b", True, None)
+    assert await hub_request_defaults(factory([plain, pi]), "llamacpp_mks/qwen3.8:27b") is None
+    gemma = profile("gemma4:12b", True, {"temperature": 1.0})
+    assert await hub_request_defaults(factory([pi, gemma]), "x") == {"temperature": 1.0}
+    assert await hub_request_defaults(factory([pi]), "x") is None
+
+
 @requires_db
 async def test_se_toman_los_valores_del_perfil_de_aqui(our_model):
     from ocabra.core.cloud.preload import hub_request_defaults
