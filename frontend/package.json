@@ -1,7 +1,7 @@
 {
   "name": "ocabra-frontend",
   "private": true,
-  "version": "0.145.26",
+  "version": "0.145.27",
   "type": "module",
   "scripts": {
     "dev": "vite",

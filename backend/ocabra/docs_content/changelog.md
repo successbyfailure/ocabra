@@ -16,6 +16,18 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.145.27 — 2026-11-28
+
+### Errores corregidos
+
+- **Un pod que ha medido un benchmark sigue reservado hasta que se apaga.**
+  Con 0.145.26 la reserva duraba lo que la prueba. Después, el pod se quedaba
+  con el modelo cargado mientras esperaba a apagarse por inactividad, y los
+  routers volvían a mandarle peticiones de usuarios. Pasó con nemotron-super:
+  30 peticiones empezando 18 segundos después de la última prueba.
+
+---
+
 ## 0.145.26 — 2026-11-28
 
 ### Errores corregidos

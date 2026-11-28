@@ -2204,16 +2204,16 @@ class BenchmarkManager:
             # A pod launched by hand and then given a benchmark by node name
             # (``node: <pod>``) has no cloud_node_id on the run. 2026-11-28: the
             # nemotron-super pod got 4 user requests (router recomendado-sota)
-            # in the middle of BFCL and Fulcrum. Only cloud pods: a real node
-            # (Mapache) keeps serving its users.
+            # in the middle of BFCL and Fulcrum, and another got 30 in the 18 s
+            # after its last test, while it waited to shut down idle. So a pod
+            # that has measured anything stays reserved for the rest of its
+            # life (pod names carry a unique suffix). Only cloud pods: a real
+            # node (Mapache) keeps serving its users.
             targeted = {
                 str(name).lower()
                 for name in (
                     await session.execute(
-                        select(BenchmarkRun.node).where(
-                            BenchmarkRun.node.is_not(None),
-                            BenchmarkRun.status.not_in(_TERMINAL),
-                        )
+                        select(BenchmarkRun.node).where(BenchmarkRun.node.is_not(None)).distinct()
                     )
                 ).scalars()
                 if name

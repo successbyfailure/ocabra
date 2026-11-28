@@ -207,6 +207,14 @@ async def test_un_pod_lanzado_a_mano_queda_reservado_mientras_un_benchmark_lo_us
         await manager._sync_reserved_pods()
         # El pod sí; Mapache (no es un pod) no.
         assert fm.reserved_peers == {"ocabra-super-1"}
+        # Terminada la prueba sigue reservado: esperando a apagarse por
+        # inactividad recibía tráfico de usuarios.
+        async with AsyncSessionLocal() as session:
+            row = await session.get(BenchmarkRun, run.id)
+            row.status = "completed"
+            await session.commit()
+        await manager._sync_reserved_pods()
+        assert fm.reserved_peers == {"ocabra-super-1"}
     finally:
         await _delete(run.id)
         await _delete(mapache.id)
