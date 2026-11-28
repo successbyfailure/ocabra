@@ -349,6 +349,11 @@ def _reserva_kv(
     return max(1, int(capacity) // max(1, int(parallelism or 1)))
 
 
+# From this estimated prompt size the KV reservation is counted exactly when
+# the model is loaded (one tokenizer call): below it the overestimate is small.
+EXACT_RESERVATION_MIN_TOKENS = 8192
+
+
 async def refine_required_tokens(
     model_manager: Any,
     profile: Any,
@@ -380,19 +385,32 @@ async def refine_required_tokens(
     elegir ventana (ahi conviene pasarse) y reservar KV (ahi pasarse deja al
     resto de slots sin sitio).
     """
-    if capacity <= 0 or required_tokens <= capacity:
+    if capacity <= 0:
         return required_tokens, True
+    # Misma resolucion que estimate_request_token_budget: el valor del
+    # perfil si lo declara, el global si no. Un ``or 0`` aqui dejaria sin
+    # reserva de salida a quien no manda max_tokens.
+    reserva_por_defecto = (
+        default_output_reservation
+        if default_output_reservation is not None
+        else settings.runtime_preset_default_output_reservation_tokens
+    )
+    salida = output_reservation(body, reserva_por_defecto)
+    if required_tokens <= capacity:
+        # Cabe, pero ese numero es tambien lo que la peticion reserva del pool
+        # KV, y el heuristico se pasa (x1,4 en las conversaciones de agentes):
+        # 2026-11-28, ornith reservaba ~110k por prompts de ~78k y solo cabia
+        # una a la vez en un pool de 229k. Con un prompt grande y el modelo
+        # cargado se cuenta exacto; con uno pequeno la reserva apenas pesa.
+        if required_tokens - salida < EXACT_RESERVATION_MIN_TOKENS:
+            return required_tokens, True
+        exacto = await exact_prompt_tokens(model_manager, profile, body)
+        if exacto is None:
+            return required_tokens, True
+        return exacto + salida, True
     exacto = await exact_prompt_tokens(model_manager, profile, body)
     if exacto is not None:
-        # Misma resolucion que estimate_request_token_budget: el valor del
-        # perfil si lo declara, el global si no. Un ``or 0`` aqui dejaria sin
-        # reserva de salida a quien no manda max_tokens.
-        reserva_por_defecto = (
-            default_output_reservation
-            if default_output_reservation is not None
-            else settings.runtime_preset_default_output_reservation_tokens
-        )
-        medido = exacto + output_reservation(body, reserva_por_defecto)
+        medido = exacto + salida
         logger.info(
             "token_budget_measured",
             profile_id=getattr(profile, "profile_id", None),

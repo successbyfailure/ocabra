@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.145.30 — 2026-11-28
+
+### Errores corregidos
+
+- **Una petición con un prompt grande reserva en la admisión su tamaño real,
+  no el estimado** (familia llama.cpp, con el modelo cargado). La reserva de
+  KV de cada petición salía de una estimación por caracteres que, en
+  conversaciones de agentes, se pasaba de 1,4 veces: ornith-1.5:35b reservaba
+  ~110k por prompts de ~78k, y en un pool de 229k solo atendía una a la vez.
+  A partir de 8k tokens estimados se cuenta con el tokenizador del modelo.
+  Una petición más pequeña sigue con la estimación, porque su reserva apenas
+  pesa y así no se paga esa llamada.
+
+---
+
 ## 0.145.29 — 2026-11-28
 
 ### Cambios

@@ -19,6 +19,8 @@ mas grande de lo necesario.
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from ocabra.core.runtime_coordinator import (
@@ -329,6 +331,36 @@ async def test_lo_que_ya_cabe_no_se_toca(monkeypatch):
     )
     assert afinado == 5_000
     assert llamado["n"] == 0
+
+
+@pytest.mark.asyncio
+async def test_un_prompt_grande_que_cabe_reserva_su_tamano_real(monkeypatch):
+    """2026-11-28: ornith reservaba ~110k (heuristico) por prompts de ~78k y en
+    un pool de 229k solo cabia una peticion a la vez."""
+    from ocabra.core import runtime_coordinator as rc
+
+    monkeypatch.setattr(rc, "exact_prompt_tokens", AsyncMock(return_value=78_000))
+    afinado, medido = await rc.refine_required_tokens(
+        _MM([]),
+        _Perfil(),
+        {"messages": [], "max_tokens": 16_384},
+        required_tokens=110_000 + 16_384,
+        capacity=229_376,
+        default_output_reservation=None,
+    )
+    assert (afinado, medido) == (78_000 + 16_384, True)
+
+    # Sin modelo cargado (no hay conteo exacto) se queda la estimacion.
+    monkeypatch.setattr(rc, "exact_prompt_tokens", AsyncMock(return_value=None))
+    afinado, _ = await rc.refine_required_tokens(
+        _MM([]),
+        _Perfil(),
+        {"messages": [], "max_tokens": 16_384},
+        required_tokens=110_000 + 16_384,
+        capacity=229_376,
+        default_output_reservation=None,
+    )
+    assert afinado == 110_000 + 16_384
 
 
 @pytest.mark.asyncio
