@@ -13,6 +13,7 @@ from ocabra.backends.base import BackendInterface, WorkerInfo
 from ocabra.config import settings
 from ocabra.core.fair_slot_gate import WorkerPoolFairGates
 from ocabra.core.model_ref import is_llama_cpp_family
+from ocabra.core.prefix_memory import PrefixMemory
 from ocabra.core.request_telemetry import RequestRuntimeTelemetry, current_inflight_request_id
 from ocabra.core.runtime_coordinator import estimate_prompt_tokens
 
@@ -567,6 +568,7 @@ class WorkerPool:
         # forward_stream; callers that don't (embeddings, images, internal
         # proxying, ...) dispatch exactly as before.
         self._fair_gates = WorkerPoolFairGates()
+        self._prefix_memory = PrefixMemory()
         # Batch-vs-interactive priority (2026-10-30) — optional, set by
         # main.py at startup. None means the feature is simply inert: the
         # fair gate still deprioritizes is_batch=True on new admissions, but
@@ -681,6 +683,21 @@ class WorkerPool:
         except Exception:  # noqa: BLE001 - telemetry/admission fallback must not break inference
             return 0
 
+    def _prefill_tokens(self, model_id: str, gate, body: dict, prompt_tokens: int) -> int:
+        """The part of *body*'s prompt the worker still has to prefill (estimate).
+
+        Only for the adaptive admission (llama.cpp), which is what weighs it;
+        see ``ocabra.core.prefix_memory``.
+        """
+        if gate.medium_prefill_tokens is None:
+            return prompt_tokens
+        worker = self._workers.get(model_id)
+        identity = (getattr(worker, "pid", None), getattr(worker, "port", None))
+        try:
+            return self._prefix_memory.uncached_tokens(model_id, identity, body, prompt_tokens)
+        except Exception:  # noqa: BLE001 - an estimate must never break inference
+            return prompt_tokens
+
     @staticmethod
     def _record_admission(
         telemetry: RequestRuntimeTelemetry | None,
@@ -688,10 +705,12 @@ class WorkerPool:
         *,
         prompt_tokens: int,
         kv_tokens: int,
+        prefill_tokens: int | None = None,
     ) -> None:
         if telemetry is None:
             return
         telemetry.prompt_tokens_estimate = prompt_tokens
+        telemetry.prefill_tokens_estimate = prefill_tokens
         telemetry.kv_tokens_reserved = max(0, int(kv_tokens))
         telemetry.queue_ms = admission.queue_ms
         telemetry.physical_slots = admission.physical_slots
@@ -843,20 +862,22 @@ class WorkerPool:
         if user_key is not None:
             gate = self._fair_gate(model_id, slots, kv_capacity_tokens)
             prompt_tokens = self._prompt_tokens(body)
+            prefill_tokens = self._prefill_tokens(model_id, gate, body, prompt_tokens)
             await self._preempt_batch_if_saturated(
-                model_id, gate, is_batch, kv_tokens, prompt_tokens
+                model_id, gate, is_batch, kv_tokens, prefill_tokens
             )
             async with gate.slot(
                 user_key,
                 is_batch=is_batch,
                 kv_tokens=kv_tokens,
-                prompt_tokens=prompt_tokens,
+                prompt_tokens=prefill_tokens,
             ) as admission:
                 self._record_admission(
                     telemetry,
                     admission,
                     prompt_tokens=prompt_tokens,
                     kv_tokens=kv_tokens,
+                    prefill_tokens=prefill_tokens,
                 )
                 return await self._forward_request_unfair(model_id, path, body)
         return await self._forward_request_unfair(model_id, path, body)
@@ -990,12 +1011,13 @@ class WorkerPool:
             return
         gate = self._fair_gate(model_id, slots, kv_capacity_tokens)
         prompt_tokens = self._prompt_tokens(body)
-        await self._preempt_batch_if_saturated(model_id, gate, is_batch, kv_tokens, prompt_tokens)
+        prefill_tokens = self._prefill_tokens(model_id, gate, body, prompt_tokens)
+        await self._preempt_batch_if_saturated(model_id, gate, is_batch, kv_tokens, prefill_tokens)
         async with gate.slot(
             user_key,
             is_batch=is_batch,
             kv_tokens=kv_tokens,
-            prompt_tokens=prompt_tokens,
+            prompt_tokens=prefill_tokens,
             track_prefill=gate.medium_prefill_tokens is not None,
         ) as admission:
             self._record_admission(
@@ -1003,6 +1025,7 @@ class WorkerPool:
                 admission,
                 prompt_tokens=prompt_tokens,
                 kv_tokens=kv_tokens,
+                prefill_tokens=prefill_tokens,
             )
             first_chunk = True
             async for chunk in self._forward_stream_unfair(model_id, path, body):

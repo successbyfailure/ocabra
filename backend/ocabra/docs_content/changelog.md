@@ -16,6 +16,23 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.145.28 — 2026-11-28
+
+### Errores corregidos
+
+- **Las conversaciones largas ya no esperan en cola con slots libres** (familia
+  llama.cpp). La admisión limita la concurrencia según el tamaño del prompt:
+  como mucho 2 a la vez a partir de 64k tokens, y una sola en prefill a partir
+  de 32k. Pero medía el prompt entero, cuando un agente reenvía su historial en
+  cada turno y llama-server reutiliza lo que ya procesó. En ornith-1.5:35b,
+  con ~90 % de cada prompt en caché, entre el 15 y el 20 % de las peticiones
+  esperaban sin necesidad. Ahora, si una petición continúa los mensajes de una
+  anterior en el mismo worker, esa parte no cuenta como prefill. La
+  telemetría de cada petición (`runtime_telemetry`) incluye
+  `prefill_tokens_estimate` junto a `prompt_tokens_estimate`.
+
+---
+
 ## 0.145.27 — 2026-11-28
 
 ### Errores corregidos

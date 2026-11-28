@@ -40,6 +40,9 @@ class RequestRuntimeTelemetry:
 
     started_monotonic: float
     prompt_tokens_estimate: int | None = None
+    # What the admission weighed: the prompt minus the prefix llama-server
+    # most likely has cached from this conversation's previous turn.
+    prefill_tokens_estimate: int | None = None
     kv_tokens_reserved: int | None = None
     queue_ms: int | None = None
     load_ms: int | None = None
@@ -84,6 +87,7 @@ class RequestRuntimeTelemetry:
     def as_dict(self) -> dict[str, int | list[int]]:
         values = {
             "prompt_tokens_estimate": self.prompt_tokens_estimate,
+            "prefill_tokens_estimate": self.prefill_tokens_estimate,
             "kv_tokens_reserved": self.kv_tokens_reserved,
             "queue_ms": self.queue_ms,
             "load_ms": self.load_ms,
