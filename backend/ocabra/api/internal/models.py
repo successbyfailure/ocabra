@@ -27,6 +27,7 @@ from ocabra.api.internal.models_smoke import router as _smoke_router
 from ocabra.config import settings
 from ocabra.core import config_schema
 from ocabra.core import vram_planner as vp
+from ocabra.core.backend_options import snake_to_camel
 from ocabra.core.config_schema import vram_override_section
 from ocabra.core.memory_estimate import (  # noqa: F401 — _estimate/_is_path/_resolve_* re-exported for tests
     _build_model_memory_estimate,
@@ -416,7 +417,22 @@ async def get_model_status(
         "vramUsedMb": active_state.vram_used_mb,
         "errorMessage": active_state.error_message,
         "admission": admission,
+        # What the serving worker advertises: it decides, among other things,
+        # whether a request without reasoning_effort gets the default level.
+        "capabilities": _status_capabilities(active_state),
     }
+
+
+def _status_capabilities(state: Any) -> dict[str, Any] | None:
+    caps = getattr(state, "capabilities", None)
+    if caps is None:
+        return None
+    out = {}
+    for key in ("chat", "reasoning", "tools", "vision", "embeddings", "context_length"):
+        value = getattr(caps, key, None)
+        if value is not None:
+            out[snake_to_camel(key)] = value
+    return out or None
 
 
 _KV_DTYPE_BYTES = {"fp16": 2.0, "bf16": 2.0, "fp8": 1.0, "q8": 1.0, "q4": 0.5}

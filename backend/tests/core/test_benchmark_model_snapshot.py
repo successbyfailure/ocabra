@@ -69,3 +69,31 @@ async def test_captura_por_la_api_tambien_con_ids_de_despliegue():
 
 async def _none():
     return None
+
+
+@pytest.mark.asyncio
+async def test_la_foto_guarda_el_motor_y_lo_que_anuncia_el_worker():
+    """2026-11-27: qwen3.8 en llamacpp_mks no razonaba en los pods y en el hub
+    sí; sin la compilación del motor ni las capacidades del worker no había
+    forma de saber por qué."""
+    model = {"model_id": "llamacpp_mks/qwen3.8:27b", "backend_type": "llamacpp_mks",
+             "capabilities": {"chat": True, "reasoning": True, "tools": True, "streaming": True}}  # fmt: skip
+    pages = {
+        "/ocabra/profiles/qwen3.8:27b": {"profile_id": "qwen3.8:27b",
+                                         "base_model_id": "llamacpp_mks/qwen3.8:27b"},
+        "/ocabra/models/llamacpp_mks/qwen3.8:27b": model,
+        "/ocabra/backends/llamacpp_mks": {"git_ref": "efbf556", "oci_digest": "sha256:53eb",
+                                          "install_source": "oci", "packages": {}},
+        "/ocabra/models/llamacpp_mks/qwen3.8:27b/status": {
+            "status": "loaded", "gpu": [0], "capabilities": {"chat": True, "reasoning": False}},
+    }  # fmt: skip
+
+    async def get_json(path):
+        return pages.get(path)
+
+    snap = await capture(get_json, "qwen3.8:27b")
+    assert snap["engine"] == {"gitRef": "efbf556", "ociDigest": "sha256:53eb", "installSource": "oci"}
+    assert snap["capabilities"] == {"chat": True, "reasoning": True, "tools": True}
+    assert snap["workers"] == [
+        {"status": "loaded", "gpu": [0], "capabilities": {"chat": True, "reasoning": False}}
+    ]

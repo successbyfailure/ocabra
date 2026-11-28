@@ -61,6 +61,8 @@ def build_snapshot(
     *,
     source: str = "live",
     server: dict | None = None,
+    engine: dict | None = None,
+    workers: list | None = None,
 ) -> dict[str, Any]:
     """Compone la foto a partir de lo que devuelve la API (puro, sin red)."""
     model = model or {}
@@ -116,7 +118,51 @@ def build_snapshot(
         "backendModelId": _field(model, "backend_model_id"),
         # Ollama: un daemon con paralelismo y contexto globales (Ajustes).
         "server": server or None,
+        # La compilación del motor: dos máquinas con la misma configuración
+        # pueden correr builds distintos (el del hub y el que baja un pod).
+        "engine": _engine(engine),
+        # Lo que oCabra cree que sabe hacer el modelo decide lo que le manda:
+        # sin ``reasoning`` no envía enable_thinking ni el nivel de
+        # razonamiento (qwen3.8 en los pods, 2026-11-27).
+        "capabilities": _capabilities(_field(model, "capabilities")),
+        "workers": [
+            {
+                "status": _field(w, "status"),
+                "gpu": _field(w, "gpu"),
+                "capabilities": _capabilities(_field(w, "capabilities")),
+            }
+            for w in workers or []
+            if isinstance(w, dict)
+        ]
+        or None,
     }
+
+
+_CAPABILITY_KEYS = (
+    "chat", "reasoning", "tools", "vision", "audio_input", "embeddings", "context_length",
+)  # fmt: skip
+_ENGINE_KEYS = (("git_ref", "gitRef"), ("oci_digest", "ociDigest"),
+                ("installed_version", "version"), ("installed_at", "installedAt"),
+                ("install_source", "installSource"))  # fmt: skip
+
+
+def _capabilities(caps: Any) -> dict[str, Any] | None:
+    if not isinstance(caps, dict):
+        return None
+    out = {}
+    for key in _CAPABILITY_KEYS:
+        value = _field(caps, key)
+        if value is not None:
+            out[key] = value
+    return out or None
+
+
+def _engine(info: Any) -> dict[str, Any] | None:
+    if not isinstance(info, dict):
+        return None
+    out = {out_key: _field(info, key) for key, out_key in _ENGINE_KEYS}
+    out = {k: v for k, v in out.items() if v is not None}
+    return out or None
 
 
 async def capture(get_json: GetJson, name: str, *, source: str = "live") -> dict[str, Any] | None:
@@ -146,10 +192,16 @@ async def capture(get_json: GetJson, name: str, *, source: str = "live") -> dict
                 "ollamaNumParallel": _field(cfg, "ollama_num_parallel"),
                 "ollamaMaxContext": _field(cfg, "ollama_max_context"),
             }
+    engine = await get_json(f"/ocabra/backends/{quote(backend, safe='')}") if backend else None
+    # The worker serving it (a preset's ``base::<hash>``): /status describes it.
+    status = await get_json(f"/ocabra/models/{quote(str(base), safe='/:')}/status") if base else None
+    workers = [status] if isinstance(status, dict) else None
     return build_snapshot(
         profile,
         model if isinstance(model, dict) else None,
         resolved if isinstance(resolved, list) else None,
         source=source,
         server=server,
+        engine=engine if isinstance(engine, dict) else None,
+        workers=workers,
     )

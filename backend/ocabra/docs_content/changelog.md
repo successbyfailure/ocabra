@@ -16,6 +16,22 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.145.23 — 2026-11-28
+
+### Cambios
+
+- **`GET /ocabra/models/{model}/status` devuelve `capabilities`**: lo que
+  anuncia el worker que sirve el modelo ahora mismo (`chat`, `reasoning`,
+  `tools`, `vision`, `embeddings`, `contextLength`). Con un preset es el
+  worker derivado, que puede diferir del modelo base. Entre otras cosas,
+  decide si una petición sin `reasoning_effort` recibe el nivel por defecto.
+- **Benchmarks: el entorno de cada intento guarda la compilación del motor**
+  (commit, digest OCI y fecha de instalación) **y las capacidades del
+  modelo y del worker** con que se midió (`environment.model.snapshot.engine`,
+  `.capabilities` y `.workers`).
+
+---
+
 ## 0.145.22 — 2026-11-27
 
 ### Errores corregidos
