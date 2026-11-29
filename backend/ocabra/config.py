@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.154.0"
+APP_VERSION = "0.155.0"
 
 
 class Settings(BaseSettings):
@@ -909,6 +909,7 @@ class Settings(BaseSettings):
     benchmark_external_chat_url: AnyHttpUrl | None = None
     benchmark_external_api_key: SecretStr | None = None
     benchmark_poll_interval_s: float = Field(default=1.0, ge=0.25)
+    benchmark_provider_parallel_models: int = Field(default=2, ge=1, le=32)
     benchmark_quiet_period_s: float = Field(default=30.0, ge=0)
     # Días que se guardan los diagnósticos de fallos terminados (0 = siempre).
     benchmark_diagnosis_retention_days: int = Field(default=30, ge=0)

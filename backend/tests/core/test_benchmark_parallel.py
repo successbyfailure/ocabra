@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from ocabra.backends import ollama_daemon
+from ocabra.benchmarks.manager import execution_targets, targets_available
 from ocabra.benchmarks.models import normalize_models, split_deployment_id
+from ocabra.benchmarks.providers import ENVIRONMENT_PROVIDER_ID
 from ocabra.database import AsyncSessionLocal
 from ocabra.db.benchmarks import BenchmarkRun
 from tests.core.test_benchmark_cloud import FakeCloud, _delete, _load, _manager, _new_run
@@ -82,14 +85,57 @@ async def test_cada_maquina_mide_lo_suyo_a_la_vez(tmp_path: Path) -> None:
             row.cloud = None
             await session.commit()
     try:
-        assert await manager._next_queued(set()) == (local.id, "")
+        assert await manager._next_queued(set()) == (local.id, ("",))
         # Con este servidor midiendo, la siguiente es la de Mapache, no otra local.
-        assert await manager._next_queued({""}) == (mapache.id, "Mapache")
+        assert await manager._next_queued({""}) == (mapache.id, ("Mapache",))
         assert await manager._next_queued({"", "Mapache"}) is None
-        assert await manager._next_queued({"Mapache"}) == (local.id, "")
+        assert await manager._next_queued({"Mapache"}) == (local.id, ("",))
     finally:
         for run in (local, mapache, otra_local):
             await _delete(run.id)
+
+
+@pytest.mark.requires_db
+async def test_provider_queue_can_start_while_hub_is_busy(tmp_path):
+    manager = _manager(FakeCloud())
+    provider = uuid.uuid4()
+    run = await _new_run(tmp_path, provider_id=provider)
+    try:
+        async with AsyncSessionLocal() as session:
+            row = await session.get(BenchmarkRun, run.id)
+            row.cloud = None
+            await session.commit()
+        slot = f"api/{provider}/{run.models[0]}"
+        assert await manager._next_queued({""}) == (run.id, (slot,))
+        assert await manager._next_queued({slot}) is None
+        assert not await manager._local_run_queued()
+        async with AsyncSessionLocal() as session:
+            row = await session.get(BenchmarkRun, run.id)
+            row.app = "escriba"
+            row.suite = "llm"
+            await session.commit()
+        assert await manager._next_queued({""}) is None
+        assert await manager._next_queued(set()) == (run.id, (slot, ""))
+        assert await manager._local_run_queued()
+    finally:
+        await _delete(run.id)
+
+
+def test_provider_targets_reserve_only_the_resources_the_suite_uses():
+    provider = uuid.uuid4()
+    external = execution_targets("bfcl", None, provider)
+    assert external == (f"api/{provider}",)
+    assert execution_targets("escriba", None, provider) == (*external, "")
+    assert execution_targets("api", None, None) == execution_targets(
+        "ocabra", None, ENVIRONMENT_PROVIDER_ID
+    )
+    assert set(external).isdisjoint(execution_targets("ifeval", None, uuid.uuid4()))
+    models = {external[0] + "/vendor/m1", external[0] + "/vendor/m2"}
+    assert targets_available((external[0] + "/vendor/m2",), {external[0] + "/vendor/m1"})
+    assert not targets_available((external[0] + "/vendor/m3",), models)
+    assert not targets_available(external, models)
+    assert not targets_available((external[0] + "/vendor/m2",), set(external))
+    assert execution_targets("corrala", "pod-1", None) == ("pod-1",)
 
 
 def test_overrides_de_varias_ejecuciones_y_el_del_diagnostico() -> None:
@@ -200,7 +246,9 @@ async def test_un_pod_lanzado_a_mano_queda_reservado_mientras_un_benchmark_lo_us
     manager = _manager(cloud)
     fm = manager._app.state.federation_manager
     fm.reserved_peers = set()
-    cloud.nodes.append({"id": str(uuid.uuid4()), "status": "running", "peer_name": "Ocabra-Super-1"})
+    cloud.nodes.append(
+        {"id": str(uuid.uuid4()), "status": "running", "peer_name": "Ocabra-Super-1"}
+    )
     run = await _new_run(tmp_path, node="ocabra-super-1")
     mapache = await _new_run(tmp_path, node="Mapache")
     try:

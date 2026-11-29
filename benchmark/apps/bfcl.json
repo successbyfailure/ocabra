@@ -40,6 +40,18 @@
         "--limit",
         "12"
       ]
+    },
+    "criba_mixta": {
+      "description": "Doce casos BFCL: tres simples, tres múltiples, tres paralelos y tres de irrelevancia.",
+      "local_runner": "bfcl.py",
+      "default_args": [
+        "--categories",
+        "simple_python,multiple,parallel,irrelevance",
+        "--limit",
+        "3"
+      ],
+      "result_glob": "ocabra_results_*/results.json",
+      "models_flag": "--models"
     }
   }
 }

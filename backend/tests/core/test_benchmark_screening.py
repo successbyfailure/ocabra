@@ -37,6 +37,7 @@ def test_final_requires_same_models_clean_scores_and_includes_threshold():
 
 
 def test_concurrency_respects_slots_and_explicit_limit():
+    assert concurrency_limit(None, ["--concurrency", "16"]) == (16, [])
     assert concurrency_limit({}, []) == (1, [])
     snapshot = {"presets": [{"effectiveParallelism": 3}, {"parallelism": 1, "enabled": False}]}
     assert concurrency_limit(snapshot, ["--limit", "12"]) == (3, ["--limit", "12"])

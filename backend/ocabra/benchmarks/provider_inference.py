@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -24,6 +25,8 @@ class ProviderInference:
     model: str
     hub_url: str
     hub_key: str = field(repr=False)
+    target: str
+    attempt: tuple[uuid.UUID, uuid.UUID]
     allow_embeddings: bool = False
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
     client: httpx.AsyncClient = field(
@@ -153,7 +156,8 @@ class ProviderInference:
                     self.output_tokens += usage["completion_tokens"]
                     self.token_coverage += 1
                 manager.capture_exchange(
-                    node="",
+                    node=self.target,
+                    attempt=self.attempt,
                     model=self.model,
                     path="/v1/chat/completions",
                     request=body[:MAX_EXCHANGE_BYTES],

@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.155.0 — 2026-11-29
+
+- Cada proveedor de benchmarks dispone de una cola independiente con hasta
+  dos modelos distintos simultáneos por defecto. Rendimiento usa el proveedor
+  en exclusiva. IFEval y BFCL
+  admiten de 1 a 32 casos simultáneos por API, con cuatro por defecto.
+  Escriba reserva también el hub para los embeddings auxiliares.
+- La batería rápida incluye `bfcl/criba_mixta`, con tres casos por categoría
+  de llamada simple, múltiple, paralela e irrelevancia. Rendimiento puede
+  encargarse por separado desde el lanzador.
+
 ## 0.154.0 — 2026-11-29
 
 - El catálogo de benchmarks incluye `ocabra/criba_fuentes` y `ocabra/fuentes`

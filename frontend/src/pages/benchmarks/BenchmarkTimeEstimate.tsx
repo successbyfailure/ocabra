@@ -17,6 +17,7 @@ const SOURCE_LABEL: Record<EstimateSource, string> = {
   scaled_model_history: "histórico escalado del modelo",
   suite_history: "mediana de la suite",
   scaled_suite_history: "suite similar escalada",
+  performance: "tiempo del lote de Rendimiento",
   fallback: "estimación inicial",
 }
 

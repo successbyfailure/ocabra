@@ -1,7 +1,7 @@
-import type { BenchmarkRun } from "@/types"
+import type { BenchmarkCloudSpec, BenchmarkRun } from "@/types"
 
 export type EstimateConfidence = "high" | "medium" | "low"
-export type EstimateSource = "model_history" | "scaled_model_history" | "suite_history" | "scaled_suite_history" | "fallback"
+export type EstimateSource = "model_history" | "scaled_model_history" | "performance" | "suite_history" | "scaled_suite_history" | "fallback"
 
 export interface ModelTimeEstimate {
   model: string
@@ -125,6 +125,39 @@ function ranges(seconds: number, confidence: EstimateConfidence): [number, numbe
   return [seconds * 0.5, seconds * 1.8]
 }
 
+type Destination = { providerId?: string | null; node?: string | null; cloud?: BenchmarkCloudSpec | null; app?: string }
+
+export function matchesBenchmarkDestination(run: BenchmarkRun, target: Destination): boolean {
+  const provider = (item: Destination) => item.providerId ?? (item.app === "api" ? "00000000-0000-0000-0000-000000000001" : null)
+  if (provider(run) || provider(target)) return provider(run) === provider(target)
+  if (target.cloud || run.cloud) {
+    return Boolean(target.cloud && run.cloud && target.cloud.gpu_count === run.cloud.gpu_count
+      && target.cloud.gpu_type_ids.join(",") === run.cloud.gpu_type_ids.join(","))
+  }
+  return (run.node ?? "") === (target.node ?? "")
+}
+
+function calibratedSamples(runs: BenchmarkRun[], exact: BenchmarkRun[], model: string, args: string[], app: string): number[] {
+  const index = args.indexOf("--concurrency")
+  const concurrent = args.find(arg => arg.startsWith("--concurrency="))?.split("=")[1]
+  const level = ["bfcl", "ifeval"].includes(app) ? Number(concurrent ?? (index >= 0 ? args[index + 1] : 4)) : 1
+  const times = new Map<string, number>()
+  for (const run of runs) {
+    if (run.suite !== "velocidad" || run.status !== "completed" || run.scoringIssue) continue
+    for (const [profile, result] of Object.entries(run.result)) {
+      if (times.has(profile) || !Array.isArray(result.parallel_batches)) continue
+      const elapsed = result.parallel_batches.find(batch => batch?.concurrency === level)?.batch_elapsed_s
+      if (typeof elapsed === "number" && elapsed > 0) times.set(profile, elapsed)
+    }
+  }
+  const measured = times.get(model)
+  if (!measured) return []
+  return exact.flatMap(run => run.models.flatMap(candidate => {
+    const reference = times.get(candidate)
+    return reference ? modelRunSample(run, candidate).map(duration => duration * measured / reference) : []
+  }))
+}
+
 function modelEstimate(
   runs: BenchmarkRun[],
   app: string,
@@ -159,7 +192,13 @@ function modelEstimate(
       samples = scaledModel.length
     } else {
       const suiteSamples = exactRuns.flatMap((run) => run.models.flatMap((candidate) => modelRunSample(run, candidate)))
-      if (suiteSamples.length > 0) {
+      const calibrated = calibratedSamples(historical, exactRuns, model, suiteArgs, app)
+      if (calibrated.length > 0) {
+        seconds = median(calibrated)
+        confidence = "low"
+        source = "performance"
+        samples = calibrated.length
+      } else if (suiteSamples.length > 0) {
         seconds = median(suiteSamples)
         confidence = suiteSamples.length >= 3 ? "medium" : "low"
         source = "suite_history"
@@ -225,7 +264,7 @@ export function estimateBenchmarkTime(
   const setupSeconds = setupEstimate(runs, app, suite, suiteArgs)
   const historicalModels = estimates.filter((item) => item.source !== "fallback").length
   const directModels = estimates.filter((item) => item.source === "model_history").length
-  const confidence: EstimateConfidence = directModels === models.length && estimates.every((item) => item.confidence === "high")
+  const confidence: EstimateConfidence = estimates.every(item => item.confidence === "low") ? "low" : directModels === models.length && estimates.every((item) => item.confidence === "high")
     ? "high"
     : historicalModels >= Math.ceil(models.length / 2) ? "medium" : "low"
   return {
@@ -265,12 +304,13 @@ export function estimateBenchmarkRemaining(
 
   const currentIndex = Math.min(run.currentModelIndex, run.models.length)
   const pendingModels = run.models.slice(run.currentModel ? currentIndex + 1 : currentIndex)
-  const pending = estimateBenchmarkTime(runs, run.app, run.suite, run.suiteArgs, pendingModels)
+  const history = runs.filter(sample => matchesBenchmarkDestination(sample, run))
+  const pending = estimateBenchmarkTime(history, run.app, run.suite, run.suiteArgs, pendingModels)
   let currentSeconds: number | null = null
   let confidence: EstimateConfidence = pending?.confidence ?? "low"
 
   if (run.currentModel) {
-    const historical = modelEstimate(runs, run.app, run.suite, run.suiteArgs, run.currentModel)
+    const historical = modelEstimate(history, run.app, run.suite, run.suiteArgs, run.currentModel)
     const elapsed = usefulCurrentSeconds(run, now)
     let projected = historical.seconds
     const progress = run.testProgress

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from statistics import mean
 
-SHORT_SUITES = ("criba", "criba_documentos", "criba_fuentes")
+SHORT_SUITES = ("criba", "criba_mixta", "criba_documentos", "criba_fuentes")
 
 
-def concurrency_limit(snapshot: dict, args: list[str]) -> tuple[int, list[str]]:
+def concurrency_limit(snapshot: dict | None, args: list[str]) -> tuple[int, list[str]]:
     requested = 4
     rest = []
     arguments = iter(args)
@@ -18,6 +18,8 @@ def concurrency_limit(snapshot: dict, args: list[str]) -> tuple[int, list[str]]:
                 raise ValueError("La concurrencia debe estar entre 1 y 32")
         else:
             rest.append(arg)
+    if snapshot is None:  # El proveedor API gestiona su propia capacidad.
+        return requested, rest
     presets = snapshot.get("presets") or []
     slots = [
         p.get("effectiveParallelism") or p.get("parallelism")
@@ -40,6 +42,8 @@ def quality(app: str, result: dict) -> float | None:
         if all(isinstance(score, (int, float)) and 0 <= score <= 1 for score in scores):
             return mean(scores)
         return None
+    if app == "bfcl" and result.get("primary_metric") == "sample_accuracy":
+        return metrics.get("sample_accuracy")
     if app == "corrala":
         rows = [
             r

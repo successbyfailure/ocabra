@@ -17,12 +17,13 @@ import { BenchmarkProviderModels } from "./benchmarks/BenchmarkProviderModels"
 import { BenchmarkProviderFields, ENVIRONMENT_PROVIDER } from "./benchmarks/BenchmarkProviderFields"
 import { BenchmarkDiagnoses } from "./benchmarks/BenchmarkDiagnosis"
 import { BenchmarkSpeed } from "./benchmarks/BenchmarkSpeed"
+import { BenchmarkResults } from "./benchmarks/BenchmarkResults"
 import { BenchmarkResultsDashboard } from "./benchmarks/BenchmarkResultsDashboard"
 import { BenchmarkRunsList } from "./benchmarks/BenchmarkRunsList"
 import { CaptureStrip, RunCaptures, useCaptureSummary } from "./benchmarks/BenchmarkCaptures"
 import { BenchmarkTimeEstimate } from "./benchmarks/BenchmarkTimeEstimate"
 import {
-  estimateBenchmarkRemaining, estimateBenchmarkTime, formatEstimatedDuration,
+  estimateBenchmarkRemaining, estimateBenchmarkTime, formatEstimatedDuration, matchesBenchmarkDestination,
 } from "./benchmarks/benchmarkEstimate"
 
 const ACTIVE_STATUSES: BenchmarkRunStatus[] = [
@@ -205,12 +206,13 @@ export function benchmarkModelGroups(
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
-export function benchmarkPreset(preset: "criba" | "final", concurrency: number): BenchmarkBatteryItem[] {
+export function benchmarkPreset(preset: "criba" | "final" | "rendimiento", concurrency: number): BenchmarkBatteryItem[] {
   const concurrencyArgs = ["--concurrency", String(concurrency)]
+  if (preset === "rendimiento") return [{ app: "ocabra", suite: "velocidad" }]
   if (preset === "criba") return [
     { app: "ocabra", suite: "rapida" },
     ...["ifeval", "bfcl", "corrala", "escriba", "fulcrum"].map(app => ({
-      app, suite: "criba", suite_args: ["ifeval", "bfcl"].includes(app) ? concurrencyArgs : [],
+      app, suite: app === "bfcl" ? "criba_mixta" : "criba", suite_args: ["ifeval", "bfcl"].includes(app) ? concurrencyArgs : [],
     })),
     { app: "ocabra", suite: "criba_documentos" },
     { app: "ocabra", suite: "criba_fuentes" },
@@ -221,15 +223,26 @@ export function benchmarkPreset(preset: "criba" | "final", concurrency: number):
     { app: "corrala", suite: "llm", suite_args: ["--profile", "full"] },
     { app: "escriba", suite: "llm" }, { app: "fulcrum", suite: "orquestacion" },
     { app: "ocabra", suite: "documentos" }, { app: "ocabra", suite: "fuentes" },
-    { app: "ocabra", suite: "velocidad" },
   ]
+}
+
+function workloadArgs(args: string[]): string[] {
+  return args.filter((arg, i) => arg !== "--concurrency" && !arg.startsWith("--concurrency=") && args[i - 1] !== "--concurrency")
+}
+
+const referenceTests = benchmarkPreset("final", 4)
+
+export function referenceSuite(run: BenchmarkRun): boolean {
+  return referenceTests.some(item => item.app === run.app && item.suite === run.suite
+    && JSON.stringify(workloadArgs(run.suiteArgs)) === JSON.stringify(workloadArgs(item.suite_args ?? [])))
 }
 
 const API_DESTINATION = "__external_api__"
 const ENVIRONMENT_PROVIDER_ID = "00000000-0000-0000-0000-000000000001"
 
 export function Benchmarks() {
-  const [view, setView] = useState<"results" | "speed" | "runs" | "launch">("results")
+  const [view, setView] = useState<"results" | "quick" | "speed" | "runs" | "launch">("results")
+  const [showHistory, setShowHistory] = useState(false)
   const [speedRefresh, setSpeedRefresh] = useState(0)
   const captures = useCaptureSummary()
   const [catalog, setCatalog] = useState<BenchmarkAppCatalog[]>([])
@@ -333,9 +346,15 @@ export function Benchmarks() {
 
   const selectedApp = catalog.find((item) => item.app === appName)
   const selectedSuite = selectedApp?.suites.find((item) => item.name === suiteName)
-  const timeEstimate = useMemo(() => estimateBenchmarkTime(
-    runs, appName, suiteName, suiteProfileArgs(appName, profile), models,
-  ), [appName, models, profile, runs, suiteName])
+  const orders = orderItems()
+  const history = useMemo(() => runs.filter(run => matchesBenchmarkDestination(run, {
+    providerId: externalBattery ? selectedProvider : null,
+    node: externalBattery ? null : node,
+    cloud: node === CLOUD_NODE ? cloudSpec : null,
+  })), [runs, externalBattery, selectedProvider, node, cloudSpec])
+  const estimates = orders.map(item => {
+    return estimateBenchmarkTime(history, item.app, item.suite, item.suite_args ?? [], models)
+  })
   const selectedPeer = peers.find((peer) => peer.name === node)
   // Lo que se copiará al pod por cada modelo elegido (perfil → su despliegue).
   const podModelIds = useMemo(
@@ -377,15 +396,13 @@ export function Benchmarks() {
     setNode(destination)
     setModels([])
     if (destination === API_DESTINATION) {
-      setBattery([])
       setSampling("benchmark")
-      changeApp("ocabra")
+      const compatible = (app: string, suite: string) => catalog.find(item => item.app === app)?.suites.some(item => item.name === suite && item.supportsApi)
+      if (!battery.every(item => compatible(item.app, item.suite))) setBattery([])
+      if (!compatible(appName, suiteName)) changeApp("ocabra")
       if (providers.providers.length === 1 && !providers.environmentProvider && !provider) {
         setProvider(providers.providers[0].id)
       }
-    } else if (externalBattery) {
-      setBattery([])
-      changeApp("ocabra")
     }
   }
 
@@ -403,7 +420,7 @@ export function Benchmarks() {
     setCreating(true)
     try {
       await api.benchmarks.create({
-        ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE && !externalBattery ? node : null, sampling: node || externalBattery ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
+        ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause: !externalBattery && autoPause, node: node && node !== CLOUD_NODE && !externalBattery ? node : null, sampling: node || externalBattery ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
       })
       toast.success(battery.length > 1 ? `Batería de ${battery.length} pruebas añadida a la cola` : "Benchmark añadido a la cola")
       setModels([])
@@ -418,7 +435,7 @@ export function Benchmarks() {
   }
 
   const schedulePayload = (overrides: Partial<BenchmarkScheduleInput> = {}): BenchmarkScheduleInput => ({
-    name: scheduleName.trim(), ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE && !externalBattery ? node : null, sampling: node || externalBattery ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
+    name: scheduleName.trim(), ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause: !externalBattery && autoPause, node: node && node !== CLOUD_NODE && !externalBattery ? node : null, sampling: node || externalBattery ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
     enabled: scheduleEnabled,
     weekdays: scheduleDays, timeOfDay: scheduleTime, timezone: scheduleTimezone,
     ...overrides,
@@ -602,8 +619,7 @@ export function Benchmarks() {
             <BarChart3 size={22} className="text-primary" /> Benchmarks
           </h1>
           <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-            Ejecuta, compara y audita modelos con datasets reales. El tráfico interactivo pausa
-            automáticamente el runner y los intentos solapados se descartan.
+            Compara modelos por capacidad, hardware y backend.
           </p>
         </div>
         <button type="button" onClick={() => view === "speed" ? setSpeedRefresh(key => key + 1) : void refresh()} className={ACTION_BUTTON}>
@@ -613,8 +629,9 @@ export function Benchmarks() {
 
       <nav className="flex w-full gap-1 overflow-x-auto rounded-xl border border-border bg-card p-1" aria-label="Secciones de benchmarks">
         {([
-          ["results", "Resultados", <BarChart3 size={15} />, runs.filter((run) => run.status === "completed" && Object.keys(run.result).length > 0).length],
-          ["speed", "Velocidad", <Gauge size={15} />, 0],
+          ["results", "Completo", <BarChart3 size={15} />, 0],
+          ["quick", "Rápido", <ListChecks size={15} />, 0],
+          ["speed", "Rendimiento", <Gauge size={15} />, 0],
           ["runs", "Ejecuciones", <ListChecks size={15} />, summary.active],
           ["launch", "Lanzar pruebas", <Plus size={15} />, schedules.filter((schedule) => schedule.enabled).length],
         ] as const).map(([key, label, icon, count]) => (
@@ -624,7 +641,27 @@ export function Benchmarks() {
         ))}
       </nav>
 
-      {view === "results" && <BenchmarkResultsDashboard runs={runs} />}
+      {view === "results" && <>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showHistory} onChange={event => setShowHistory(event.target.checked)} />Ver histórico de todas las suites y ranking global</label>
+        <BenchmarkResultsDashboard runs={showHistory ? runs : runs.filter(referenceSuite)} compareOnly={!showHistory} />
+      </>}
+      {view === "quick" && <BenchmarkResultsDashboard runs={runs.filter(run => run.suite.startsWith("criba") || (run.app === "ocabra" && run.suite === "rapida"))} compareOnly onPrepareFull={run => {
+        const items = benchmarkPreset("final", concurrency)
+        setBattery(items)
+        setAppName(items[0].app)
+        setSuiteName(items[0].suite)
+        setModels(Object.keys(run.result))
+        setEditingScheduleId(null)
+        setScheduleName("")
+        setRevision("")
+        const api = Boolean(run.providerId) || run.app === "api"
+        setProvider(run.providerId && run.providerId !== ENVIRONMENT_PROVIDER_ID ? run.providerId : api ? ENVIRONMENT_PROVIDER : "")
+        setNode(api ? API_DESTINATION : run.cloud ? CLOUD_NODE : run.node ?? "")
+        setCloudSpec(run.cloud ?? DEFAULT_CLOUD_SPEC)
+        setSampling(run.sampling ?? "benchmark")
+        setAutoPause(run.autoPause)
+        setView("launch")
+      }} />}
       {view === "speed" && <BenchmarkSpeed key={speedRefresh} />}
 
       {view === "runs" && <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -640,7 +677,7 @@ export function Benchmarks() {
           <Plus size={17} className="text-primary" />
           <div>
             <h2 className="font-medium">Nueva ejecución</h2>
-            <p className="text-xs text-muted-foreground">Cada modelo se ejecuta de forma secuencial y aislada.</p>
+            <p className="text-xs text-muted-foreground">{externalBattery ? "La prueba usa la cola del proveedor. Escriba también usa el hub para embeddings." : "Cada modelo se ejecuta de forma secuencial y aislada."}</p>
           </div>
         </div>
 
@@ -672,8 +709,21 @@ export function Benchmarks() {
               </p>
             )}
           </div>
-          <div>
-            <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Batería</p>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-sm font-medium">Tipo de prueba</span>
+            {(["criba", "final", "rendimiento"] as const).map(preset => (
+              <button key={preset} type="button" className={ACTION_BUTTON} onClick={() => {
+                const items = benchmarkPreset(preset, concurrency)
+                setBattery(items)
+                setRevision("")
+                setAppName(items[0].app)
+                setSuiteName(items[0].suite)
+                if (!externalBattery) setModels(current => current.filter(id => modelOptions.some(option => option.profileId === id && option.category === "llm")))
+              }}>{preset === "criba" ? "Rápido" : preset === "final" ? "Completo" : "Rendimiento"}</button>
+            ))}
+          </div>
+          <details className="rounded-lg border border-border p-3">
+            <summary className="mb-2 cursor-pointer text-sm font-medium">Elegir una prueba por aplicación</summary>
             <div className="grid gap-2 md:grid-cols-2">
               {catalog.filter(item => item.app !== "api" && (!externalBattery || item.suites.some(suite => suite.supportsApi))).map((item) => (
                 <button
@@ -687,7 +737,7 @@ export function Benchmarks() {
                 </button>
               ))}
             </div>
-          </div>
+          </details>
 
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)]">
             <div className="space-y-3">
@@ -774,15 +824,24 @@ export function Benchmarks() {
                 <span><span className="font-medium">Proteger el tráfico real</span><span className="block text-xs text-muted-foreground">Pausa, espera a que el servidor quede libre y repite el intento afectado.</span></span>
               </label>}
 
-              <BenchmarkTimeEstimate
-                estimate={timeEstimate}
-                needsPreparation={selectedSuite?.needsPreparation ?? false}
-                autoPause={autoPause}
-              />
+              {orders.length === 1 ? <BenchmarkTimeEstimate estimate={estimates[0]} needsPreparation={selectedSuite?.needsPreparation ?? false} autoPause={!externalBattery && autoPause} /> : models.length > 0 && (
+                <details className="rounded-lg border border-border p-3 text-sm">
+                  <summary className="cursor-pointer">Tiempo estimado de la batería{externalBattery && models.length > 1 ? " en serie" : ""} · {formatEstimatedDuration(estimates.reduce((sum, item) => sum + (item?.lowerSeconds ?? 0), 0))}–{formatEstimatedDuration(estimates.reduce((sum, item) => sum + (item?.upperSeconds ?? 0), 0))}</summary>
+                  {orders.map((item, i) => <p key={i} className="mt-2 text-xs">{item.app}/{item.suite} · {formatEstimatedDuration(estimates[i]?.seconds ?? 0)} · {estimates[i]?.historicalModels ?? 0}/{models.length} modelos con histórico</p>)}
+                </details>
+              )}
 
               <details className="rounded-lg border border-border p-3 text-sm">
                 <summary className="flex cursor-pointer list-none items-center justify-between font-medium">Opciones avanzadas <ChevronDown size={14} /></summary>
-                <label className="mt-3 block">Máximo de casos simultáneos en BFCL e IFEval <input type="number" min={1} max={32} value={concurrency} onChange={e => setConcurrency(Math.max(1, Math.min(32, Math.floor(Number(e.target.value)))))} className="w-16 rounded border bg-background px-1" /></label>
+                <label className="mt-3 block">Máximo de casos simultáneos en BFCL e IFEval <input type="number" min={1} max={32} value={concurrency} onChange={e => {
+                  const limit = Math.max(1, Math.min(32, Math.floor(Number(e.target.value))))
+                  setConcurrency(limit)
+                  setBattery(items => items.map(item => {
+                    if (!["ifeval", "bfcl"].includes(item.app)) return item
+                    const args = workloadArgs(item.suite_args ?? [])
+                    return { ...item, suite_args: [...args, "--concurrency", String(limit)] }
+                  }))
+                }} className="w-16 rounded border bg-background px-1" /></label>
                 <label className="mt-3 block space-y-1"><span className="text-xs text-muted-foreground">Revisión Git</span><input value={revision} onChange={(event) => setRevision(event.target.value)} className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" /></label>
               </details>
 
@@ -809,18 +868,6 @@ export function Benchmarks() {
                   >
                     <Plus size={13} /> Añadir {appName}/{suiteName}
                   </button>
-                </div>
-                <div className="mt-3 flex flex-wrap items-center gap-3">
-                  {(["criba", "final"] as const).map(preset => (
-                    <button key={preset} type="button" className={ACTION_BUTTON} onClick={() => {
-                      const items = benchmarkPreset(preset, concurrency)
-                      setBattery(items)
-                      setRevision("")
-                      setAppName(items[0].app)
-                      setSuiteName(items[0].suite)
-                      if (!externalBattery) setModels(current => current.filter(id => modelOptions.some(option => option.profileId === id && option.category === "llm")))
-                    }}>{preset === "criba" ? "Criba · corta" : "Final · larga"}</button>
-                  ))}
                 </div>
                 {battery.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">
@@ -956,6 +1003,7 @@ function RunCard({ run, history, busy, log, logOpen, extra, onPause, onResume, o
         </div>}
         {run.phase && <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-sky-500/10 px-2 py-1 text-xs text-sky-300"><Loader2 size={11} className={ACTIVE_STATUSES.includes(run.status) && run.status !== "paused" ? "animate-spin" : ""} />{PHASE_LABEL[run.phase] ?? run.phase}</div>}
 
+        {Object.keys(run.result).length > 0 && <BenchmarkResults run={run} />}
         <ExecutionEnvironment attempt={[...run.attempts].reverse().find((attempt) => Object.keys(attempt.environment ?? {}).length > 0)} />
         {extra}
 

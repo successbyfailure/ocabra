@@ -46,6 +46,8 @@ async def test_external_suite_dispatches_chat_and_keeps_auxiliary_embeddings_loc
             "vendor/model",
             "http://hub.invalid",
             "local-key",
+            target="api/test",
+            attempt=(run_id, run_id),
             allow_embeddings=True,
             client=upstream_client,
         )
@@ -85,6 +87,7 @@ async def test_external_suite_dispatches_chat_and_keeps_auxiliary_embeddings_loc
     ]
     assert inference.usage()["inputTokens"] == 10
     assert inference.usage()["outputTokens"] == 2
+    assert captured[0]["attempt"] == (run_id, run_id) and captured[0]["node"] == "api/test"
     assert inference.auxiliary and inference.successes == 1 and len(captured) == 1
 
 

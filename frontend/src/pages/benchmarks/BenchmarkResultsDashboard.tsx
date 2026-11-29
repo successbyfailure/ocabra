@@ -89,11 +89,11 @@ function WinnerCard({ metric, rows }: { metric: BenchmarkMetric; rows: Benchmark
   )
 }
 
-export function BenchmarkResultsDashboard({ runs }: { runs: BenchmarkRun[] }) {
+export function BenchmarkResultsDashboard({ runs, compareOnly = false, onPrepareFull }: { runs: BenchmarkRun[]; compareOnly?: boolean; onPrepareFull?: (run: BenchmarkRun) => void }) {
   const completed = useMemo(() => runs.filter((run) => (
     run.status === "completed" && Object.keys(run.result).length > 0
   )), [runs])
-  const capabilities = useMemo(() => capabilityRows(completed, buildModelRanking(completed, DEFAULT_CUSTOM_WEIGHTS)), [completed])
+  const capabilities = useMemo(() => compareOnly ? [] : capabilityRows(completed, buildModelRanking(completed, DEFAULT_CUSTOM_WEIGHTS)), [compareOnly, completed])
   const suiteKeys = useMemo(() => Array.from(new Set(
     completed.map((run) => `${run.app}/${run.suite}`),
   )), [completed])
@@ -143,7 +143,7 @@ export function BenchmarkResultsDashboard({ runs }: { runs: BenchmarkRun[] }) {
     return (
       <div className="rounded-xl border border-dashed border-border p-12 text-center">
         <Trophy size={28} className="mx-auto text-muted-foreground" />
-        <h2 className="mt-3 font-medium">Todavía no hay resultados completos</h2>
+        <h2 className="mt-3 font-medium">Todavía no hay resultados en esta vista</h2>
         <p className="mt-1 text-sm text-muted-foreground">Lanza una batería para empezar a comparar modelos.</p>
       </div>
     )
@@ -151,8 +151,8 @@ export function BenchmarkResultsDashboard({ runs }: { runs: BenchmarkRun[] }) {
 
   return (
     <div className="space-y-6">
-      <BenchmarkModelRanking runs={completed} />
-      {capabilities.length > 0 && <section className="overflow-x-auto rounded-xl border border-border bg-card p-4">
+      {!compareOnly && <BenchmarkModelRanking runs={completed} />}
+      {!compareOnly && capabilities.length > 0 && <section className="overflow-x-auto rounded-xl border border-border bg-card p-4">
         <h2 className="mb-3 font-medium">Capacidades por modelo</h2>
         <table className="w-full text-left text-sm"><thead><tr>{[
           "Modelo", "Manejar textos", "Copiar información fielmente", "Seguir instrucciones",
@@ -218,8 +218,9 @@ export function BenchmarkResultsDashboard({ runs }: { runs: BenchmarkRun[] }) {
         )}
       </section>
 
+      {run && onPrepareFull && <button type="button" onClick={() => onPrepareFull(run)} className="rounded-md border border-primary px-3 py-2 text-sm text-primary">Preparar Completo con estos modelos</button>}
       {run && <BenchmarkResults run={run} />}
-      <BenchmarkHistory runs={completed} />
+      {!compareOnly && <BenchmarkHistory runs={completed} />}
     </div>
   )
 }

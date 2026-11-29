@@ -142,6 +142,7 @@ const PUBLIC_METRICS: Record<string, [string, MetricFormat, ("higher" | "lower")
   loose_prompt_accuracy: ["Loose · prompts", "percent", "higher"],
   loose_instruction_accuracy: ["Loose · instrucciones", "percent", "higher"],
   non_live_accuracy: ["Non-live", "percent", "higher"],
+  sample_accuracy: ["Aciertos en la muestra", "percent", "higher"],
   simple_accuracy: ["Simple", "percent", "higher"],
   multiple_accuracy: ["Múltiple", "percent", "higher"],
   parallel_accuracy: ["Paralela", "percent", "higher"],

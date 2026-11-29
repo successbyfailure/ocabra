@@ -535,6 +535,15 @@ ejecuciones LLM de Corrala y Escriba con al menos un intento completado.
 Devuelve `{runs, hasMore}` con los entornos guardados por intento y admite
 `limit` y `offset`.
 
+La cola admite por defecto dos modelos distintos por proveedor entre ejecuciones
+independientes. Rendimiento ocupa el proveedor en exclusiva. Cada ejecución
+conserva su cursor secuencial y admite pausa y reanudación. Los proveedores,
+nodos y el hub pueden trabajar en paralelo. Escriba en un proveedor reserva
+también el hub para embeddings. La concurrencia por casos de BFCL e IFEval
+admite de 1 a 32 por API y se ajusta a los slots disponibles en servidores.
+La métrica principal de `bfcl/criba_mixta` es `sample_accuracy`, la fracción
+de aciertos en los doce casos de la muestra.
+
 El catálogo marca `supportsApi` en las suites que admiten un proveedor como
 destino. Cada ejecución conserva su aplicación y suite. En Escriba LLM,
 el hub atiende las llamadas auxiliares a embeddings. Las peticiones de

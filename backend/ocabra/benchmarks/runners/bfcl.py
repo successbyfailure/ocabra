@@ -253,6 +253,9 @@ def main() -> int:
         metrics.pop("non_live_accuracy", None)
     output = project / f"ocabra_results_{_safe_model(model)}"
     output.mkdir(parents=True, exist_ok=True)
+    mixed_sample = bool(args.limit and len(expanded) > 1)
+    evaluated = set()
+    correct = 0
     with (output / "runs.jsonl").open("w", encoding="utf-8") as handle:
         for category in expanded:
             raw = next((project / result_dir).rglob(f"{VERSION_PREFIX}_{category}_result.json"))
@@ -265,6 +268,11 @@ def main() -> int:
                 log = (entry.get("inference_log") or [{}])[0].get("content") or {}
                 message = log.get("message") if isinstance(log, dict) else None
                 passed = entry["id"] not in failures
+                if mixed_sample:
+                    if entry["id"] not in selected[category] or entry["id"] in evaluated:
+                        raise RuntimeError("BFCL devolvió un caso ajeno o duplicado en la muestra")
+                    evaluated.add(entry["id"])
+                    correct += int(passed)
                 case = {
                     "case_id": f"bfcl:{entry['id']}",
                     "messages": ast.literal_eval(message) if message else None,
@@ -277,6 +285,11 @@ def main() -> int:
                     "completion_tokens": entry.get("output_token_count"),
                 }
                 handle.write(json.dumps(case) + "\n")
+    if mixed_sample:
+        if len(evaluated) != total or total == 0:
+            raise RuntimeError("BFCL no completó todos los casos de la muestra")
+        primary = "sample_accuracy"
+        metrics = {primary: correct / total}
     result = {
         "benchmark": "bfcl_v4",
         "model": model,

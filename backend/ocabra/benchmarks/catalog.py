@@ -239,6 +239,14 @@ for _app, _suite, _args in (
     )
 
 
+APPS["bfcl"].suites["criba_mixta"] = replace(
+    APPS["bfcl"].suites["core"],
+    name="criba_mixta",
+    description="Doce casos BFCL: tres simples, tres múltiples, tres paralelos y tres de irrelevancia.",
+    default_args=("--categories", "simple_python,multiple,parallel,irrelevance", "--limit", "3"),
+)
+
+
 APPS["api"] = replace(
     APPS["ocabra"],
     name="api",

@@ -72,6 +72,16 @@ describe("benchmark time estimate", () => {
     expect(estimate?.seconds).toBe(660)
   })
 
+  it("uses comparable performance batches to scale another model's observed suite time", () => {
+    const perf = completedRun({ app: "ocabra", suite: "velocidad", attemptSeconds: 30 })
+    perf.result = Object.fromEntries([["model-a", 10], ["model-b", 20]].map(([model, time]) =>
+      [model, { parallel_batches: [{ concurrency: 4, batch_elapsed_s: time }] }]))
+    const estimate = estimateBenchmarkTime([
+      perf, completedRun({ app: "ifeval", suite: "full", attemptSeconds: 300 }),
+    ], "ifeval", "full", [], ["model-b"])
+    expect(estimate?.models[0]).toMatchObject({ seconds: 600, source: "performance", confidence: "low" })
+  })
+
   it("scales IFEval quick samples to the 541-case full suite", () => {
     const estimate = estimateBenchmarkTime([
       completedRun({ app: "ifeval", suite: "quick", attemptSeconds: 100 }),

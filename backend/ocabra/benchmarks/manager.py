@@ -309,6 +309,31 @@ def backend_version_observations(
     return modules
 
 
+def execution_targets(
+    app: str, node: str | None, provider_id: uuid.UUID | None, model: str | None = None
+) -> tuple[str, ...]:
+    """Recursos compartidos por una prueba. Escriba usa embeddings del hub."""
+    if provider_id is None and app != "api":
+        return (node or "",)
+    target = f"api/{provider_id or ENVIRONMENT_PROVIDER_ID}"
+    if model:
+        target += f"/{model}"
+    return (target, "") if app == "escriba" else (target,)
+
+
+def targets_available(targets: tuple[str, ...], busy: set[str]) -> bool:
+    if not busy.isdisjoint(targets):
+        return False
+    target = targets[0]
+    if not target.startswith("api/"):
+        return True
+    provider = "/".join(target.split("/", 2)[:2])
+    active_models = sum(key.startswith(provider + "/") for key in busy)
+    if target == provider:  # Rendimiento mide el proveedor en exclusiva.
+        return active_models == 0
+    return provider not in busy and active_models < settings.benchmark_provider_parallel_models
+
+
 class BenchmarkManager:
     """Single-worker queue for reproducible application benchmarks."""
 
@@ -372,9 +397,10 @@ class BenchmarkManager:
         duration_ms: int,
         streamed: bool,
         truncated: bool = False,
+        attempt: tuple[uuid.UUID, uuid.UUID] | None = None,
     ) -> None:
         """Guarda (en segundo plano) una petición del runner y su respuesta."""
-        active = self._active_by_node.get(node.lower())
+        active = attempt or self._active_by_node.get(node.lower())
         run_id, attempt_id = active if active else (None, None)
         task = asyncio.get_running_loop().create_task(
             self._store_capture(
@@ -491,7 +517,7 @@ class BenchmarkManager:
         self._stop.set()
         self._wake.set()
         await self._terminate_process()
-        for task in (self._task, self._provision_task, *self._running.values()):
+        for task in (self._task, self._provision_task, *set(self._running.values())):
             if task is not None:
                 task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -718,10 +744,9 @@ class BenchmarkManager:
                 if job is not None and self._identity is not None:
                     runner = DiagnosisRunner(self._app, self._diagnoses, self._identity.raw_api_key)
                     self._diagnosis_runner = runner
-                    try:
-                        await runner.run(job)
-                    finally:
-                        self._diagnosis_runner = None
+                    task = asyncio.create_task(self._execute_diagnosis(runner, job))
+                    self._running[""] = task
+                    task.add_done_callback(lambda done: self._run_finished("", done))
                     continue
             except asyncio.CancelledError:
                 raise
@@ -734,6 +759,14 @@ class BenchmarkManager:
             except TimeoutError:
                 pass
             self._wake.clear()
+
+    async def _execute_diagnosis(self, runner: DiagnosisRunner, job: dict) -> None:
+        try:
+            await runner.run(job)
+        except Exception as exc:
+            logger.exception("benchmark_diagnosis_error", error=str(exc))
+        finally:
+            self._diagnosis_runner = None
 
     async def _enqueue_due_schedules(self) -> None:
         """Materialize due plans once and advance their clock atomically."""
@@ -785,17 +818,20 @@ class BenchmarkManager:
             picked = await self._next_queued(set(self._running))
             if picked is None:
                 return started
-            run_id, target = picked
+            run_id, targets = picked
             task = asyncio.create_task(
-                self._execute_run_guarded(run_id), name=f"benchmark-run-{target or 'local'}"
+                self._execute_run_guarded(run_id), name=f"benchmark-run-{targets[0] or 'local'}"
             )
-            self._running[target] = task
-            task.add_done_callback(lambda _t, target=target: self._run_finished(target, _t))
+            for target in targets:
+                self._running[target] = task
+                task.add_done_callback(lambda _t, target=target: self._run_finished(target, _t))
             started += 1
 
     def _run_finished(self, target: str, task: asyncio.Task[None]) -> None:
         if self._running.get(target) is task:
             self._running.pop(target, None)
+            if target.startswith("api/"):
+                self._corrala_slots.pop(target, None)
         self._wake.set()
 
     async def _execute_run_guarded(self, run_id: uuid.UUID) -> None:
@@ -806,7 +842,7 @@ class BenchmarkManager:
         except Exception as exc:  # noqa: BLE001 — one broken run must not kill the queue
             logger.exception("benchmark_worker_error", run_id=str(run_id), error=str(exc))
 
-    async def _next_queued(self, busy: set[str]) -> tuple[uuid.UUID, str] | None:
+    async def _next_queued(self, busy: set[str]) -> tuple[uuid.UUID, tuple[str, ...]] | None:
         """La ejecución en cola más antigua de una máquina que no esté midiendo ya."""
         async with AsyncSessionLocal() as session:
             query = (
@@ -820,17 +856,15 @@ class BenchmarkManager:
                 )
                 .order_by(BenchmarkRun.created_at)
             )
-            if "" in busy:
-                query = query.where(BenchmarkRun.node.is_not(None))
-            remote = [name for name in busy if name]
-            if remote:
-                query = query.where(
-                    sa.or_(BenchmarkRun.node.is_(None), BenchmarkRun.node.not_in(remote))
-                )
             for run in (await session.scalars(query)).all():
+                models = run.models[run.current_model_index : run.current_model_index + 1]
+                model = models[0] if models and run.suite != "velocidad" else None
+                targets = execution_targets(run.app, run.node, run.provider_id, model)
+                if not targets_available(targets, busy):
+                    continue
                 decision = await self._screening(session, run)
                 if decision != "waiting":
-                    return run.id, run.node or ""
+                    return run.id, targets
             return None
 
     @staticmethod
@@ -863,6 +897,8 @@ class BenchmarkManager:
                     BenchmarkRun.status == "queued",
                     BenchmarkRun.node.is_(None),
                     BenchmarkRun.cloud.is_(None),
+                    BenchmarkRun.app != "api",
+                    sa.or_(BenchmarkRun.provider_id.is_(None), BenchmarkRun.app == "escriba"),
                 )
                 .limit(1)
             )
@@ -1027,7 +1063,7 @@ class BenchmarkManager:
         args = await self._suite_args(run_id)
         if app.name in {"ifeval", "bfcl"}:
             if provider:
-                limit, args = concurrency_limit({"config": {"parallel_slots": 4}}, args)
+                limit, args = concurrency_limit(None, args)
             else:
                 snapshot = await self._model_snapshot(model, node)
                 limit, args = concurrency_limit(snapshot or {}, args)
@@ -1037,7 +1073,8 @@ class BenchmarkManager:
             command.extend(suite.resume_args)
         await self._set_phase(run_id, "running")
         started_at = datetime.now(UTC)
-        self._observed_sampling.pop(((node or "").lower(), model), None)
+        if not external_api:
+            self._observed_sampling.pop(((node or "").lower(), model), None)
         if sampling is not None and self._identity is not None:
             self._sampling_overrides[str(run_id)] = {
                 "profile": model,
@@ -1051,10 +1088,16 @@ class BenchmarkManager:
                 model,
                 settings.benchmark_base_url.rstrip("/"),
                 self._identity.raw_api_key,
+                target=execution_targets(
+                    app.name, node, provider_id, None if suite.name == "velocidad" else model
+                )[0],
+                attempt=(run_id, attempt.id),
                 allow_embeddings=app.name == "escriba",
             )
             self.provider_inference[run_id] = inference
-        self._active_by_node[(node or "").lower()] = (run_id, attempt.id)
+        uses_node = inference is None or inference.allow_embeddings
+        if uses_node:
+            self._active_by_node[(node or "").lower()] = (run_id, attempt.id)
         try:
             outcome = await self._run_process(
                 run_id,
@@ -1069,7 +1112,8 @@ class BenchmarkManager:
         finally:
             self._sampling_overrides.pop(str(run_id), None)
             self.provider_inference.pop(run_id, None)
-            self._active_by_node.pop((node or "").lower(), None)
+            if uses_node:
+                self._active_by_node.pop((node or "").lower(), None)
             if inference:
                 await inference.client.aclose()
             # Lo que la suite escribió, salga como salga el intento: los fallos
@@ -1105,7 +1149,7 @@ class BenchmarkManager:
                 environment, started_at, finished_at, source, node=node
             )
             environment["requests"]["elapsedMs"] = elapsed_ms
-        observed = self._sampling_summary(node, model)
+        observed = None if external_api else self._sampling_summary(node, model)
         if observed:
             environment.setdefault("model", {})["requestSampling"] = observed
         historical = (
@@ -1205,7 +1249,9 @@ class BenchmarkManager:
             )
             env["OPENAI_COMPATIBLE_KEY"] = inference.token
         if app_name == "corrala":
-            env["CORRALA_BENCH_DATABASE_URL"] = await self._corrala_database_url(node or "")
+            env["CORRALA_BENCH_DATABASE_URL"] = await self._corrala_database_url(
+                inference.target if inference else node or ""
+            )
         if progress_path is not None:
             env["OCABRA_BENCHMARK_PROGRESS_PATH"] = str(progress_path)
         log_path.parent.mkdir(parents=True, exist_ok=True)
