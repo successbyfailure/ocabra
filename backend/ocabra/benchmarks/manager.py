@@ -42,7 +42,7 @@ from ocabra.benchmarks.providers import (
     legacy_provider_available,
     provider_connection,
 )
-from ocabra.benchmarks.screening import concurrency_limit, screening_decision
+from ocabra.benchmarks.screening import SHORT_SUITES, concurrency_limit, screening_decision
 from ocabra.config import APP_VERSION, settings
 from ocabra.core.cloud import timeline as cloud_timeline
 from ocabra.database import AsyncSessionLocal
@@ -845,7 +845,7 @@ class BenchmarkManager:
                 .options(sa.orm.undefer(BenchmarkRun.result))
                 .where(
                     BenchmarkRun.batch_id == run.batch_id,
-                    BenchmarkRun.suite.in_(("criba", "criba_documentos")),
+                    BenchmarkRun.suite.in_(SHORT_SUITES),
                 )
             )
         ).all()

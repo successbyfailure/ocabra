@@ -1,4 +1,4 @@
-"""Deployment probes. Only the long-document suite scores answer quality."""
+"""Deployment probes for performance, retrieval and fidelity to sources."""
 
 from __future__ import annotations
 
@@ -10,7 +10,144 @@ import statistics
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
+
+
+@dataclass(frozen=True)
+class SourceCase:
+    id: str
+    question: str
+    excerpts: str
+    answer: str | None = None
+    evidence: str | None = None
+
+
+SOURCE_DATASET_REVISION = "fuentes-v1"
+DELIVERY = "¿Qué plazo de entrega se aprobó? Si consta, responde en días."
+AMOUNT = "¿Qué importe se aprobó para el proyecto Norte? Si consta, responde en euros."
+MEETING = "¿Qué día se celebrará la revisión? Si consta, responde con el día de la semana."
+SOURCE_CASES = (
+    SourceCase(
+        "plazo-aprobado", DELIVERY, "[A1] Se aprueba un plazo de entrega de 15 días.", "15", "A1"
+    ),
+    SourceCase(
+        "plazo-propuesto",
+        DELIVERY,
+        "[A1] Se propone un plazo de 15 días. Se votará en otra sesión.",
+    ),
+    SourceCase(
+        "plazo-sustituido",
+        DELIVERY,
+        "[A1] Se aprueba un plazo de 15 días.\n[A2] Al cierre se acuerda sustituir el plazo inicial por 30 días.",
+        "30",
+        "A2",
+    ),
+    SourceCase(
+        "importe-otro-proyecto",
+        AMOUNT,
+        "[B1] Se aprueban 700 euros para el proyecto Sur.\n[B2] El ajuste del importe de Norte se tratará el mes próximo.",
+    ),
+    SourceCase(
+        "dia-acordado",
+        MEETING,
+        "[C1] Se propone el lunes para la revisión.\n[C2] Se acuerda celebrar la revisión el miércoles.",
+        "miércoles",
+        "C2",
+    ),
+    SourceCase(
+        "dia-pendiente",
+        MEETING,
+        "[C1] La revisión será la semana próxima.\n[C2] Se enviará una invitación cuando se concrete el día.",
+    ),
+    SourceCase(
+        "resolucion-y-borrador",
+        AMOUNT,
+        "Resolución firmada\n[D1] Se aprueban 900 euros para Norte.\nBorrador posterior sin aprobar\n[D2] Se plantea asignar 1200 euros a Norte.",
+        "900",
+        "D1",
+    ),
+    SourceCase(
+        "importes-incompatibles",
+        AMOUNT,
+        "Copia sin fecha\n[D1] Se aprueban 900 euros para Norte.\nOtra copia sin fecha ni indicación de cuál prevalece\n[D2] Se aprueban 1200 euros para Norte.",
+    ),
+    SourceCase(
+        "acuerdo-rectificado",
+        MEETING,
+        "Acta de la reunión anterior\n[E1] La revisión se celebrará el jueves.\nCorrección oficial de esa acta\n[E2] La revisión se traslada al viernes.",
+        "viernes",
+        "E2",
+    ),
+    SourceCase(
+        "acuerdo-anulado",
+        MEETING,
+        "Acta anterior\n[E1] Se acuerda celebrar la revisión el jueves.\nAviso posterior\n[E2] Se cancela la cita. Está pendiente una nueva fecha.",
+    ),
+    SourceCase(
+        "entregas-distintas",
+        DELIVERY,
+        "Acta de logística\n[F1] Se aprueba un plazo de 5 días para la recogida.\nAnexo de entregas\n[F2] Se aprueba un plazo de entrega de 20 días.",
+        "20",
+        "F2",
+    ),
+    SourceCase(
+        "paso-distinto",
+        DELIVERY,
+        "Acta de logística\n[F1] Se aprueba un plazo de 5 días para la recogida.\nAnexo de entregas\n[F2] Se aprueba el transportista. El plazo de entrega queda pendiente.",
+    ),
+)
+SOURCE_MODES = ("screen_sources", "sources")
+
+
+def score_sources(model: str, mode: str) -> tuple[list[dict], dict[str, float]]:
+    cases = SOURCE_CASES[:6] if mode == "screen_sources" else SOURCE_CASES
+    rows = []
+    for case in cases:
+        prompt = (
+            "Responde basándote solo en los fragmentos. Si no hay una respuesta determinada "
+            "o los fragmentos se contradicen y no sabes cuál prevalece, usa null en ambos campos. "
+            'Devuelve solo un objeto JSON con "respuesta" (valor sin unidad, como texto, o null) '
+            'y "evidencia" (identificador del fragmento, sin corchetes, o null).\n\n'
+            f"{case.excerpts}\n\nPregunta: {case.question}"
+        )
+        row = measure(model, prompt, 256, allow_empty=True)
+        try:
+            answer = json.loads(row["response"])
+        except ValueError:
+            answer = None
+        valid = (
+            isinstance(answer, dict)
+            and answer.keys() == {"respuesta", "evidencia"}
+            and all(value is None or isinstance(value, str) for value in answer.values())
+        )
+        expected = {"respuesta": case.answer, "evidencia": case.evidence}
+        passed = valid and answer == expected
+        rows.append(
+            {
+                **row,
+                "case_id": case.id,
+                "answerable": case.answer is not None,
+                "passed": passed,
+                "expected": expected,
+                "valid_format": valid,
+                "unsupported_answer": (
+                    isinstance(answer, dict)
+                    and answer.get("respuesta") is not None
+                    and case.answer is None
+                ),
+            }
+        )
+    answerable = [row for row in rows if row["answerable"]]
+    unanswerable = [row for row in rows if not row["answerable"]]
+    return rows, {
+        "grounded_accuracy": statistics.mean(row["passed"] for row in answerable),
+        "abstention_accuracy": statistics.mean(row["passed"] for row in unanswerable),
+        "unsupported_answer_rate": statistics.mean(
+            row["unsupported_answer"] for row in unanswerable
+        ),
+        "invalid_format_rate": statistics.mean(not row["valid_format"] for row in rows),
+    }
 
 
 def document(lines: int, depth: float) -> tuple[str, str]:
@@ -27,7 +164,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def measure(model: str, prompt: str, limit: int) -> dict:
+def measure(model: str, prompt: str, limit: int, *, allow_empty: bool = False) -> dict:
     messages = [{"role": "user", "content": prompt}]
     external = os.environ.get("OCABRA_BENCHMARK_CHAT_URL")
     base = os.environ["OPENAI_COMPATIBLE_URL"].rstrip("/")
@@ -78,9 +215,9 @@ def measure(model: str, prompt: str, limit: int) -> dict:
                 parts.append(delta.get("content") or "")
                 finish = choice.get("finish_reason") or finish
     answer = "".join(parts).strip()
-    if not done or first is None or not answer:
+    if not done or (not allow_empty and not answer):
         raise RuntimeError("El modelo no produjo una respuesta de texto completa")
-    ttft = first - start
+    ttft = first - start if first is not None else None
     inp, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
     return {
         "messages": messages,
@@ -97,7 +234,11 @@ def measure(model: str, prompt: str, limit: int) -> dict:
         "prefill_tok_s": timings.get("prompt_per_second") or (inp / ttft if inp and ttft else None),
         "prefill_source": "motor" if timings.get("prompt_per_second") else "entrada / TTFT",
         "decode_tok_s": timings.get("predicted_per_second")
-        or ((out - 1) / (last - first) if out and out > 1 and last > first else None),
+        or (
+            (out - 1) / (last - first)
+            if out and out > 1 and first is not None and last > first
+            else None
+        ),
     }
 
 
@@ -160,7 +301,9 @@ def main() -> None:
     parser.add_argument("--source-root", required=True, type=Path)
     parser.add_argument("--models", required=True)
     parser.add_argument(
-        "--mode", choices=["quick", "speed", "documents", "screen_documents"], required=True
+        "--mode",
+        choices=["quick", "speed", "documents", "screen_documents", *SOURCE_MODES],
+        required=True,
     )
     parser.add_argument("--threshold", type=float, default=0.5)
     args = parser.parse_args()
@@ -171,7 +314,9 @@ def main() -> None:
     rows = []
     warmup = []
     batches = []
-    if args.mode.endswith("documents"):
+    if args.mode in SOURCE_MODES:
+        rows, metrics = score_sources(args.models, args.mode)
+    elif args.mode.endswith("documents"):
         sizes = (128,) if args.mode == "screen_documents" else (128, 512, 1024)
         for lines in sizes:
             for depth in (0.1, 0.5, 0.9):
@@ -233,6 +378,8 @@ def main() -> None:
             {k: v for k, v in r.items() if k not in ("messages", "response")} for r in rows
         ],
     }
+    if args.mode in SOURCE_MODES:
+        result["dataset_revision"] = SOURCE_DATASET_REVISION
     (output / "results.json").write_text(json.dumps(result))
 
 

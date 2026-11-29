@@ -213,13 +213,15 @@ export function benchmarkPreset(preset: "criba" | "final", concurrency: number):
       app, suite: "criba", suite_args: ["ifeval", "bfcl"].includes(app) ? concurrencyArgs : [],
     })),
     { app: "ocabra", suite: "criba_documentos" },
+    { app: "ocabra", suite: "criba_fuentes" },
   ]
   return [
     { app: "ifeval", suite: "full", suite_args: concurrencyArgs },
     { app: "bfcl", suite: "core", suite_args: concurrencyArgs },
     { app: "corrala", suite: "llm", suite_args: ["--profile", "full"] },
     { app: "escriba", suite: "llm" }, { app: "fulcrum", suite: "orquestacion" },
-    { app: "ocabra", suite: "documentos" }, { app: "ocabra", suite: "velocidad" },
+    { app: "ocabra", suite: "documentos" }, { app: "ocabra", suite: "fuentes" },
+    { app: "ocabra", suite: "velocidad" },
   ]
 }
 

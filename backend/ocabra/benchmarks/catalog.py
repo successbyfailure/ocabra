@@ -188,7 +188,7 @@ def _probe(name: str, description: str, mode: str) -> SuiteSpec:
 
 APPS["ocabra"] = AppSpec(
     "ocabra",
-    "Velocidad del despliegue y recuperación en documentos largos.",
+    "Velocidad del despliegue, recuperación en documentos largos y fidelidad a fuentes.",
     "bundled",
     "v1",
     ".",
@@ -209,6 +209,16 @@ APPS["ocabra"] = AppSpec(
             "criba_documentos",
             "Recuperación en un documento a tres profundidades.",
             "screen_documents",
+        ),
+        "criba_fuentes": _probe(
+            "criba_fuentes",
+            "Fidelidad a fuentes: seis casos de respuesta con evidencia y abstención.",
+            "screen_sources",
+        ),
+        "fuentes": _probe(
+            "fuentes",
+            "Fidelidad a fuentes: doce casos con propuestas, correcciones y documentos contradictorios.",
+            "sources",
         ),
     },
 )

@@ -215,10 +215,14 @@ it("usa velocidad dedicada, excluye la criba y muestra la recuperación exacta",
   speed.result.m = { benchmark: "speed", metrics: { decode_tok_s: 77 } }
   const docs = run("ocabra", "documentos", "m", 0)
   docs.result.m = { benchmark: "documents", metrics: { retrieval_accuracy: 2 / 3 } }
-  const runs = [speed, docs, run("ifeval", "criba", "m", 1), run("escriba", "llm", "m", 0.8)]
+  const sources = run("ocabra", "fuentes", "m", 0)
+  sources.result.m = { benchmark: "sources", metrics: { grounded_accuracy: 0.5, abstention_accuracy: 1 } }
+  const short = run("ocabra", "criba_fuentes", "m", 0)
+  short.result.m = { benchmark: "screen_sources", metrics: { grounded_accuracy: 1, abstention_accuracy: 0 } }
+  const runs = [speed, docs, sources, short, run("ifeval", "criba", "m", 1), run("escriba", "llm", "m", 0.8)]
   const rows = buildModelRanking(runs, RANKING_PROFILES[0].weights)
   expect(rows[0].speedTokS).toBe(77)
-  expect(capabilityRows(runs, rows)[0].values).toEqual([expect.closeTo(0.8), 2 / 3, undefined, undefined, undefined])
+  expect(capabilityRows(runs, rows)[0].values).toEqual([expect.closeTo(0.8), 2 / 3, undefined, undefined, undefined, 0.5, 1])
 })
 
 it("compara una suite externa con el hub y conserva la identidad de cada proveedor", () => {

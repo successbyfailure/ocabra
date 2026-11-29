@@ -130,6 +130,10 @@ function parseEscriba(
 
 const PUBLIC_METRICS: Record<string, [string, MetricFormat, ("higher" | "lower")?]> = {
   retrieval_accuracy: ["Recuperación exacta", "percent", "higher"],
+  grounded_accuracy: ["Respuesta y evidencia correctas", "percent", "higher"],
+  abstention_accuracy: ["Abstención correcta", "percent", "higher"],
+  unsupported_answer_rate: ["Respuestas sin respaldo en JSON", "percent", "lower"],
+  invalid_format_rate: ["Formato inválido", "percent", "lower"],
   prefill_tok_s: ["Prefill efectivo", "rate", "higher"],
   decode_tok_s: ["Generación", "rate", "higher"],
   ttft_s: ["Primer token", "seconds", "lower"],
@@ -174,12 +178,27 @@ function parsePublic(
     const parsed = metric(key, definition[0], value, definition[1], definition[2])
     return parsed ? [parsed] : []
   })
+  const fidelity = result.benchmark === "sources" || result.benchmark === "screen_sources"
+  const label = result.benchmark === "screen_sources" ? "Fidelidad a fuentes · corta"
+    : fidelity ? "Fidelidad a fuentes · completa" : result.benchmark
   const summary = {
     model: typeof result.model === "string" ? result.model : outerModel,
-    scope: `${result.benchmark}${typeof result.cases === "number" ? ` · ${result.cases} casos` : ""}`,
+    scope: `${label}${typeof result.cases === "number" ? ` · ${result.cases} casos` : ""}`,
     status: typeof result.status === "string" ? result.status : null,
     metrics,
     raw: result,
+  }
+  if (fidelity && Array.isArray(result.samples)) {
+    return [summary, ...result.samples.flatMap(sample => {
+      const row = asRecord(sample)
+      if (!row || typeof row.case_id !== "string") return []
+      return [{ ...summary, scope: row.case_id.replace(/-/g, " "), metrics: present([
+        metric("passed", "Acierto", row.passed, "boolean"),
+        metric("answerable", "Respuesta respaldada disponible", row.answerable, "boolean"),
+        metric("valid_format", "Formato válido", row.valid_format, "boolean"),
+        metric("unsupported_answer", "Respuesta sin respaldo en JSON", row.unsupported_answer, "boolean"),
+      ]), raw: row }]
+    })]
   }
   if (!Array.isArray(result.samples) || !["speed", "documents", "screen_documents"].includes(String(result.benchmark))) return [summary]
   const batches = Array.isArray(result.parallel_batches) ? result.parallel_batches.flatMap(sample => {

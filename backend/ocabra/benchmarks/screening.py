@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from statistics import mean
 
+SHORT_SUITES = ("criba", "criba_documentos", "criba_fuentes")
+
 
 def concurrency_limit(snapshot: dict, args: list[str]) -> tuple[int, list[str]]:
     requested = 4
@@ -33,6 +35,11 @@ def concurrency_limit(snapshot: dict, args: list[str]) -> tuple[int, list[str]]:
 
 def quality(app: str, result: dict) -> float | None:
     metrics = result.get("metrics") or {}
+    if app == "ocabra" and result.get("benchmark") == "screen_sources":
+        scores = [metrics.get("grounded_accuracy"), metrics.get("abstention_accuracy")]
+        if all(isinstance(score, (int, float)) and 0 <= score <= 1 for score in scores):
+            return mean(scores)
+        return None
     if app == "corrala":
         rows = [
             r
@@ -65,7 +72,7 @@ def screening_decision(run, screens) -> str:
     if smoke is None:
         return "ready"
     model = run.models[run.current_model_index]
-    is_short = run.suite in {"criba", "criba_documentos"}
+    is_short = run.suite in SHORT_SUITES
     scores = []
     for stage in [smoke] if is_short else screens:
         result = (stage.result or {}).get(model)

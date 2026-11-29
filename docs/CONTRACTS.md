@@ -553,8 +553,18 @@ al intento, la suma HTTP por solicitud y la suma del tiempo de motor,
 respectivamente. Los datos ausentes se omiten o se devuelven como null.
 
 
+Las suites `ocabra/criba_fuentes` y `ocabra/fuentes` incluyen seis y doce casos
+respectivamente. Ambas guardan la revisión del conjunto de casos en
+`dataset_revision` y publican cuatro tasas entre 0 y 1. `grounded_accuracy`
+exige el valor y el fragmento correctos entre los casos con respuesta.
+`abstention_accuracy` exige una abstención válida en los casos sin respuesta.
+`unsupported_answer_rate` cuenta respuestas no nulas en JSON entre los casos
+sin respuesta y `invalid_format_rate` mide los fallos de formato en todos los casos.
+Los resultados incluyen el veredicto por caso. Ambas suites admiten proveedores API.
+
 La batería que incluye `ocabra/criba` usa esa prueba como smoke. Las otras
-suites `criba` y `criba_documentos` producen puntuaciones de 0 a 1. Para cada
+suites `criba`, `criba_documentos` y `criba_fuentes` producen puntuaciones de
+0 a 1. Fidelidad a fuentes aporta la media de acierto y abstención. Para cada
 modelo, las suites restantes esperan a las cortas del mismo `batch_id`.
 Pasan si la media alcanza `--threshold` (por defecto 0,5), y en caso
 contrario se registra `{"status":"screened_out","reason":"…"}` sin lanzar el

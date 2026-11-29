@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "app": "ocabra",
-  "description": "Velocidad del despliegue y recuperación en documentos largos.",
+  "description": "Velocidad del despliegue, recuperación en documentos largos y fidelidad a fuentes.",
   "repository": "bundled",
   "default_revision": "v1",
   "dataset_root": ".",
@@ -54,6 +54,26 @@
       "default_args": [
         "--mode",
         "screen_documents"
+      ]
+    },
+    "criba_fuentes": {
+      "description": "Fidelidad a fuentes: seis casos de respuesta con evidencia y abstención.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "screen_sources"
+      ]
+    },
+    "fuentes": {
+      "description": "Fidelidad a fuentes: doce casos con propuestas, correcciones y documentos contradictorios.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "sources"
       ]
     }
   }

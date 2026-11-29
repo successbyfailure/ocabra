@@ -154,7 +154,10 @@ export function BenchmarkResultsDashboard({ runs }: { runs: BenchmarkRun[] }) {
       <BenchmarkModelRanking runs={completed} />
       {capabilities.length > 0 && <section className="overflow-x-auto rounded-xl border border-border bg-card p-4">
         <h2 className="mb-3 font-medium">Capacidades por modelo</h2>
-        <table className="w-full text-left text-sm"><thead><tr>{["Modelo", "Manejar textos", "Copiar información fielmente", "Seguir instrucciones", "Orquestar procesos", "Usar herramientas"].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead>
+        <table className="w-full text-left text-sm"><thead><tr>{[
+          "Modelo", "Manejar textos", "Copiar información fielmente", "Seguir instrucciones",
+          "Orquestar procesos", "Usar herramientas", "Fidelidad a fuentes", "Abstención correcta",
+        ].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead>
           <tbody>{capabilities.map(row => <tr key={row.id} className="border-t"><th className="p-2 font-mono text-xs">{row.profile}</th>{row.values.map((value, i) => <td key={i} className="p-2">{value === undefined ? "—" : `${Math.round(value * 100)} %`}</td>)}</tr>)}</tbody>
         </table>
       </section>}

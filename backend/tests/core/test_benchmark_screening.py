@@ -45,6 +45,49 @@ def test_concurrency_respects_slots_and_explicit_limit():
         concurrency_limit(snapshot, ["--concurrency", "0"])
 
 
+@pytest.mark.parametrize(("mode", "count"), [("screen_sources", 6), ("sources", 12)])
+def test_sources_require_evidence_and_valid_abstention(mode, count, tmp_path, monkeypatch):
+    answers = iter(
+        [
+            '{"respuesta":"15","evidencia":"A1"}',
+            '{"respuesta":"15","evidencia":"A1"}',
+            '{"respuesta":"30","evidencia":"A1"}',
+            '{"respuesta":null,"evidencia":null}',
+            '{"respuesta":"miércoles","evidencia":"C2"}',
+            "No consta",
+        ]
+        + ['{"respuesta":null,"evidencia":null}'] * 6
+    )
+    monkeypatch.setattr(
+        deployment, "measure", lambda *args, **kwargs: {"response": next(answers), "duration_s": 1}
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["probe", "--source-root", str(tmp_path), "--mode", mode, "--models", "m"]
+    )
+    deployment.main()
+    output = tmp_path / "results_deployment"
+    result = json.loads((output / "results.json").read_text())
+    assert result["cases"] == count
+    assert result["dataset_revision"] == "fuentes-v1"
+    assert result["metrics"] == {
+        "grounded_accuracy": 4 / count,
+        "abstention_accuracy": (1 if count == 6 else 4) / (count // 2),
+        "unsupported_answer_rate": 2 / count,
+        "invalid_format_rate": 1 / count,
+    }
+    assert [row["passed"] for row in result["samples"][:6]] == [
+        True,
+        False,
+        False,
+        True,
+        True,
+        False,
+    ]
+    assert result["usage"]["count"] == count
+    assert "response" not in result["samples"][0]
+    assert len((output / "runs.jsonl").read_text().splitlines()) == count
+
+
 @pytest.mark.parametrize(("mode", "count"), [("quick", 1), ("speed", 19), ("documents", 9)])
 def test_streamed_suite_writes_observed_timings_and_exact_retrieval(
     mode, count, tmp_path, monkeypatch

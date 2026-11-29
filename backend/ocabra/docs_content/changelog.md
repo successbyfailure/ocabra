@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.154.0 — 2026-11-29
+
+- El catálogo de benchmarks incluye `ocabra/criba_fuentes` y `ocabra/fuentes`
+  para modelos locales, remotos y de proveedores API. Miden aciertos con
+  evidencia y abstenciones correctas por separado y guardan el veredicto
+  por caso y la revisión del dataset.
+
 ## 0.153.0 — 2026-11-29
 
 - Benchmarks añade una vista de velocidad por hardware, backend y host,

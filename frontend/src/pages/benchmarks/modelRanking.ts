@@ -424,13 +424,19 @@ function deploymentMetrics(runs: BenchmarkRun[], suite: string, key: string, fil
 }
 
 export function capabilityRows(runs: BenchmarkRun[], rows: ModelRankingRow[]) {
-  const retrieval = deploymentMetrics(runs, "documentos", "retrieval_accuracy", {hardware: "", ocabraVersion: ""})
-  const profiles = new Map([...retrieval].map(([id, v]) => [id, v.profile]))
+  const filters = { hardware: "", ocabraVersion: "" }
+  const retrieval = deploymentMetrics(runs, "documentos", "retrieval_accuracy", filters)
+  const grounded = deploymentMetrics(runs, "fuentes", "grounded_accuracy", filters)
+  const abstention = deploymentMetrics(runs, "fuentes", "abstention_accuracy", filters)
+  const profiles = new Map([...retrieval, ...grounded, ...abstention].map(([id, value]) => [id, value.profile]))
   const ranked = new Map(rows.map(row => [row.id, row]))
   for (const row of rows) profiles.set(row.id, row.profile)
   return [...profiles].map(([id, profile]) => {
     const cells = ranked.get(id)?.cells
-    return { id, profile, values: [cells?.escriba?.quality, retrieval.get(id)?.value, cells?.ifeval?.quality, cells?.fulcrum?.quality, cells?.bfcl?.quality] }
+    return { id, profile, values: [
+      cells?.escriba?.quality, retrieval.get(id)?.value, cells?.ifeval?.quality,
+      cells?.fulcrum?.quality, cells?.bfcl?.quality, grounded.get(id)?.value, abstention.get(id)?.value,
+    ] }
   })
 }
 
