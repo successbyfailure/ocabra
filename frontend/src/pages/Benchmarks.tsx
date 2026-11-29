@@ -8,11 +8,12 @@ import { toast } from "sonner"
 import { api } from "@/api/client"
 import { formatDateTime, formatDurationBetween, podReadinessParts } from "@/lib/format"
 import type {
-  BenchmarkAppCatalog, BenchmarkAttempt, BenchmarkBatteryItem, BenchmarkCloudSpec, BenchmarkRun, BenchmarkRunStatus, BenchmarkSchedule,
+  BenchmarkAppCatalog, BenchmarkAttempt, BenchmarkBatteryItem, BenchmarkCloudSpec, BenchmarkProviders, BenchmarkRun, BenchmarkRunStatus, BenchmarkSchedule,
   BenchmarkScheduleInput, FederationPeer, LogicalModel,
   ModelProfile,
 } from "@/types"
 import { BenchmarkCloudFields, CLOUD_NODE, DEFAULT_CLOUD_SPEC } from "./benchmarks/BenchmarkCloudFields"
+import { BenchmarkProviderFields, ENVIRONMENT_PROVIDER } from "./benchmarks/BenchmarkProviderFields"
 import { BenchmarkDiagnoses } from "./benchmarks/BenchmarkDiagnosis"
 import { BenchmarkResultsDashboard } from "./benchmarks/BenchmarkResultsDashboard"
 import { BenchmarkRunsList } from "./benchmarks/BenchmarkRunsList"
@@ -235,6 +236,17 @@ export function Benchmarks() {
   const [models, setModels] = useState<string[]>([])
   const [externalModels, setExternalModels] = useState("")
   const externalBattery = appName === "api"
+  const [providers, setProviders] = useState<BenchmarkProviders>({ providers: [], environmentProvider: false })
+  const [provider, setProvider] = useState("")
+  const selectedProvider = externalBattery && provider !== ENVIRONMENT_PROVIDER ? provider || null : null
+  const providerReady = !externalBattery || (provider === ENVIRONMENT_PROVIDER
+    ? providers.environmentProvider : providers.providers.some(item => item.id === provider))
+  const refreshProviders = useCallback(async () => {
+    setProviders(await api.benchmarks.providers.list())
+  }, [])
+  useEffect(() => {
+    if (externalBattery) void refreshProviders().catch(error => toast.error(error instanceof Error ? error.message : "No se pudieron cargar los proveedores"))
+  }, [externalBattery, refreshProviders])
   const [modelSearch, setModelSearch] = useState("")
   const [revision, setRevision] = useState("")
   const [profile, setProfile] = useState("standard")
@@ -366,17 +378,18 @@ export function Benchmarks() {
   }
 
   const createRun = async () => {
-    if (!appName || !suiteName || models.length === 0) {
+    if (!appName || !suiteName || models.length === 0 || !providerReady) {
       toast.error("Selecciona una batería, una suite y al menos un modelo")
       return
     }
     setCreating(true)
     try {
       await api.benchmarks.create({
-        ...orderFields(), models, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE ? node : null, sampling: node ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
+        ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE ? node : null, sampling: node ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
       })
       toast.success(battery.length > 1 ? `Batería de ${battery.length} pruebas añadida a la cola` : "Benchmark añadido a la cola")
       setModels([])
+      setExternalModels("")
       setBattery([])
       await refresh()
       setView("runs")
@@ -388,14 +401,14 @@ export function Benchmarks() {
   }
 
   const schedulePayload = (overrides: Partial<BenchmarkScheduleInput> = {}): BenchmarkScheduleInput => ({
-    name: scheduleName.trim(), ...orderFields(), models, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE ? node : null, sampling: node ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
+    name: scheduleName.trim(), ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE ? node : null, sampling: node ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
     enabled: scheduleEnabled,
     weekdays: scheduleDays, timeOfDay: scheduleTime, timezone: scheduleTimezone,
     ...overrides,
   })
 
   const saveSchedule = async () => {
-    if (!scheduleName.trim() || !appName || !suiteName || models.length === 0) {
+    if (!scheduleName.trim() || !appName || !suiteName || models.length === 0 || !providerReady) {
       toast.error("Pon nombre al plan y selecciona al menos un modelo")
       return
     }
@@ -426,6 +439,7 @@ export function Benchmarks() {
     const parallelArgs = [schedule.suiteArgs, ...(schedule.battery ?? []).map(item => item.suite_args ?? [])].find(args => args.includes("--concurrency"))
     setConcurrency(parallelArgs ? Number(parallelArgs[parallelArgs.indexOf("--concurrency") + 1]) : 4)
     setBattery(schedule.battery?.length ? [{ app: schedule.app, suite: schedule.suite, suite_args: schedule.suiteArgs }, ...schedule.battery] : [])
+    setProvider(schedule.providerId ?? (schedule.app === "api" ? ENVIRONMENT_PROVIDER : ""))
     setExternalModels(schedule.models.join(", "))
     setModels(schedule.models)
     setRevision(schedule.revision)
@@ -448,7 +462,7 @@ export function Benchmarks() {
       await api.benchmarks.schedules.update(schedule.id, {
         name: schedule.name, app: schedule.app, suite: schedule.suite,
         revision: schedule.revision, models: schedule.models, suiteArgs: schedule.suiteArgs,
-        autoPause: schedule.autoPause, node: schedule.node ?? null, sampling: schedule.sampling ?? "benchmark", cloud: schedule.cloud ?? null, enabled: schedule.enabled,
+        autoPause: schedule.autoPause, node: schedule.node ?? null, providerId: schedule.providerId, battery: schedule.battery, sampling: schedule.sampling ?? "benchmark", cloud: schedule.cloud ?? null, enabled: schedule.enabled,
         weekdays: schedule.weekdays, timeOfDay: schedule.timeOfDay,
         timezone: schedule.timezone, ...changes,
       })
@@ -498,7 +512,7 @@ export function Benchmarks() {
     try {
       await api.benchmarks.create({
         app: run.app, suite: run.suite, models: run.models, revision: run.revision,
-        suiteArgs: run.suiteArgs, autoPause: run.autoPause, node: run.cloud ? null : run.node ?? null, sampling: run.sampling ?? "benchmark", cloud: run.cloud ?? null,
+        suiteArgs: run.suiteArgs, providerId: run.providerId, autoPause: run.autoPause, node: run.cloud ? null : run.node ?? null, sampling: run.sampling ?? "benchmark", cloud: run.cloud ?? null,
       })
       toast.success("Configuración añadida de nuevo a la cola")
       await refresh()
@@ -630,6 +644,7 @@ export function Benchmarks() {
 
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)]">
             <div className="space-y-3">
+              {externalBattery && <BenchmarkProviderFields data={providers} value={provider} onChange={setProvider} onSaved={refreshProviders} />}
               {!externalBattery && (peers.length > 0 || cloudReady) && (
                 <div className="space-y-1.5" data-testid="benchmark-node">
                   <label className="text-sm font-medium" htmlFor="benchmark-node-select">Nodo</label>
@@ -758,7 +773,7 @@ export function Benchmarks() {
                   <label className="flex items-center gap-2"><input type="checkbox" checked={scheduleEnabled} onChange={(event) => setScheduleEnabled(event.target.checked)} /><span>Programación activa</span></label>
                   <div className="flex flex-wrap gap-1.5">{WEEKDAYS.map((day, index) => <button key={day} type="button" onClick={() => setScheduleDays((current) => current.includes(index) ? current.length > 1 ? current.filter((value) => value !== index) : current : [...current, index].sort())} className={`h-8 w-8 rounded-full border text-xs ${scheduleDays.includes(index) ? "border-primary bg-primary text-primary-foreground" : "border-border text-muted-foreground"}`}>{day}</button>)}</div>
                   <div className="grid grid-cols-2 gap-2"><label className="space-y-1"><span className="text-xs text-muted-foreground">Hora</span><input type="time" value={scheduleTime} onChange={(event) => setScheduleTime(event.target.value)} className="w-full rounded-md border border-border bg-background px-2 py-2" /></label><label className="space-y-1"><span className="text-xs text-muted-foreground">Zona</span><input value={scheduleTimezone} onChange={(event) => setScheduleTimezone(event.target.value)} className="w-full rounded-md border border-border bg-background px-2 py-2 text-xs" /></label></div>
-                  <button type="button" onClick={() => void saveSchedule()} disabled={creating || models.length === 0 || !scheduleName.trim()} className={ACTION_BUTTON}><Save size={13} /> {editingScheduleId ? "Actualizar plan" : "Guardar plan"}</button>
+                  <button type="button" onClick={() => void saveSchedule()} disabled={creating || models.length === 0 || !scheduleName.trim() || !providerReady} className={ACTION_BUTTON}><Save size={13} /> {editingScheduleId ? "Actualizar plan" : "Guardar plan"}</button>
                   {editingScheduleId && <button type="button" onClick={() => { setEditingScheduleId(null); setScheduleName("") }} className="ml-2 text-xs text-muted-foreground hover:underline">Cancelar edición</button>}
                 </div>
               </details>
@@ -799,9 +814,9 @@ export function Benchmarks() {
                 )}
               </div>
 
-              <button type="button" onClick={() => void createRun()} disabled={creating || loading || models.length === 0} className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-50">
+              <button type="button" onClick={() => void createRun()} disabled={creating || loading || models.length === 0 || !providerReady} className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground disabled:opacity-50">
                 {creating ? <Loader2 size={15} className="animate-spin" /> : <Play size={15} />}
-                {models.length === 0 ? "Selecciona modelos" : battery.length > 1 ? `Encolar batería: ${battery.length} pruebas × ${models.length} modelo${models.length === 1 ? "" : "s"}` : `Encolar ${models.length} modelo${models.length === 1 ? "" : "s"}`}
+                {!providerReady ? "Selecciona un proveedor" : models.length === 0 ? "Selecciona modelos" : battery.length > 1 ? `Encolar batería: ${battery.length} pruebas × ${models.length} modelo${models.length === 1 ? "" : "s"}` : `Encolar ${models.length} modelo${models.length === 1 ? "" : "s"}`}
               </button>
             </div>
           </div>

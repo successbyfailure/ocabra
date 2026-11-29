@@ -352,10 +352,14 @@ que algunos intentos carecen de esa medida.
 
 ### Proveedor con API key
 
-En el hub configura `BENCHMARK_EXTERNAL_CHAT_URL` con el endpoint completo de
-chat completions y `BENCHMARK_EXTERNAL_API_KEY` con la clave del proveedor.
-La aplicación **api** aparece en **Benchmarks → Lanzar** al arrancar con ambas
-variables. Acepta IDs de modelo separados por comas y las suites rápida,
-velocidad y documentos. El proveedor debe admitir chat completions en streaming,
-y los totales de tokens dependen del campo `usage` que devuelva. La clave se
-lee del entorno del hub y se pasa al proveedor como Bearer.
+En **Benchmarks → Lanzar → api**, selecciona **Añadir proveedor** e introduce
+el nombre, el endpoint completo de chat completions y su API key. Puedes
+guardar varios proveedores y cambiar la selección al lanzar o guardar un plan.
+La administración de proveedores requiere el rol de administrador del sistema.
+Las claves se guardan cifradas. Si editas un endpoint, introduce su clave.
+Las ejecuciones anteriores que usaban las variables del hub siguen
+disponibles como **Proveedor del entorno** mientras estén configuradas.
+
+Añade IDs de modelo separados por comas y elige la suite rápida, velocidad o
+documentos. El proveedor debe admitir chat completions en streaming, y los
+totales de tokens dependen del campo `usage` que devuelva.

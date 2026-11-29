@@ -16,6 +16,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.150.0 — 2026-11-29
+
+- Benchmarks permite guardar varios proveedores API desde la interfaz y
+  seleccionar uno por ejecución o plan. La gestión está disponible en
+  `/ocabra/benchmarks/providers` y las credenciales se almacenan cifradas.
+
 ## 0.149.0 — 2026-11-29
 
 - La batería de velocidad mide tiempo de lote, latencia acumulada y rendimiento

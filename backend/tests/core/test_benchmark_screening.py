@@ -203,7 +203,7 @@ def test_external_catalog_and_battery_require_configured_provider(monkeypatch):
     monkeypatch.setattr(settings, "benchmark_external_chat_url", None)
     monkeypatch.setattr(settings, "benchmark_external_api_key", None)
     assert "api" not in {item["app"] for item in catalog_payload()}
-    with pytest.raises(HTTPException, match="Configura el endpoint"):
+    with pytest.raises(HTTPException, match="Selecciona un proveedor"):
         _external_battery(body)
     monkeypatch.setattr(
         settings,
@@ -214,3 +214,65 @@ def test_external_catalog_and_battery_require_configured_provider(monkeypatch):
     assert _external_battery(body)
     with pytest.raises(HTTPException, match="solo admite suites API"):
         _external_battery(body.model_copy(update={"node": "peer"}))
+
+
+@pytest.mark.requires_db
+@pytest.mark.asyncio
+async def test_provider_keys_are_encrypted_and_resolved_per_saved_id(monkeypatch):
+    from uuid import UUID
+
+    from fastapi import HTTPException
+
+    from ocabra.api._deps_auth import UserContext
+    from ocabra.api.internal.benchmarks import (
+        BenchmarkProviderInput,
+        create_benchmark_provider,
+        delete_benchmark_provider,
+        list_benchmark_providers,
+        update_benchmark_provider,
+    )
+    from ocabra.benchmarks.providers import provider_connection
+    from ocabra.config import settings
+    from ocabra.database import AsyncSessionLocal
+    from ocabra.db.benchmarks import BenchmarkProvider
+
+    monkeypatch.setattr(settings, "ocabra_secrets_key", "test-only-encryption-key")
+    admin = UserContext(None, "admin", "system_admin")
+    manager = UserContext(None, "manager", "model_manager")
+    first = await create_benchmark_provider(
+        BenchmarkProviderInput(
+            name="Uno", chat_url="https://one.invalid/v1/chat/completions", api_key="one-key"
+        ),
+        admin,
+    )
+    second = await create_benchmark_provider(
+        BenchmarkProviderInput(
+            name="Dos", chat_url="https://two.invalid/v1/chat/completions", api_key="two-key"
+        ),
+        admin,
+    )
+    first_id, second_id = UUID(first["id"]), UUID(second["id"])
+    try:
+        async with AsyncSessionLocal() as session:
+            row = await session.get(BenchmarkProvider, first_id)
+            assert row.api_key_encrypted != "one-key"
+        listed = await list_benchmark_providers(manager)
+        entries = {item["id"]: item for item in listed["providers"]}
+        assert entries[first["id"]] == {"id": first["id"], "name": "Uno", "chatUrl": None}
+        assert "apiKey" not in first
+        assert (await provider_connection(second_id)).api_key.get_secret_value() == "two-key"
+        with pytest.raises(HTTPException, match="nuevo endpoint"):
+            await update_benchmark_provider(
+                first_id,
+                BenchmarkProviderInput(name="Uno", chat_url="https://new.invalid/chat"),
+                admin,
+            )
+        await update_benchmark_provider(
+            first_id,
+            BenchmarkProviderInput(name="Renombrado", chat_url=first["chatUrl"]),
+            admin,
+        )
+        assert (await provider_connection(first_id)).api_key.get_secret_value() == "one-key"
+    finally:
+        await delete_benchmark_provider(first_id, admin)
+        await delete_benchmark_provider(second_id, admin)

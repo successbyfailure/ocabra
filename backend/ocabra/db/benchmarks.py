@@ -23,6 +23,17 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from ocabra.database import Base
 
 
+class BenchmarkProvider(Base):
+    """A stored OpenAI-compatible endpoint and its encrypted credential."""
+
+    __tablename__ = "benchmark_providers"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    chat_url: Mapped[str] = mapped_column(Text, nullable=False)
+    api_key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class BenchmarkRun(Base):
     __tablename__ = "benchmark_runs"
 
@@ -46,6 +57,7 @@ class BenchmarkRun(Base):
     # El runner sigue en el hub y sus peticiones van forzadas a ese nodo.
     node: Mapped[str | None] = mapped_column(Text, nullable=True)
     sampling: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provider_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
     # Pod propio: especificación de la máquina (ver api BenchmarkCloudSpec).
     cloud: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     cloud_request_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
@@ -147,6 +159,7 @@ class BenchmarkSchedule(Base):
     auto_pause: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     node: Mapped[str | None] = mapped_column(Text, nullable=True)
     sampling: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provider_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
     cloud: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     # Más pruebas del plan: [{app, suite, suite_args}].
     battery: Mapped[list | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
@@ -174,7 +187,6 @@ class BenchmarkSchedule(Base):
     __table_args__ = (Index("ix_benchmark_schedules_due", "enabled", "next_run_at"),)
 
 
-
 class BenchmarkCapture(Base):
     """One request of the benchmark runner and its response, compressed.
 
@@ -188,7 +200,10 @@ class BenchmarkCapture(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     run_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("benchmark_runs.id", ondelete="CASCADE"), nullable=True, index=True
+        UUID(as_uuid=True),
+        ForeignKey("benchmark_runs.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
     )
     attempt_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
@@ -222,7 +237,10 @@ class BenchmarkArtifact(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     run_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("benchmark_runs.id", ondelete="CASCADE"), nullable=False, index=True
+        UUID(as_uuid=True),
+        ForeignKey("benchmark_runs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     attempt_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

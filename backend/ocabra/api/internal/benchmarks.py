@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AnyHttpUrl, BaseModel, Field, SecretStr, field_validator, model_validator
 from sqlalchemy import select
 
 from ocabra.api._deps_auth import UserContext, require_role
@@ -19,9 +19,11 @@ from ocabra.benchmarks.catalog import APPS, catalog_payload, scoring_issue
 from ocabra.benchmarks.manager import list_runs, load_run, next_schedule_occurrence
 from ocabra.benchmarks.models import normalize_models
 from ocabra.benchmarks.models import validate_models as validate_bench_models
+from ocabra.benchmarks.providers import legacy_provider_available
 from ocabra.config import settings
+from ocabra.core.secrets_box import fernet
 from ocabra.database import AsyncSessionLocal
-from ocabra.db.benchmarks import BenchmarkRun, BenchmarkSchedule
+from ocabra.db.benchmarks import BenchmarkProvider, BenchmarkRun, BenchmarkSchedule
 
 router = APIRouter(prefix="/benchmarks", tags=["benchmarks"])
 
@@ -100,6 +102,7 @@ class BenchmarkRunCreate(BaseModel):
     # Más pruebas en el mismo pedido: se crea una ejecución por prueba y, con
     # pod propio, comparten la máquina.
     battery: list[BenchmarkBatteryItem] = Field(default_factory=list, max_length=24)
+    provider_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def validate_sampling_node(self):
@@ -282,6 +285,7 @@ def _run_payload(run: BenchmarkRun, *, include_attempts: bool = True) -> dict[st
         "isBaseline": run.is_baseline,
         "autoPause": run.auto_pause,
         "node": getattr(run, "node", None),
+        "providerId": str(run.provider_id) if getattr(run, "provider_id", None) else None,
         "sampling": getattr(run, "sampling", None) or "benchmark",
         "cloud": getattr(run, "cloud", None),
         "batchId": str(run.batch_id) if getattr(run, "batch_id", None) else None,
@@ -328,6 +332,7 @@ def _schedule_payload(schedule: BenchmarkSchedule) -> dict[str, object]:
         "suiteArgs": schedule.suite_args,
         "autoPause": schedule.auto_pause,
         "node": getattr(schedule, "node", None),
+        "providerId": str(schedule.provider_id) if getattr(schedule, "provider_id", None) else None,
         "sampling": getattr(schedule, "sampling", None) or "benchmark",
         "cloud": getattr(schedule, "cloud", None),
         "battery": getattr(schedule, "battery", None) or [],
@@ -354,14 +359,24 @@ def _validate_catalog(app_name: str, suite_name: str) -> None:
 def _external_battery(body: BenchmarkRunCreate) -> bool:
     apps = {app for app, _, _ in body.battery_items()}
     if "api" not in apps:
+        if body.provider_id is not None:
+            raise HTTPException(400, "Selecciona una suite API para usar este proveedor")
         return False
     if apps != {"api"} or body.node or body.cloud or body.sampling != "benchmark":
         raise HTTPException(
             400, "El proveedor externo solo admite suites API y sus propios modelos"
         )
-    if not (settings.benchmark_external_chat_url and settings.benchmark_external_api_key):
-        raise HTTPException(400, "Configura el endpoint y la API key del proveedor en el hub")
+    if body.provider_id is None and not legacy_provider_available():
+        raise HTTPException(400, "Selecciona un proveedor API configurado")
     return True
+
+
+async def _check_provider(session, provider_id: uuid.UUID | None) -> None:
+    if (
+        provider_id
+        and await session.get(BenchmarkProvider, provider_id, with_for_update=True) is None
+    ):
+        raise HTTPException(404, "Proveedor API no encontrado")
 
 
 async def _bench_models(request: Request, models: list[str], node: str | None) -> list[str]:
@@ -429,11 +444,139 @@ async def get_benchmark_catalog(
     Returns:
         Applications, their suites and resume/preparation capabilities.
     """
-    return catalog_payload(
-        external_enabled=bool(
-            settings.benchmark_external_chat_url and settings.benchmark_external_api_key
-        )
+    return catalog_payload(external_enabled=True)
+
+
+class BenchmarkProviderInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    chat_url: AnyHttpUrl
+    api_key: SecretStr | None = None
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("El nombre del proveedor es obligatorio")
+        return value.strip()
+
+    @field_validator("chat_url")
+    @classmethod
+    def validate_url(cls, value: AnyHttpUrl) -> AnyHttpUrl:
+        if value.username or value.password or value.fragment:
+            raise HTTPException(400, "Usa un endpoint HTTP sin credenciales ni fragmento en la URL")
+        return value
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        raw = value.get_secret_value().strip()
+        if not raw or len(raw) > 4096 or any(not 32 <= ord(char) < 127 for char in raw):
+            raise HTTPException(400, "API key no válida")
+        return SecretStr(raw)
+
+
+def _provider_payload(provider: BenchmarkProvider, *, include_url: bool) -> dict[str, object]:
+    return {
+        "id": str(provider.id),
+        "name": provider.name,
+        "chatUrl": provider.chat_url if include_url else None,
+    }
+
+
+@router.get("/providers", summary="List benchmark API providers")
+async def list_benchmark_providers(
+    user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, object]:
+    """Return saved provider choices and whether the environment default is available."""
+    async with AsyncSessionLocal() as session:
+        providers = (
+            await session.scalars(
+                select(BenchmarkProvider).order_by(BenchmarkProvider.name, BenchmarkProvider.id)
+            )
+        ).all()
+        return {
+            "providers": [
+                _provider_payload(provider, include_url=user.is_admin) for provider in providers
+            ],
+            "environmentProvider": legacy_provider_available(),
+        }
+
+
+@router.post("/providers", status_code=201, summary="Create a benchmark API provider")
+async def create_benchmark_provider(
+    body: BenchmarkProviderInput,
+    _user: UserContext = Depends(require_role("system_admin")),
+) -> dict[str, object]:
+    """Store an endpoint and its encrypted API key. Return the provider metadata."""
+    if body.api_key is None:
+        raise HTTPException(400, "Introduce la API key del proveedor")
+    provider = BenchmarkProvider(
+        name=body.name,
+        chat_url=str(body.chat_url),
+        api_key_encrypted=fernet().encrypt(body.api_key.get_secret_value().encode()).decode(),
     )
+    async with AsyncSessionLocal() as session:
+        session.add(provider)
+        await session.commit()
+        return _provider_payload(provider, include_url=True)
+
+
+@router.put("/providers/{provider_id}", summary="Update a benchmark API provider")
+async def update_benchmark_provider(
+    provider_id: uuid.UUID,
+    body: BenchmarkProviderInput,
+    _user: UserContext = Depends(require_role("system_admin")),
+) -> dict[str, object]:
+    """Update a provider by id. Omit the key to retain it for the same endpoint."""
+    async with AsyncSessionLocal() as session:
+        provider = await session.get(BenchmarkProvider, provider_id, with_for_update=True)
+        if provider is None:
+            raise HTTPException(404, "Proveedor API no encontrado")
+        if body.api_key is None and provider.chat_url != str(body.chat_url):
+            raise HTTPException(400, "Introduce una API key para el nuevo endpoint")
+        if body.api_key is not None:
+            provider.api_key_encrypted = (
+                fernet().encrypt(body.api_key.get_secret_value().encode()).decode()
+            )
+        provider.name = body.name
+        provider.chat_url = str(body.chat_url)
+        await session.commit()
+        return _provider_payload(provider, include_url=True)
+
+
+@router.delete(
+    "/providers/{provider_id}", status_code=204, summary="Delete a benchmark API provider"
+)
+async def delete_benchmark_provider(
+    provider_id: uuid.UUID,
+    _user: UserContext = Depends(require_role("system_admin")),
+) -> None:
+    """Delete provider credentials by id when no live run or saved plan uses them."""
+    async with AsyncSessionLocal() as session:
+        provider = await session.get(BenchmarkProvider, provider_id, with_for_update=True)
+        if provider is None:
+            raise HTTPException(404, "Proveedor API no encontrado")
+        plan = await session.scalar(
+            select(BenchmarkSchedule.id)
+            .where(BenchmarkSchedule.provider_id == provider_id)
+            .limit(1)
+        )
+        live = await session.scalar(
+            select(BenchmarkRun.id)
+            .where(
+                BenchmarkRun.provider_id == provider_id,
+                BenchmarkRun.status.not_in(("completed", "failed", "cancelled")),
+            )
+            .limit(1)
+        )
+        if plan or live:
+            raise HTTPException(
+                409, "El proveedor está asignado a un plan o a una ejecución activa"
+            )
+        await session.delete(provider)
+        await session.commit()
 
 
 @router.post("/runs", status_code=202, summary="Queue a benchmark run")
@@ -470,6 +613,7 @@ async def create_benchmark_run(
                 # La revisión fijada solo vale para la app principal.
                 revision=body.revision if app_name == body.app else None,
                 models=models,
+                provider_id=body.provider_id,
                 suite_args=suite_args,
                 auto_pause=body.auto_pause,
                 node=node,
@@ -482,6 +626,7 @@ async def create_benchmark_run(
             )
         )
     async with AsyncSessionLocal() as session:
+        await _check_provider(session, body.provider_id)
         session.add_all(runs)
         await session.commit()
         for run in runs:
@@ -530,6 +675,7 @@ async def create_benchmark_schedule(
         suite=body.suite,
         revision=body.revision,
         models=models,
+        provider_id=body.provider_id,
         suite_args=body.suite_args,
         auto_pause=body.auto_pause,
         node=node,
@@ -548,6 +694,7 @@ async def create_benchmark_schedule(
         created_by=_user_uuid(user),
     )
     async with AsyncSessionLocal() as session:
+        await _check_provider(session, body.provider_id)
         session.add(schedule)
         await session.commit()
         await session.refresh(schedule)
@@ -586,6 +733,8 @@ async def update_benchmark_schedule(
             "timezone",
         ):
             setattr(schedule, field, getattr(body, field))
+        await _check_provider(session, body.provider_id)
+        schedule.provider_id = body.provider_id
         schedule.node = node
         schedule.models = models
         schedule.sampling = None if body.sampling == "benchmark" else body.sampling

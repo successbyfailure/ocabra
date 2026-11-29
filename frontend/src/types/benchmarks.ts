@@ -18,6 +18,17 @@ export interface BenchmarkSuiteCatalog {
   needsPreparation: boolean;
 }
 
+export interface BenchmarkProvider {
+  id: string;
+  name: string;
+  chatUrl: string | null;
+}
+
+export interface BenchmarkProviders {
+  providers: BenchmarkProvider[];
+  environmentProvider: boolean;
+}
+
 export interface BenchmarkAppCatalog {
   app: string;
   description: string;
@@ -91,6 +102,7 @@ export interface BenchmarkAttempt {
         } | null;
       } | null;
     };
+    provider?: { name: string; host: string | null };
     requests?: {
       count?: number;
       errors?: number;
@@ -130,6 +142,7 @@ export interface BenchmarkRun {
   autoPause: boolean;
   /** Nodo de la federación donde se midió (null = este nodo). */
   node?: string | null;
+  providerId?: string | null;
   sampling?: "benchmark" | "recommended";
   /** Pod propio: se pide, se prepara, se mide y se apaga si se quiere. */
   cloud?: BenchmarkCloudSpec | null;
@@ -165,6 +178,7 @@ export interface BenchmarkSchedule {
   suiteArgs: string[];
   autoPause: boolean;
   node?: string | null;
+  providerId?: string | null;
   sampling?: "benchmark" | "recommended";
   /** Pod propio: se pide, se prepara, se mide y se apaga si se quiere. */
   cloud?: BenchmarkCloudSpec | null;
@@ -190,6 +204,7 @@ export interface BenchmarkScheduleInput {
   suiteArgs?: string[];
   autoPause?: boolean;
   node?: string | null;
+  providerId?: string | null;
   sampling?: "benchmark" | "recommended";
   /** Pod propio: se pide, se prepara, se mide y se apaga si se quiere. */
   cloud?: BenchmarkCloudSpec | null;

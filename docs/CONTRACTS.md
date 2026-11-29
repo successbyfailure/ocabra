@@ -530,10 +530,12 @@ JSONL de entrada: `{"custom_id", "method": "POST", "url", "body"}`.
 
 ### 5.10 Benchmarks de aplicaciones
 
-Si se configura un proveedor compatible con chat completions en streaming,
-el catálogo incluye la aplicación `api`. El identificador del modelo llega
-del proveedor. Las baterías `api` usan la URL y la clave configuradas en el
-hub y admiten rápida, velocidad y documentos.
+La aplicación `api` admite rápida, velocidad y documentos contra proveedores
+compatibles con chat completions en streaming. `GET /ocabra/benchmarks/providers`
+lista los proveedores. Las mutaciones en esa ruta requieren `system_admin`.
+El cuerpo de una ejecución o plan acepta `provider_id`. Las respuestas
+exponen `providerId` y el intento registra el nombre y host del destino.
+El proveedor de entorno se representa con `provider_id: null`.
 
 `environment.requests` puede incluir `elapsedMs`, `requestTimeMs`,
 `computeTimeMs`, `gpuEnergyWh` y `tokenCoverage`. Las duraciones corresponden

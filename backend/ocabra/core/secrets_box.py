@@ -36,6 +36,7 @@ _ENCRYPTED_COLUMNS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ),
     ("federation_join_requests", "id", ("token_encrypted",)),
     ("mcp_servers", "id", ("env_encrypted", "auth_value_encrypted")),
+    ("benchmark_providers", "id", ("api_key_encrypted",)),
     ("cloud_providers", "provider", ("api_key_encrypted",)),
 )
 

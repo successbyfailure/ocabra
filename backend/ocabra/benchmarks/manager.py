@@ -36,6 +36,11 @@ from ocabra.benchmarks import capture as bench_capture
 from ocabra.benchmarks.catalog import APPS, AppSpec, SuiteSpec
 from ocabra.benchmarks.diagnosis.jobs import DiagnosisRunner, DiagnosisStore
 from ocabra.benchmarks.models import bench_profile, ensure_deployment, pending_deployment
+from ocabra.benchmarks.providers import (
+    ProviderConnection,
+    legacy_provider_available,
+    provider_connection,
+)
 from ocabra.benchmarks.screening import concurrency_limit, screening_decision
 from ocabra.config import APP_VERSION, settings
 from ocabra.core.cloud import timeline as cloud_timeline
@@ -45,6 +50,7 @@ from ocabra.db.benchmarks import (
     BenchmarkArtifact,
     BenchmarkAttempt,
     BenchmarkCapture,
+    BenchmarkProvider,
     BenchmarkRun,
     BenchmarkSchedule,
 )
@@ -106,6 +112,7 @@ def run_from_schedule(schedule: BenchmarkSchedule, *, now: datetime | None = Non
         auto_pause=schedule.auto_pause,
         node=schedule.node,
         sampling=getattr(schedule, "sampling", None),
+        provider_id=getattr(schedule, "provider_id", None),
         cloud=getattr(schedule, "cloud", None),
         phase="queued",
         schedule_id=schedule.id,
@@ -551,6 +558,15 @@ class BenchmarkManager:
             run = await self._get_run(session, run_id)
             if run.status != "failed":
                 raise ValueError("Solo se puede reintentar una ejecución fallida")
+            if run.app == "api":
+                if run.provider_id:
+                    provider = await session.get(
+                        BenchmarkProvider, run.provider_id, with_for_update=True
+                    )
+                    if provider is None:
+                        raise ValueError("El proveedor API de esta ejecución ya no existe")
+                elif not legacy_provider_available():
+                    raise ValueError("El proveedor API del entorno no está configurado")
             if run.cloud and run.cloud_node_id is not None:
                 # Si su pod ya no está (se apagó al fallar), se pide otro.
                 cloud = self._cloud()
@@ -974,6 +990,13 @@ class BenchmarkManager:
 
         node = await self._run_node(run_id)
         external_api = app.name == "api"
+        provider = None
+        if external_api:
+            async with AsyncSessionLocal() as session:
+                provider_id = await session.scalar(
+                    select(BenchmarkRun.provider_id).where(BenchmarkRun.id == run_id)
+                )
+            provider = await provider_connection(provider_id)
         if not external_api and not node and await ensure_deployment(self._app.state, model):
             # Un backend compatible que aquí no estaba desplegado.
             logger.info("benchmark_deployment_created", run_id=str(run_id), model=model)
@@ -1019,6 +1042,7 @@ class BenchmarkManager:
                 detect_external=not node and not external_api,
                 progress_path=workspace / "progress.json",
                 node=node,
+                provider=provider,
             )
         finally:
             self._sampling_overrides.pop(str(run_id), None)
@@ -1040,9 +1064,13 @@ class BenchmarkManager:
         elapsed_ms = round((finished_at - started_at).total_seconds() * 1000)
         if external_api:
             environment["requests"] = {"elapsedMs": elapsed_ms}
-            target = settings.benchmark_external_chat_url
-            environment["hardware"] = {
-                "nodes": [f"API externa · {target.host}" if target else "API externa"]
+            assert provider is not None
+            from urllib.parse import urlsplit
+
+            environment["hardware"] = {"nodes": [provider.name]}
+            environment["provider"] = {
+                "name": provider.name,
+                "host": urlsplit(provider.chat_url).hostname,
             }
         else:
             environment = await self._complete_environment(
@@ -1121,6 +1149,7 @@ class BenchmarkManager:
         detect_external: bool,
         progress_path: Path | None = None,
         node: str | None = None,
+        provider: ProviderConnection | None = None,
     ) -> ProcessOutcome:
         env = dict(os.environ)
         env.pop("BENCHMARK_EXTERNAL_API_KEY", None)
@@ -1135,13 +1164,9 @@ class BenchmarkManager:
             }
         )
         app_name = await self._run_app(run_id)
-        if app_name == "api":
-            key = settings.benchmark_external_api_key
-            url = settings.benchmark_external_chat_url
-            if not key or not url:
-                raise RuntimeError("Faltan el endpoint y la API key del proveedor externo")
-            env["OCABRA_BENCHMARK_CHAT_URL"] = str(url)
-            env["OPENAI_COMPATIBLE_KEY"] = key.get_secret_value()
+        if provider is not None:
+            env["OCABRA_BENCHMARK_CHAT_URL"] = provider.chat_url
+            env["OPENAI_COMPATIBLE_KEY"] = provider.api_key.get_secret_value()
         if app_name == "corrala":
             env["CORRALA_BENCH_DATABASE_URL"] = await self._corrala_database_url(node or "")
         if progress_path is not None:

@@ -8,6 +8,8 @@ import type {
   BenchmarkBatteryItem,
   BenchmarkCloudSpec,
   BenchmarkDiagnosis,
+  BenchmarkProvider,
+  BenchmarkProviders,
   BenchmarkRun,
   BenchmarkSchedule,
   BenchmarkScheduleInput,
@@ -32,6 +34,18 @@ export const benchmarksApiModule = {
   benchmarks: {
     catalog: () =>
       request<BenchmarkAppCatalog[]>("GET", "/ocabra/benchmarks/catalog"),
+    providers: {
+      list: () => request<BenchmarkProviders>("GET", "/ocabra/benchmarks/providers"),
+      save: (id: string | null, body: { name: string; chat_url: string; api_key?: string }) =>
+        request<BenchmarkProvider>(
+          id ? "PUT" : "POST",
+          id ? `/ocabra/benchmarks/providers/${encodeURIComponent(id)}` : "/ocabra/benchmarks/providers",
+          body,
+        ),
+      remove: (id: string) => request<void>(
+        "DELETE", `/ocabra/benchmarks/providers/${encodeURIComponent(id)}`,
+      ),
+    },
     list: (limit = 100) =>
       request<BenchmarkRun[]>(
         "GET",
@@ -50,6 +64,7 @@ export const benchmarksApiModule = {
       suiteArgs?: string[];
       autoPause?: boolean;
       node?: string | null;
+      providerId?: string | null;
       sampling?: "benchmark" | "recommended";
       cloud?: BenchmarkCloudSpec | null;
       battery?: BenchmarkBatteryItem[];
@@ -62,6 +77,7 @@ export const benchmarksApiModule = {
         suite_args: payload.suiteArgs ?? [],
         auto_pause: payload.autoPause ?? true,
         node: payload.node || null,
+        provider_id: payload.providerId ?? null,
         sampling: payload.sampling ?? "benchmark",
         cloud: payload.cloud ?? null,
         battery: payload.battery ?? [],
@@ -149,6 +165,7 @@ export const benchmarksApiModule = {
           revision: payload.revision || null, models: payload.models,
           suite_args: payload.suiteArgs ?? [], auto_pause: payload.autoPause ?? true,
           node: payload.node || null,
+          provider_id: payload.providerId ?? null,
           sampling: payload.sampling ?? "benchmark",
           cloud: payload.cloud ?? null,
           battery: payload.battery ?? [],
@@ -162,6 +179,7 @@ export const benchmarksApiModule = {
             revision: payload.revision || null, models: payload.models,
             suite_args: payload.suiteArgs ?? [], auto_pause: payload.autoPause ?? true,
             node: payload.node || null,
+            provider_id: payload.providerId ?? null,
             sampling: payload.sampling ?? "benchmark",
             cloud: payload.cloud ?? null,
             battery: payload.battery ?? [],
