@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.153.0 — 2026-11-29
+
+- Benchmarks añade una vista de velocidad por hardware, backend y host,
+  con el histórico de Corrala y Escriba y los resultados de concurrencia
+  de la suite Velocidad. El histórico está disponible en
+  `GET /ocabra/benchmarks/speed`.
+
 ## 0.152.0 — 2026-11-29
 
 - Los modelos de proveedores API se pueden medir con IFEval, BFCL, Corrala,

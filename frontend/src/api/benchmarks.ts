@@ -49,6 +49,9 @@ export const benchmarksApiModule = {
         "DELETE", `/ocabra/benchmarks/providers/${encodeURIComponent(id)}`,
       ),
     },
+    speed: (offset = 0) => request<{runs: BenchmarkRun[]; hasMore: boolean}>(
+      "GET", `/ocabra/benchmarks/speed${buildQuery({ offset })}`,
+    ),
     list: (limit = 100) =>
       request<BenchmarkRun[]>(
         "GET",

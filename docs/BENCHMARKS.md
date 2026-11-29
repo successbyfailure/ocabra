@@ -332,6 +332,19 @@ BFCL e IFEval admiten un máximo configurable de 1 a 32 casos simultáneos
 Con capacidad desconocida usan un solo caso. El runner conserva el orden
 original para puntuación, diagnóstico y exportación.
 
+### Velocidad por hardware y backend
+
+En **Benchmarks → Velocidad**, filtra independientemente por hardware y
+backend, o acota por host, modelo y prueba. La vista parte del último
+intento válido por combinación. Activa **Ver todos los intentos** para
+consultar resultados anteriores y abre un modelo para ver el contexto,
+el preset y las versiones registradas en esa medición.
+
+Las columnas ×1 a ×4 muestran la métrica de lote elegida. Las tasas
+históricas de Corrala y Escriba proceden de sus propios escenarios y solo
+aparecen en Generación. El hardware procede del intento guardado y la
+interfaz indica cuando el nodo remoto no confirmó sus GPUs.
+
 ### Paralelismo y consumo
 
 La suite **velocidad** repite un lote de cuatro peticiones (dos entradas cortas

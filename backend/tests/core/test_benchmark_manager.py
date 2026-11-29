@@ -657,3 +657,63 @@ def test_las_notas_de_bfcl_anteriores_al_arreglo_se_marcan() -> None:
     assert scoring_issue("bfcl", "simple_python", [None], before) is not None
     assert scoring_issue("bfcl", "core", [], after) is None
     assert scoring_issue("ifeval", "quick", ["0.120.0"], before) is None
+
+
+@pytest.mark.requires_db
+@pytest.mark.asyncio
+async def test_speed_history_pages_only_runs_with_accepted_speed_attempts(tmp_path: Path) -> None:
+    from datetime import timedelta
+
+    from ocabra.api._deps_auth import UserContext
+    from ocabra.api.internal.benchmarks import get_benchmark_speed
+
+    accepted = []
+    all_ids = []
+    now = datetime.now(UTC)
+    async with AsyncSessionLocal() as session:
+        for i, (app, suite, status) in enumerate(
+            (
+                ("ocabra", "velocidad", "completed"),
+                ("escriba", "llm", "completed"),
+                ("ocabra", "velocidad", "failed"),
+                ("ifeval", "full", "completed"),
+            )
+        ):
+            run_id = uuid.uuid4()
+            all_ids.append(run_id)
+            if i < 2:
+                accepted.append(str(run_id))
+            run = BenchmarkRun(
+                id=run_id,
+                app=app,
+                suite=suite,
+                models=["test-model"],
+                status=status,
+                workspace_path=str(tmp_path / str(run_id)),
+                created_at=now + timedelta(seconds=i),
+            )
+            run.attempts.append(
+                BenchmarkAttempt(
+                    model="test-model",
+                    attempt_number=1,
+                    status=status,
+                    started_at=now,
+                    workspace_path=run.workspace_path,
+                    log_path=str(tmp_path / "runner.log"),
+                    result={"metrics": {"decode_tok_s": 10}},
+                )
+            )
+            session.add(run)
+        await session.commit()
+    try:
+        manager = UserContext(None, "test", "model_manager")
+        page = await get_benchmark_speed(1, 0, manager)
+        assert page["hasMore"]
+        assert [row["id"] for row in page["runs"]] == [accepted[1]]
+        page = await get_benchmark_speed(1, 1, manager)
+        assert [row["id"] for row in page["runs"]] == [accepted[0]]
+        assert page["runs"][0]["attempts"][0]["result"]["metrics"]["decode_tok_s"] == 10
+    finally:
+        async with AsyncSessionLocal() as session:
+            await session.execute(sa.delete(BenchmarkRun).where(BenchmarkRun.id.in_(all_ids)))
+            await session.commit()

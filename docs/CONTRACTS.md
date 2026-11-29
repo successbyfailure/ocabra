@@ -530,6 +530,11 @@ JSONL de entrada: `{"custom_id", "method": "POST", "url", "body"}`.
 
 ### 5.10 Benchmarks de aplicaciones
 
+`GET /ocabra/benchmarks/speed` pagina los resultados de velocidad y las
+ejecuciones LLM de Corrala y Escriba con al menos un intento completado.
+Devuelve `{runs, hasMore}` con los entornos guardados por intento y admite
+`limit` y `offset`.
+
 El catálogo marca `supportsApi` en las suites que admiten un proveedor como
 destino. Cada ejecución conserva su aplicación y suite. En Escriba LLM,
 el hub atiende las llamadas auxiliares a embeddings. Las peticiones de

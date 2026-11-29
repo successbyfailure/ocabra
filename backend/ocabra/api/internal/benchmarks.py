@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AnyHttpUrl, BaseModel, Field, SecretStr, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import selectinload
 
 from ocabra.api._deps_auth import UserContext, require_role
 from ocabra.benchmarks.catalog import APPS, catalog_payload, scoring_issue, supports_api
@@ -29,7 +30,12 @@ from ocabra.benchmarks.providers import (
 from ocabra.config import settings
 from ocabra.core.secrets_box import fernet
 from ocabra.database import AsyncSessionLocal
-from ocabra.db.benchmarks import BenchmarkProvider, BenchmarkRun, BenchmarkSchedule
+from ocabra.db.benchmarks import (
+    BenchmarkAttempt,
+    BenchmarkProvider,
+    BenchmarkRun,
+    BenchmarkSchedule,
+)
 
 router = APIRouter(prefix="/benchmarks", tags=["benchmarks"])
 
@@ -831,6 +837,34 @@ async def run_benchmark_schedule(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return _run_payload(run, include_attempts=False)
+
+
+@router.get("/speed", summary="List benchmark speed history")
+async def get_benchmark_speed(
+    limit: Annotated[int, Query(ge=1, le=200)] = 60,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    _user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, object]:
+    """Return up to limit batches with accepted speed attempts, starting at offset."""
+    async with AsyncSessionLocal() as session:
+        query = (
+            select(BenchmarkRun)
+            .options(selectinload(BenchmarkRun.attempts))
+            .where(
+                or_(
+                    and_(
+                        BenchmarkRun.app.in_(("ocabra", "api")), BenchmarkRun.suite == "velocidad"
+                    ),
+                    and_(BenchmarkRun.app.in_(("corrala", "escriba")), BenchmarkRun.suite == "llm"),
+                ),
+                BenchmarkRun.attempts.any(BenchmarkAttempt.status == "completed"),
+            )
+            .order_by(BenchmarkRun.created_at.desc(), BenchmarkRun.id.desc())
+            .offset(offset)
+            .limit(limit + 1)
+        )
+        runs = (await session.scalars(query)).all()
+        return {"runs": [_run_payload(run) for run in runs[:limit]], "hasMore": len(runs) > limit}
 
 
 @router.get("/runs", summary="List benchmark runs")

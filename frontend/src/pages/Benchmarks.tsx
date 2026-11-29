@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
 import {
   Activity, AlertTriangle, Ban, BarChart3, CheckCircle2, ChevronDown, CircleDot,
-  Clipboard, Clock3, Copy, Cpu, CalendarDays, GitCommit, ListChecks, Loader2, Pause, Play, Plus,
+  Clipboard, Clock3, Copy, Cpu, CalendarDays, Gauge, GitCommit, ListChecks, Loader2, Pause, Play, Plus,
   RefreshCw, RotateCcw, Save, Search, Server, Star, Terminal, Trash2, X, XCircle,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -16,6 +16,7 @@ import { BenchmarkCloudFields, CLOUD_NODE, DEFAULT_CLOUD_SPEC } from "./benchmar
 import { BenchmarkProviderModels } from "./benchmarks/BenchmarkProviderModels"
 import { BenchmarkProviderFields, ENVIRONMENT_PROVIDER } from "./benchmarks/BenchmarkProviderFields"
 import { BenchmarkDiagnoses } from "./benchmarks/BenchmarkDiagnosis"
+import { BenchmarkSpeed } from "./benchmarks/BenchmarkSpeed"
 import { BenchmarkResultsDashboard } from "./benchmarks/BenchmarkResultsDashboard"
 import { BenchmarkRunsList } from "./benchmarks/BenchmarkRunsList"
 import { CaptureStrip, RunCaptures, useCaptureSummary } from "./benchmarks/BenchmarkCaptures"
@@ -226,7 +227,8 @@ const API_DESTINATION = "__external_api__"
 const ENVIRONMENT_PROVIDER_ID = "00000000-0000-0000-0000-000000000001"
 
 export function Benchmarks() {
-  const [view, setView] = useState<"results" | "runs" | "launch">("results")
+  const [view, setView] = useState<"results" | "speed" | "runs" | "launch">("results")
+  const [speedRefresh, setSpeedRefresh] = useState(0)
   const captures = useCaptureSummary()
   const [catalog, setCatalog] = useState<BenchmarkAppCatalog[]>([])
   const [profiles, setProfiles] = useState<ModelProfile[]>([])
@@ -602,7 +604,7 @@ export function Benchmarks() {
             automáticamente el runner y los intentos solapados se descartan.
           </p>
         </div>
-        <button type="button" onClick={() => void refresh()} className={ACTION_BUTTON}>
+        <button type="button" onClick={() => view === "speed" ? setSpeedRefresh(key => key + 1) : void refresh()} className={ACTION_BUTTON}>
           <RefreshCw size={14} /> Actualizar
         </button>
       </header>
@@ -610,6 +612,7 @@ export function Benchmarks() {
       <nav className="flex w-full gap-1 overflow-x-auto rounded-xl border border-border bg-card p-1" aria-label="Secciones de benchmarks">
         {([
           ["results", "Resultados", <BarChart3 size={15} />, runs.filter((run) => run.status === "completed" && Object.keys(run.result).length > 0).length],
+          ["speed", "Velocidad", <Gauge size={15} />, 0],
           ["runs", "Ejecuciones", <ListChecks size={15} />, summary.active],
           ["launch", "Lanzar pruebas", <Plus size={15} />, schedules.filter((schedule) => schedule.enabled).length],
         ] as const).map(([key, label, icon, count]) => (
@@ -620,6 +623,7 @@ export function Benchmarks() {
       </nav>
 
       {view === "results" && <BenchmarkResultsDashboard runs={runs} />}
+      {view === "speed" && <BenchmarkSpeed key={speedRefresh} />}
 
       {view === "runs" && <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <SummaryCard icon={<CircleDot size={16} />} label="En curso" value={summary.active} tone="sky" />
