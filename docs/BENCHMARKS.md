@@ -318,7 +318,7 @@ La criba mide 12 casos de BFCL y 12 de IFEval, el perfil quick de
 Corrala, una transcripción S de Escriba, una repetición de Fulcrum y tres
 extracciones de documentos. La final usa BFCL core e IFEval full.
 
-La batería de velocidad mide en serie. El resultado conserva el número real
+La batería de velocidad mide tres tamaños en serie y una carga mixta a cuatro niveles de concurrencia. El resultado conserva el número real
 de tokens y los tiempos por tamaño. Si el motor no comunica tiempos propios,
 el prefill efectivo divide los tokens de entrada entre el tiempo hasta el
 primer token (incluye cola y red). La generación usa los intervalos entre
@@ -331,3 +331,31 @@ BFCL e IFEval admiten un máximo configurable de 1 a 32 casos simultáneos
 (4 por defecto en el hub), acotado por los slots del modelo en el destino.
 Con capacidad desconocida usan un solo caso. El runner conserva el orden
 original para puntuación, diagnóstico y exportación.
+
+### Paralelismo y consumo
+
+La suite **velocidad** repite un lote de cuatro peticiones (dos entradas cortas
+y dos largas) con concurrencia 1, 2, 3 y 4. Cada nivel tiene prefijos propios
+para limitar la reutilización de caché. El tiempo del lote mide del envío de la
+primera petición a la última respuesta, incluyendo cola, prefill, generación
+y latencia de red. La suma de latencias incluye el tiempo de cada solicitud
+aunque se solapen. Los tokens de salida divididos por el tiempo del lote dan
+el rendimiento agregado. Se informa el TTFT p50 de entradas cortas y largas.
+
+En **Benchmarks → Ejecuciones**, al desplegar el grupo aparecen consumo y
+tokens de los intentos terminados, incluidos los reintentos. Tiempo de
+petición suma duraciones HTTP. Prefill + generación suma los tiempos del motor
+cuando hay telemetría suficiente. La energía de GPU estima el consumo de las
+tarjetas asignadas durante el intento a partir de las muestras de potencia del
+hub o del nodo. Incluye el consumo base de esas tarjetas. «Parcial» señala
+que algunos intentos carecen de esa medida.
+
+### Proveedor con API key
+
+En el hub configura `BENCHMARK_EXTERNAL_CHAT_URL` con el endpoint completo de
+chat completions y `BENCHMARK_EXTERNAL_API_KEY` con la clave del proveedor.
+La aplicación **api** aparece en **Benchmarks → Lanzar** al arrancar con ambas
+variables. Acepta IDs de modelo separados por comas y las suites rápida,
+velocidad y documentos. El proveedor debe admitir chat completions en streaming,
+y los totales de tokens dependen del campo `usage` que devuelva. La clave se
+lee del entorno del hub y se pasa al proveedor como Bearer.

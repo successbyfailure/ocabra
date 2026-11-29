@@ -17,7 +17,7 @@
       ]
     },
     "velocidad": {
-      "description": "TTFT, prefill y generación en serie a tres tamaños.",
+      "description": "TTFT, prefill y generación por tamaño, y tiempo del lote de ×1 a ×4.",
       "result_glob": "results_deployment/results.json",
       "models_flag": "--models",
       "local_runner": "deployment.py",

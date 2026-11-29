@@ -233,6 +233,8 @@ export function Benchmarks() {
   const [appName, setAppName] = useState("")
   const [suiteName, setSuiteName] = useState("")
   const [models, setModels] = useState<string[]>([])
+  const [externalModels, setExternalModels] = useState("")
+  const externalBattery = appName === "api"
   const [modelSearch, setModelSearch] = useState("")
   const [revision, setRevision] = useState("")
   const [profile, setProfile] = useState("standard")
@@ -344,6 +346,12 @@ export function Benchmarks() {
 
   const changeApp = (value: string) => {
     const app = catalog.find((item) => item.app === value)
+    if (value === "api" || externalBattery) {
+      setNode("")
+      setBattery([])
+      setExternalModels("")
+      setSampling("benchmark")
+    }
     setAppName(value)
     setSuiteName(app?.suites[0]?.name ?? "")
     setRevision(app?.defaultRevision ?? "")
@@ -418,6 +426,7 @@ export function Benchmarks() {
     const parallelArgs = [schedule.suiteArgs, ...(schedule.battery ?? []).map(item => item.suite_args ?? [])].find(args => args.includes("--concurrency"))
     setConcurrency(parallelArgs ? Number(parallelArgs[parallelArgs.indexOf("--concurrency") + 1]) : 4)
     setBattery(schedule.battery?.length ? [{ app: schedule.app, suite: schedule.suite, suite_args: schedule.suiteArgs }, ...schedule.battery] : [])
+    setExternalModels(schedule.models.join(", "))
     setModels(schedule.models)
     setRevision(schedule.revision)
     setAutoPause(schedule.autoPause)
@@ -621,7 +630,7 @@ export function Benchmarks() {
 
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)]">
             <div className="space-y-3">
-              {(peers.length > 0 || cloudReady) && (
+              {!externalBattery && (peers.length > 0 || cloudReady) && (
                 <div className="space-y-1.5" data-testid="benchmark-node">
                   <label className="text-sm font-medium" htmlFor="benchmark-node-select">Nodo</label>
                   <select
@@ -651,11 +660,20 @@ export function Benchmarks() {
               )}
               <div className="flex items-center justify-between gap-2">
                 <label className="text-sm font-medium">Modelos</label>
-                <div className="flex gap-2 text-xs">
+                {!externalBattery && <div className="flex gap-2 text-xs">
                   <button type="button" onClick={() => setModels((current) => Array.from(new Set([...current, ...visibleProfileIds])))} className="text-primary hover:underline">Seleccionar visibles</button>
                   <button type="button" onClick={() => setModels([])} className="text-muted-foreground hover:underline">Limpiar</button>
-                </div>
+                </div>}
               </div>
+              {externalBattery ? (
+                <label className="block space-y-1 text-sm">
+                  <span>IDs de modelos del proveedor</span>
+                  <input value={externalModels} onChange={event => {
+                    setExternalModels(event.target.value)
+                    setModels([...new Set(event.target.value.split(",").map(model => model.trim()).filter(Boolean))])
+                  }} placeholder="modelo-a, modelo-b" className="w-full rounded-md border bg-background px-3 py-2" />
+                </label>
+              ) : <>
               <div className="relative">
                 <Search size={14} className="absolute left-3 top-2.5 text-muted-foreground" />
                 <input value={modelSearch} onChange={(event) => setModelSearch(event.target.value)} placeholder="Buscar perfil de ejecución…" className="w-full rounded-md border border-border bg-background py-2 pl-9 pr-3 text-sm" />
@@ -676,10 +694,11 @@ export function Benchmarks() {
                 ))}
                 {modelGroups.length === 0 && <p className="p-4 text-center text-xs text-muted-foreground">{selectedPeer ? `${selectedPeer.name} no anuncia modelos compatibles con esta suite (los nodos antiguos solo anuncian los que tienen cargados).` : "No hay modelos compatibles con esta suite."}</p>}
               </div>
+              </>}
               {models.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {models.map((model) => (
-                    <button key={model} type="button" onClick={() => toggleModel(model)} className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-1 font-mono text-[11px] text-primary">
+                    <button key={model} type="button" onClick={() => { toggleModel(model); if (externalBattery) setExternalModels(models.filter(id => id !== model).join(", ")) }} className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-1 font-mono text-[11px] text-primary">
                       {model} <X size={11} />
                     </button>
                   ))}
@@ -690,7 +709,7 @@ export function Benchmarks() {
             <div className="space-y-4">
               <label className="block space-y-1 text-sm">
                 <span className="font-medium">Suite</span>
-                <select value={suiteName} onChange={(event) => { setSuiteName(event.target.value); setModels([]) }} className="w-full rounded-md border border-border bg-background px-3 py-2">
+                <select value={suiteName} onChange={(event) => { setSuiteName(event.target.value); if (!externalBattery) setModels([]) }} className="w-full rounded-md border border-border bg-background px-3 py-2">
                   {selectedApp?.suites.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
                 </select>
                 <span className="block text-xs text-muted-foreground">{selectedSuite?.description} {selectedSuite?.resumable ? "Admite reanudación." : ""}</span>
@@ -706,19 +725,19 @@ export function Benchmarks() {
                 </label>
               )}
 
-              <label className="block text-sm">
+              {!externalBattery && <label className="block text-sm">
                 <span className="font-medium">Muestreo</span>
                 <select value={sampling} onChange={(event) => setSampling(event.target.value as "benchmark" | "recommended")} disabled={Boolean(node)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm">
                   <option value="benchmark">El de cada benchmark</option>
                   <option value="recommended">El del fabricante (ficha de Hugging Face)</option>
                 </select>
                 <span className="mt-1 block text-xs text-muted-foreground">{sampling === "recommended" ? "oCabra pisa en el servidor temperatura, top_p, top_k, min_p y penalizaciones de las peticiones del benchmark. No cuenta en el ranking." : node ? "En un nodo remoto solo se mide con el del benchmark." : "Lo que mande cada runner (IFEval temperatura 0, BFCL 0.001…)."}</span>
-              </label>
+              </label>}
 
-              <label className="flex items-start gap-2 rounded-lg border border-border p-3 text-sm">
+              {!externalBattery && <label className="flex items-start gap-2 rounded-lg border border-border p-3 text-sm">
                 <input type="checkbox" checked={autoPause} onChange={(event) => setAutoPause(event.target.checked)} className="mt-1" />
                 <span><span className="font-medium">Proteger el tráfico real</span><span className="block text-xs text-muted-foreground">Pausa, espera a que el servidor quede libre y repite el intento afectado.</span></span>
-              </label>
+              </label>}
 
               <BenchmarkTimeEstimate
                 estimate={timeEstimate}
@@ -757,7 +776,7 @@ export function Benchmarks() {
                   </button>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-3">
-                  {(["criba", "final"] as const).map(preset => (
+                  {!externalBattery && (["criba", "final"] as const).map(preset => (
                     <button key={preset} type="button" className={ACTION_BUTTON} onClick={() => {
                       const items = benchmarkPreset(preset, concurrency)
                       setBattery(items)
@@ -973,8 +992,13 @@ function ExecutionEnvironment({ attempt }: { attempt?: BenchmarkAttempt }) {
         ]} />
         <EnvironmentBlock icon={<Activity size={13} />} title="Carga medida" lines={[
           `${requests.count ?? 0} peticiones`,
-          `${(requests.inputTokens ?? 0).toLocaleString()} tokens entrada`,
-          `${(requests.outputTokens ?? 0).toLocaleString()} tokens salida`,
+          requests.inputTokens != null ? `${requests.inputTokens.toLocaleString()} tokens entrada` : null,
+          requests.outputTokens != null ? `${requests.outputTokens.toLocaleString()} tokens salida` : null,
+          requests.tokenCoverage != null && requests.tokenCoverage < (requests.count ?? 0) ? `Tokens completos en ${requests.tokenCoverage}/${requests.count} peticiones` : null,
+          requests.elapsedMs != null ? `${(requests.elapsedMs / 1000).toFixed(1)} s de ejecución` : null,
+          requests.requestTimeMs != null ? `${(requests.requestTimeMs / 1000).toFixed(1)} s acumulados de petición` : null,
+          requests.computeTimeMs != null ? `${(requests.computeTimeMs / 1000).toFixed(1)} s de prefill + generación` : null,
+          requests.gpuEnergyWh != null ? `${requests.gpuEnergyWh.toFixed(1)} Wh estimados de GPU` : null,
           requests.errors ? `${requests.errors} errores` : "Sin errores HTTP",
         ]} />
       </div>

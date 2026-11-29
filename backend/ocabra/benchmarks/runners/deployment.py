@@ -1,4 +1,4 @@
-"""Serial deployment probes. Only the long-document suite scores answer quality."""
+"""Deployment probes. Only the long-document suite scores answer quality."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import os
 import statistics
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -21,10 +22,18 @@ def document(lines: int, depth: float) -> tuple[str, str]:
     return "\n".join(records) + "\nDevuelve únicamente la clave de auditoría.", key
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def measure(model: str, prompt: str, limit: int) -> dict:
     messages = [{"role": "user", "content": prompt}]
+    external = os.environ.get("OCABRA_BENCHMARK_CHAT_URL")
+    base = os.environ["OPENAI_COMPATIBLE_URL"].rstrip("/")
+    endpoint = external or (base + ("" if base.endswith("/v1") else "/v1") + "/chat/completions")
     request = urllib.request.Request(
-        os.environ["OPENAI_COMPATIBLE_URL"].rstrip("/") + "/v1/chat/completions",
+        endpoint,
         data=json.dumps(
             {
                 "model": model,
@@ -45,7 +54,10 @@ def measure(model: str, prompt: str, limit: int) -> dict:
     usage = {}
     timings = {}
     done = False
-    with urllib.request.urlopen(request, timeout=600) as stream:
+    open_stream = (
+        urllib.request.build_opener(NoRedirect()).open if external else urllib.request.urlopen
+    )
+    with open_stream(request, timeout=600) as stream:
         for line in stream:
             if not line.startswith(b"data:"):
                 continue
@@ -55,7 +67,7 @@ def measure(model: str, prompt: str, limit: int) -> dict:
                 break
             chunk = json.loads(data)
             if "error" in chunk:
-                raise RuntimeError(str(chunk["error"]))
+                raise RuntimeError("El servidor devolvió un error durante el streaming")
             usage = chunk.get("usage") or usage
             timings = chunk.get("timings") or timings
             for choice in chunk.get("choices", []):
@@ -77,11 +89,70 @@ def measure(model: str, prompt: str, limit: int) -> dict:
         "prompt_tokens": inp,
         "completion_tokens": out,
         "ttft_s": ttft,
+        "duration_s": time.monotonic() - start,
+        "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
+        "compute_ms": timings["prompt_ms"] + timings["predicted_ms"]
+        if all(isinstance(timings.get(key), (int, float)) for key in ("prompt_ms", "predicted_ms"))
+        else None,
         "prefill_tok_s": timings.get("prompt_per_second") or (inp / ttft if inp and ttft else None),
         "prefill_source": "motor" if timings.get("prompt_per_second") else "entrada / TTFT",
         "decode_tok_s": timings.get("predicted_per_second")
         or ((out - 1) / (last - first) if out and out > 1 and last > first else None),
     }
+
+
+def total(rows: list[dict], key: str) -> int | float | None:
+    values = [row[key] for row in rows if row.get(key) is not None]
+    return sum(values) if len(values) == len(rows) and rows else None
+
+
+def parallel_batches(model: str) -> tuple[list[dict], list[dict]]:
+    """Repeat the same mix of short and long prompts at each concurrency."""
+    samples, batches = [], []
+    for workers in (1, 2, 3, 4):
+        # A distinct leading namespace prevents cache reuse between levels.
+        def run_case(case: tuple[int, int], workers: int = workers) -> dict:
+            index, lines = case
+            namespace = f"{workers:02}-{index:02}"
+            prefix = "\n".join(
+                f"Entrada {namespace}-{i}: se archivó el documento." for i in range(lines)
+            )
+            prompt = f"Referencia de prueba {namespace}\n{prefix}\nEnumera los números del uno al cien escritos con palabras."
+            return {
+                **measure(model, prompt, 256),
+                "case_id": f"lot-{workers}-{index}",
+                "concurrency": workers,
+                "lines": lines,
+            }
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            started = time.monotonic()
+            rows = list(pool.map(run_case, enumerate((12, 512, 12, 512))))
+            elapsed = time.monotonic() - started
+        samples.extend(rows)
+        output_tokens = total(rows, "completion_tokens")
+        batches.append(
+            {
+                "concurrency": workers,
+                "requests": len(rows),
+                "batch_elapsed_s": elapsed,
+                "request_time_s": total(rows, "duration_s"),
+                "input_tokens": total(rows, "prompt_tokens"),
+                "output_tokens": output_tokens,
+                "cached_tokens": total(rows, "cached_tokens"),
+                "batch_output_tok_s": output_tokens / elapsed
+                if output_tokens is not None
+                else None,
+                "speedup": (batches[0]["batch_elapsed_s"] if batches else elapsed) / elapsed,
+                "ttft_s_short_p50": statistics.median(
+                    row["ttft_s"] for row in rows if row["lines"] == 12
+                ),
+                "ttft_s_long_p50": statistics.median(
+                    row["ttft_s"] for row in rows if row["lines"] == 512
+                ),
+            }
+        )
+    return samples, batches
 
 
 def main() -> None:
@@ -98,6 +169,8 @@ def main() -> None:
     output = args.source_root / "results_deployment"
     output.mkdir(parents=True, exist_ok=True)
     rows = []
+    warmup = []
+    batches = []
     if args.mode.endswith("documents"):
         sizes = (128,) if args.mode == "screen_documents" else (128, 512, 1024)
         for lines in sizes:
@@ -119,7 +192,7 @@ def main() -> None:
         metrics = {"retrieval_accuracy": statistics.mean(r["score"] for r in rows)}
     else:
         if args.mode == "speed":
-            measure(args.models, "Saluda en español.", 128)
+            warmup.append(measure(args.models, "Saluda en español.", 128))
         for lines in [0] if args.mode == "quick" else [12, 128, 512]:
             prefix = "\n".join(
                 f"Entrada {lines}-{i}: se archivó el documento." for i in range(lines)
@@ -131,12 +204,29 @@ def main() -> None:
             values = [r[name] for r in rows if r[name] is not None]
             if values:
                 metrics[name] = statistics.median(values)
+    if args.mode == "speed":
+        parallel_rows, batches = parallel_batches(args.models)
+        rows.extend(parallel_rows)
+    all_requests = warmup + rows
     (output / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     result = {
         "benchmark": args.mode,
         "model": args.models,
         "cases": len(rows),
         "metrics": metrics,
+        "parallel_batches": batches,
+        "usage": {
+            "count": len(all_requests),
+            "tokenCoverage": sum(
+                1
+                for row in all_requests
+                if row.get("prompt_tokens") is not None and row.get("completion_tokens") is not None
+            ),
+            "inputTokens": total(all_requests, "prompt_tokens"),
+            "outputTokens": total(all_requests, "completion_tokens"),
+            "requestTimeMs": sum(row["duration_s"] for row in all_requests) * 1000,
+            "computeTimeMs": total(all_requests, "compute_ms"),
+        },
         "status": "completed",
         "threshold": args.threshold,
         "samples": [

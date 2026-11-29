@@ -22,7 +22,7 @@ cómo se ejecutan y puntúan las baterías, en `docs/BENCHMARKS.md`.
 | 4 | Criba + ronda final (nuevas categorías BFCL) | Implementado en 0.148.0 |
 | 5 | Vista de capacidades + suite de documentos largos | Implementado en 0.148.0 |
 
-API de proveedores externos: **aplazada** («lo de la API lo hacemos después»).
+API de proveedores externos implementada para las suites rápida, velocidad y documentos en 0.149.0.
 
 ## 1 — Velocidad en su propia batería, con una prueba rápida
 

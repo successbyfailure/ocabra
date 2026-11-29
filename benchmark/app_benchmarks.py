@@ -435,6 +435,11 @@ def execute_benchmark(
         environment = dict(os.environ)
         environment["OPENAI_COMPATIBLE_URL"] = base_url
         environment["OPENAI_COMPATIBLE_KEY"] = api_key
+        if config.app == "api":
+            endpoint = base_url.rstrip("/")
+            if not endpoint.endswith("/chat/completions"):
+                endpoint += ("" if endpoint.endswith("/v1") else "/v1") + "/chat/completions"
+            environment["OCABRA_BENCHMARK_CHAT_URL"] = endpoint
 
         exit_code = 0
         if prepare_command:

@@ -182,9 +182,29 @@ function parsePublic(
     raw: result,
   }
   if (!Array.isArray(result.samples) || !["speed", "documents", "screen_documents"].includes(String(result.benchmark))) return [summary]
-  return [summary, ...result.samples.flatMap(sample => {
+  const batches = Array.isArray(result.parallel_batches) ? result.parallel_batches.flatMap(sample => {
     const row = asRecord(sample)
-    if (!row) return []
+    if (!row || typeof row.concurrency !== "number") return []
+    return [{
+      ...summary,
+      scope: row.concurrency === 1 ? "×1 · serie" : `×${row.concurrency} · paralelo`,
+      metrics: present([
+        metric("batch_elapsed_s", "Tiempo del lote", row.batch_elapsed_s, "seconds", "lower"),
+        metric("request_time_s", "Suma de latencias", row.request_time_s, "seconds", "lower"),
+        metric("batch_output_tok_s", "Generación efectiva del lote", row.batch_output_tok_s, "rate", "higher"),
+        metric("speedup", "Aceleración frente a ×1", row.speedup, "number", "higher"),
+        metric("ttft_s_short_p50", "Primer token p50 · entrada corta", row.ttft_s_short_p50, "seconds", "lower"),
+        metric("ttft_s_long_p50", "Primer token p50 · entrada larga", row.ttft_s_long_p50, "seconds", "lower"),
+        metric("input_tokens", "Tokens entrada", row.input_tokens, "integer"),
+        metric("output_tokens", "Tokens salida", row.output_tokens, "integer"),
+        metric("cached_tokens", "Tokens en caché", row.cached_tokens, "integer"),
+      ]),
+      raw: row,
+    }]
+  }) : []
+  return [summary, ...batches, ...result.samples.flatMap(sample => {
+    const row = asRecord(sample)
+    if (!row || row.concurrency != null) return []
     const count = typeof row.prompt_tokens === "number" ? `${row.prompt_tokens} tokens` : String(row.case_id)
     return [{ ...summary, scope: typeof row.depth === "number" ? `${count} · profundidad ${Math.round(row.depth * 100)} %` : count,
       metrics: present([

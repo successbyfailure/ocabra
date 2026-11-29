@@ -94,8 +94,13 @@ export interface BenchmarkAttempt {
     requests?: {
       count?: number;
       errors?: number;
-      inputTokens?: number;
-      outputTokens?: number;
+      inputTokens?: number | null;
+      outputTokens?: number | null;
+      elapsedMs?: number | null;
+      requestTimeMs?: number | null;
+      computeTimeMs?: number | null;
+      gpuEnergyWh?: number | null;
+      tokenCoverage?: number;
     };
   };
   returnCode: number | null;

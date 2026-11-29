@@ -530,6 +530,17 @@ JSONL de entrada: `{"custom_id", "method": "POST", "url", "body"}`.
 
 ### 5.10 Benchmarks de aplicaciones
 
+Si se configura un proveedor compatible con chat completions en streaming,
+el catálogo incluye la aplicación `api`. El identificador del modelo llega
+del proveedor. Las baterías `api` usan la URL y la clave configuradas en el
+hub y admiten rápida, velocidad y documentos.
+
+`environment.requests` puede incluir `elapsedMs`, `requestTimeMs`,
+`computeTimeMs`, `gpuEnergyWh` y `tokenCoverage`. Las duraciones corresponden
+al intento, la suma HTTP por solicitud y la suma del tiempo de motor,
+respectivamente. Los datos ausentes se omiten o se devuelven como null.
+
+
 La batería que incluye `ocabra/criba` usa esa prueba como smoke. Las otras
 suites `criba` y `criba_documentos` producen puntuaciones de 0 a 1. Para cada
 modelo, las suites restantes esperan a las cortas del mismo `batch_id`.

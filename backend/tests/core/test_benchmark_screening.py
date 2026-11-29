@@ -45,7 +45,7 @@ def test_concurrency_respects_slots_and_explicit_limit():
         concurrency_limit(snapshot, ["--concurrency", "0"])
 
 
-@pytest.mark.parametrize(("mode", "count"), [("quick", 1), ("speed", 3), ("documents", 9)])
+@pytest.mark.parametrize(("mode", "count"), [("quick", 1), ("speed", 19), ("documents", 9)])
 def test_streamed_suite_writes_observed_timings_and_exact_retrieval(
     mode, count, tmp_path, monkeypatch
 ):
@@ -82,6 +82,11 @@ def test_streamed_suite_writes_observed_timings_and_exact_retrieval(
     result = json.loads((tmp_path / "results_deployment/results.json").read_text())
     assert result["cases"] == count
     assert len(calls) == count + int(mode == "speed")
+    if mode == "speed":
+        assert [batch["concurrency"] for batch in result["parallel_batches"]] == [1, 2, 3, 4]
+        assert all(batch["requests"] == 4 for batch in result["parallel_batches"])
+        assert all(0 < batch["batch_elapsed_s"] for batch in result["parallel_batches"])
+        assert result["usage"]["inputTokens"] == 2000
     if mode == "documents":
         assert result["metrics"]["retrieval_accuracy"] == 1
     else:
@@ -134,3 +139,78 @@ async def test_queue_waits_for_short_cases_and_records_rejection_without_a_runne
     finally:
         for run in runs:
             await _delete(run.id)
+
+
+def test_external_speed_sends_bearer_and_measures_overlapping_requests(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from time import sleep
+
+    lock = threading.Lock()
+    active = 0
+    peak_by_level = {}
+    credentials = set()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            nonlocal active
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            prompt = request["messages"][0]["content"]
+            level = prompt.splitlines()[0].removeprefix("Referencia de prueba ").split("-")[0]
+            with lock:
+                credentials.add((self.path, self.headers["Authorization"], request["model"]))
+                active += 1
+                peak_by_level[level] = max(active, peak_by_level.get(level, 0))
+            sleep(0.08)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(
+                b'data: {"choices":[{"delta":{"content":"uno"}}],"usage":{"prompt_tokens":12,"completion_tokens":1}}\n\ndata: [DONE]\n\n'
+            )
+            with lock:
+                active -= 1
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, ThreadPoolExecutor() as pool:
+        task = pool.submit(server.serve_forever)
+        try:
+            monkeypatch.setenv("OPENAI_COMPATIBLE_URL", "http://example.invalid")
+            monkeypatch.setenv("OPENAI_COMPATIBLE_KEY", "external-test")
+            monkeypatch.setenv(
+                "OCABRA_BENCHMARK_CHAT_URL",
+                f"http://127.0.0.1:{server.server_port}/custom/chat/completions",
+            )
+            rows, batches = deployment.parallel_batches("external/model")
+        finally:
+            server.shutdown()
+            task.result()
+    assert credentials == {("/custom/chat/completions", "Bearer external-test", "external/model")}
+    assert peak_by_level == {"01": 1, "02": 2, "03": 3, "04": 4}
+    assert len(rows) == 16
+    assert batches[-1]["batch_elapsed_s"] < batches[0]["batch_elapsed_s"]
+    assert batches[-1]["request_time_s"] > batches[-1]["batch_elapsed_s"]
+
+
+def test_external_catalog_and_battery_require_configured_provider(monkeypatch):
+    from fastapi import HTTPException
+    from pydantic import AnyHttpUrl, SecretStr
+
+    from ocabra.api.internal.benchmarks import BenchmarkRunCreate, _external_battery
+    from ocabra.benchmarks.catalog import catalog_payload
+    from ocabra.config import settings
+
+    body = BenchmarkRunCreate(app="api", suite="velocidad", models=["provider/model"])
+    monkeypatch.setattr(settings, "benchmark_external_chat_url", None)
+    monkeypatch.setattr(settings, "benchmark_external_api_key", None)
+    assert "api" not in {item["app"] for item in catalog_payload()}
+    with pytest.raises(HTTPException, match="Configura el endpoint"):
+        _external_battery(body)
+    monkeypatch.setattr(
+        settings,
+        "benchmark_external_chat_url",
+        AnyHttpUrl("https://example.invalid/v1/chat/completions"),
+    )
+    monkeypatch.setattr(settings, "benchmark_external_api_key", SecretStr("fixture"))
+    assert _external_battery(body)
+    with pytest.raises(HTTPException, match="solo admite suites API"):
+        _external_battery(body.model_copy(update={"node": "peer"}))

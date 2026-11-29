@@ -97,11 +97,32 @@ function machine(group: RunGroup): { label: string; pod: boolean; cloud: string 
   const gpu = cloud?.gpuTypeId ?? (gpus.length ? gpus.map((item) => item.name).filter(Boolean).join(" + ") : null)
   // Una ejecución restaurada o reanudada puede no llevar el nodo; su intento sí.
   const node = run.node ?? attempt?.environment?.node?.name ?? null
-  return { label: node ?? (run.cloud ? "pod" : "hub"), pod: Boolean(cloud || run.cloud), cloud: gpu ? `${gpu}${cloud?.cloudType ? ` · ${cloud.cloudType === "SECURE" ? "Secure" : "Community"}` : ""}` : null }
+  return { label: run.app === "api" ? "API externa" : node ?? (run.cloud ? "pod" : "hub"), pod: Boolean(cloud || run.cloud), cloud: gpu ? `${gpu}${cloud?.cloudType ? ` · ${cloud.cloudType === "SECURE" ? "Secure" : "Community"}` : ""}` : null }
 }
 
 function models(group: RunGroup): string[] {
   return Array.from(new Set(group.runs.flatMap((run) => run.models)))
+}
+
+function usage(group: RunGroup): string[] {
+  const done = group.runs.flatMap(run => run.attempts).filter(attempt => attempt.finishedAt)
+  const rows = done.map(attempt => attempt.environment.requests)
+  const fields = [
+    ["elapsedMs", "s de ejecución", 1000],
+    ["requestTimeMs", "s acumulados de petición", 1000],
+    ["computeTimeMs", "s de prefill + generación", 1000],
+    ["gpuEnergyWh", "Wh estimados de GPU", 1],
+    ["inputTokens", "tokens entrada", 1],
+    ["outputTokens", "tokens salida", 1],
+  ] as const
+  return fields.flatMap(([key, label, divisor]) => {
+    const reported = rows.flatMap(row => row?.[key] != null && (key === "elapsedMs" || key === "gpuEnergyWh" || row.count !== 0) ? [row[key]] : [])
+    if (!reported.length) return []
+    const partial = reported.length < rows.length
+      || ((key === "inputTokens" || key === "outputTokens") && rows.some(row => (row?.tokenCoverage ?? 0) < (row?.count ?? 0) && row?.tokenCoverage != null))
+    const amount = (reported.reduce((sum, value) => sum + value, 0) / divisor).toLocaleString(undefined, { maximumFractionDigits: divisor === 1000 || key === "gpuEnergyWh" ? 1 : 0 })
+    return [`${amount} ${label}${partial ? " (parcial)" : ""}`]
+  })
 }
 
 export function BenchmarkRunsList({ runs, renderRun }: { runs: BenchmarkRun[]; renderRun: (run: BenchmarkRun) => ReactNode }) {
@@ -123,6 +144,7 @@ export function BenchmarkRunsList({ runs, renderRun }: { runs: BenchmarkRun[]; r
         const isOpen = open.has(group.id)
         const where = machine(group)
         const names = models(group)
+        const totals = isOpen ? usage(group) : []
         return (
           <div key={group.id} className="border-b border-border/60 last:border-b-0">
             <button
@@ -155,7 +177,8 @@ export function BenchmarkRunsList({ runs, renderRun }: { runs: BenchmarkRun[]; r
               </span>
               <span className="flex items-center justify-end gap-1 text-muted-foreground"><Clock3 size={11} />{span(group)}</span>
             </button>
-            {isOpen && <div className="space-y-3 border-t border-border/60 bg-background/40 p-3">{group.runs.map((run) => <div key={run.id}>{renderRun(run)}</div>)}</div>}
+            {isOpen && <div className="space-y-3 border-t border-border/60 bg-background/40 p-3">{totals.length > 0 && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="Totales de los intentos terminados">{totals.map(total => <span key={total}>{total}</span>)}</div>}
+              {group.runs.map((run) => <div key={run.id}>{renderRun(run)}</div>)}</div>}
           </div>
         )
       })}

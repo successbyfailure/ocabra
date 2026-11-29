@@ -351,6 +351,19 @@ def _validate_catalog(app_name: str, suite_name: str) -> None:
         raise HTTPException(status_code=400, detail="Suite de benchmark desconocida")
 
 
+def _external_battery(body: BenchmarkRunCreate) -> bool:
+    apps = {app for app, _, _ in body.battery_items()}
+    if "api" not in apps:
+        return False
+    if apps != {"api"} or body.node or body.cloud or body.sampling != "benchmark":
+        raise HTTPException(
+            400, "El proveedor externo solo admite suites API y sus propios modelos"
+        )
+    if not (settings.benchmark_external_chat_url and settings.benchmark_external_api_key):
+        raise HTTPException(400, "Configura el endpoint y la API key del proveedor en el hub")
+    return True
+
+
 async def _bench_models(request: Request, models: list[str], node: str | None) -> list[str]:
     """Modelos tal como se van a pedir: ids de despliegue en vez de nombres derivados.
 
@@ -416,7 +429,11 @@ async def get_benchmark_catalog(
     Returns:
         Applications, their suites and resume/preparation capabilities.
     """
-    return catalog_payload()
+    return catalog_payload(
+        external_enabled=bool(
+            settings.benchmark_external_chat_url and settings.benchmark_external_api_key
+        )
+    )
 
 
 @router.post("/runs", status_code=202, summary="Queue a benchmark run")
@@ -437,7 +454,9 @@ async def create_benchmark_run(
     for app_name, suite_name, _args in items:
         _validate_catalog(app_name, suite_name)
     node = _canonical_node(request, body.node)
-    models = await _bench_models(request, body.models, node)
+    models = (
+        body.models if _external_battery(body) else await _bench_models(request, body.models, node)
+    )
     batch_id = uuid.uuid4() if len(items) > 1 else None
     root = Path(settings.benchmark_dir).resolve()  # noqa: ASYNC240 — cálculo local de ruta
     runs = []
@@ -502,7 +521,9 @@ async def create_benchmark_schedule(
         _validate_catalog(app_name, suite_name)
     now = datetime.now(UTC)
     node = _canonical_node(request, body.node)
-    models = await _bench_models(request, body.models, node)
+    models = (
+        body.models if _external_battery(body) else await _bench_models(request, body.models, node)
+    )
     schedule = BenchmarkSchedule(
         name=body.name,
         app=body.app,
@@ -545,7 +566,9 @@ async def update_benchmark_schedule(
     for app_name, suite_name, _args in body.battery_items():
         _validate_catalog(app_name, suite_name)
     node = _canonical_node(request, body.node)
-    models = await _bench_models(request, body.models, node)
+    models = (
+        body.models if _external_battery(body) else await _bench_models(request, body.models, node)
+    )
     async with AsyncSessionLocal() as session:
         schedule = await session.get(BenchmarkSchedule, schedule_id)
         if schedule is None:
@@ -980,7 +1003,9 @@ async def benchmark_captures_summary(
                 ).group_by(table.run_id)
             )
             for run_id, count, stored, raw in rows:
-                entry = runs.setdefault(str(run_id), {"captures": 0, "artifacts": 0, "bytes": 0, "rawBytes": 0})
+                entry = runs.setdefault(
+                    str(run_id), {"captures": 0, "artifacts": 0, "bytes": 0, "rawBytes": 0}
+                )
                 entry[field] += int(count)
                 entry["bytes"] += int(stored)
                 entry["rawBytes"] += int(raw)
@@ -1021,12 +1046,15 @@ async def export_benchmark_captures(
                 query = select(BenchmarkCapture).where(BenchmarkCapture.run_id == run_id)
                 if last is not None:
                     query = query.where(
-                        (BenchmarkCapture.created_at, BenchmarkCapture.id) > (last.created_at, last.id)
+                        (BenchmarkCapture.created_at, BenchmarkCapture.id)
+                        > (last.created_at, last.id)
                     )
                 batch = list(
                     (
                         await session.execute(
-                            query.order_by(BenchmarkCapture.created_at, BenchmarkCapture.id).limit(200)
+                            query.order_by(BenchmarkCapture.created_at, BenchmarkCapture.id).limit(
+                                200
+                            )
                         )
                     ).scalars()
                 )
@@ -1071,14 +1099,18 @@ async def download_benchmark_artifacts(
 
     async with AsyncSessionLocal() as session:
         row = (
-            await session.execute(select(BenchmarkArtifact).where(BenchmarkArtifact.attempt_id == attempt_id))
+            await session.execute(
+                select(BenchmarkArtifact).where(BenchmarkArtifact.attempt_id == attempt_id)
+            )
         ).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Este intento no tiene ficheros guardados")
     return Response(
         row.data,
         media_type="application/gzip",
-        headers={"Content-Disposition": f'attachment; filename="benchmark-attempt-{attempt_id}.tar.gz"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="benchmark-attempt-{attempt_id}.tar.gz"'
+        },
     )
 
 

@@ -1,10 +1,10 @@
 import secrets
 
-from pydantic import Field, field_validator
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.148.1"
+APP_VERSION = "0.149.0"
 
 
 class Settings(BaseSettings):
@@ -906,6 +906,8 @@ class Settings(BaseSettings):
     # that expose --skip-done can continue without repeating clean cases.
     benchmark_dir: str = "/data/benchmarks"
     benchmark_base_url: str = "http://127.0.0.1:8000"
+    benchmark_external_chat_url: AnyHttpUrl | None = None
+    benchmark_external_api_key: SecretStr | None = None
     benchmark_poll_interval_s: float = Field(default=1.0, ge=0.25)
     benchmark_quiet_period_s: float = Field(default=30.0, ge=0)
     # Días que se guardan los diagnósticos de fallos terminados (0 = siempre).

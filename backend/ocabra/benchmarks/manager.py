@@ -210,6 +210,23 @@ def belongs_to_run(row, node: str | None) -> bool:
     return route != "forced"
 
 
+def _request_usage(rows: list) -> dict[str, int | float | None]:
+    durations = [getattr(row, "duration_ms", None) for row in rows]
+    compute = []
+    for row in rows:
+        telemetry = getattr(row, "runtime_telemetry", None)
+        prefill = telemetry.get("prefill_ms") if isinstance(telemetry, dict) else None
+        generation = getattr(row, "generation_ms", None)
+        if isinstance(prefill, (int, float)) and isinstance(generation, int):
+            compute.append(prefill + generation)
+    return {
+        "requestTimeMs": sum(durations)
+        if durations and all(n is not None for n in durations)
+        else None,
+        "computeTimeMs": sum(compute) if compute and len(compute) == len(rows) else None,
+    }
+
+
 def execution_observations(rows, gpu_states: dict[int, object]) -> dict[str, object]:
     """Summarize persisted benchmark requests into reproducible runtime facts."""
     gpu_indices: set[int] = set()
@@ -247,6 +264,10 @@ def execution_observations(rows, gpu_states: dict[int, object]) -> dict[str, obj
             "errors": sum(1 for row in rows if row.error or (row.status_code or 0) >= 400),
             "inputTokens": sum(row.input_tokens or 0 for row in rows),
             "outputTokens": sum(row.output_tokens or 0 for row in rows),
+            "tokenCoverage": sum(
+                1 for row in rows if row.input_tokens is not None and row.output_tokens is not None
+            ),
+            **_request_usage(rows),
         },
     }
 
@@ -892,7 +913,7 @@ class BenchmarkManager:
                 return
             # En un nodo remoto el tráfico del hub no comparte hardware con la
             # medida: solo cuenta el que llega a ese nodo (se mira al terminar).
-            if run.auto_pause and self._identity is not None and not run.node:
+            if run.app != "api" and run.auto_pause and self._identity is not None and not run.node:
                 active = external_active_requests(self._model_manager, self._identity)
                 if active:
                     run.status = "paused"
@@ -952,7 +973,8 @@ class BenchmarkManager:
             (workspace / ".prepared").touch()
 
         node = await self._run_node(run_id)
-        if not node and await ensure_deployment(self._app.state, model):
+        external_api = app.name == "api"
+        if not external_api and not node and await ensure_deployment(self._app.state, model):
             # Un backend compatible que aquí no estaba desplegado.
             logger.info("benchmark_deployment_created", run_id=str(run_id), model=model)
         environment = await self._base_environment(run_id, source, app, suite, model)
@@ -986,20 +1008,22 @@ class BenchmarkManager:
                 "params": sampling["params"],
                 "api_key": self._identity.raw_api_key,
             }
-        self._active_by_node[(node or "").lower()] = (run_id, attempt.id)
+        if not external_api:
+            self._active_by_node[(node or "").lower()] = (run_id, attempt.id)
         try:
             outcome = await self._run_process(
                 run_id,
                 command,
                 source,
                 log_path,
-                detect_external=not node,
+                detect_external=not node and not external_api,
                 progress_path=workspace / "progress.json",
                 node=node,
             )
         finally:
             self._sampling_overrides.pop(str(run_id), None)
-            self._active_by_node.pop((node or "").lower(), None)
+            if not external_api:
+                self._active_by_node.pop((node or "").lower(), None)
             # Lo que la suite escribió, salga como salga el intento: los fallos
             # también sirven para entender al modelo y para entrenar.
             archive = asyncio.get_running_loop().create_task(
@@ -1013,13 +1037,26 @@ class BenchmarkManager:
         # write a scheduling turn before checking for fast external requests
         # that may have started and ended between active-request polls.
         await asyncio.sleep(0.1)
-        environment = await self._complete_environment(
-            environment, started_at, finished_at, source, node=node
-        )
+        elapsed_ms = round((finished_at - started_at).total_seconds() * 1000)
+        if external_api:
+            environment["requests"] = {"elapsedMs": elapsed_ms}
+            target = settings.benchmark_external_chat_url
+            environment["hardware"] = {
+                "nodes": [f"API externa · {target.host}" if target else "API externa"]
+            }
+        else:
+            environment = await self._complete_environment(
+                environment, started_at, finished_at, source, node=node
+            )
+            environment["requests"]["elapsedMs"] = elapsed_ms
         observed = self._sampling_summary(node, model)
         if observed:
             environment.setdefault("model", {})["requestSampling"] = observed
-        historical = await self._historical_external_requests(started_at, finished_at, node=node)
+        historical = (
+            []
+            if external_api
+            else await self._historical_external_requests(started_at, finished_at, node=node)
+        )
         if node:
             peer_external, verified = await self._node_local_requests(node, started_at, finished_at)
             historical.extend(peer_external)
@@ -1051,7 +1088,13 @@ class BenchmarkManager:
             await self._finish_failed_attempt(attempt.id, outcome.return_code, message, environment)
             await self._model_failed(run_id, model, message)
             return
-        failed_requests = await self._measured_failures(started_at, finished_at, model, node=node)
+        if external_api:
+            environment["requests"].update(result.get("usage") or {})
+        failed_requests = (
+            None
+            if external_api
+            else await self._measured_failures(started_at, finished_at, model, node=node)
+        )
         if failed_requests is not None:
             await self._finish_failed_attempt(
                 attempt.id, outcome.return_code, failed_requests, environment
@@ -1080,6 +1123,8 @@ class BenchmarkManager:
         node: str | None = None,
     ) -> ProcessOutcome:
         env = dict(os.environ)
+        env.pop("BENCHMARK_EXTERNAL_API_KEY", None)
+        env.pop("OCABRA_BENCHMARK_CHAT_URL", None)
         assert self._identity is not None
         env.update(
             {
@@ -1089,7 +1134,15 @@ class BenchmarkManager:
                 "UV_PYTHON_INSTALL_DIR": str(self._root / "uv" / "python"),
             }
         )
-        if await self._run_app(run_id) == "corrala":
+        app_name = await self._run_app(run_id)
+        if app_name == "api":
+            key = settings.benchmark_external_api_key
+            url = settings.benchmark_external_chat_url
+            if not key or not url:
+                raise RuntimeError("Faltan el endpoint y la API key del proveedor externo")
+            env["OCABRA_BENCHMARK_CHAT_URL"] = str(url)
+            env["OPENAI_COMPATIBLE_KEY"] = key.get_secret_value()
+        if app_name == "corrala":
             env["CORRALA_BENCH_DATABASE_URL"] = await self._corrala_database_url(node or "")
         if progress_path is not None:
             env["OCABRA_BENCHMARK_PROGRESS_PATH"] = str(progress_path)
@@ -1657,11 +1710,40 @@ class BenchmarkManager:
         if auxiliary_nodes:
             environment["hardware"]["auxiliaryNodes"] = auxiliary_nodes
         environment["requests"] = observed["requests"]
+        if observed["hardware"]["gpus"] and (not node or observed["hardware"]["source"] == "node"):
+            try:
+                energy = await self._benchmark_energy(
+                    started_at, finished_at, node, observed["hardware"]["gpus"]
+                )
+                environment["requests"]["gpuEnergyWh"] = energy
+            except Exception as exc:
+                logger.warning("benchmark_energy_unavailable", node=node, error=str(exc))
         profile_name = str((environment.get("model") or {}).get("profile") or "")
         snapshot = await self._model_snapshot(profile_name, node) if profile_name else None
         if snapshot is not None:
             environment["model"]["snapshot"] = snapshot
         return environment
+
+    async def _benchmark_energy(
+        self, started: datetime, finished: datetime, node: str | None, gpus: list[dict]
+    ) -> float | None:
+        """Estimate card energy for the attempt window from sampled power."""
+        if node:
+            from urllib.parse import urlencode
+
+            params = urlencode({"from": started.isoformat(), "to": finished.isoformat()})
+            values = await self._peer_json(self._peer(node), f"/ocabra/stats/energy?{params}")
+        else:
+            from ocabra.stats.aggregator import get_energy_stats
+
+            values = await get_energy_stats(started, finished)
+        indices = {gpu["index"] for gpu in gpus}
+        energy = {
+            row["gpuIndex"]: row["totalKwh"] * 1000
+            for row in (values or {}).get("byGpu", [])
+            if (row.get("powerDrawW") or 0) > 0
+        }
+        return sum(energy[index] for index in indices) if indices <= energy.keys() else None
 
     async def _model_snapshot(self, name: str, node: str | None) -> dict | None:
         """Configuración, presets, muestreo y fichero del modelo donde se midió."""

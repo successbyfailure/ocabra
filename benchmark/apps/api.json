@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "app": "api",
+  "description": "Mide modelos de un proveedor OpenAI compatible con la clave configurada en el hub.",
+  "repository": "bundled",
+  "default_revision": "v1",
+  "dataset_root": ".",
+  "suites": {
+    "rapida": {
+      "description": "Un prompt corto para comprobar respuesta y velocidad.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "quick"
+      ]
+    },
+    "velocidad": {
+      "description": "TTFT, prefill y generación en serie a tres tamaños.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "speed"
+      ]
+    },
+    "documentos": {
+      "description": "Recuperación exacta a tres longitudes y tres profundidades.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "documents"
+      ]
+    }
+  }
+}

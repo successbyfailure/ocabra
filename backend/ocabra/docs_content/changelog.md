@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.149.0 — 2026-11-29
+
+- La batería de velocidad mide tiempo de lote, latencia acumulada y rendimiento
+  agregado con concurrencia ×1, ×2, ×3 y ×4.
+- Los intentos pueden publicar los totales de tiempo, energía estimada de GPU y
+  tokens. El catálogo admite benchmarks contra un proveedor con API key.
+
 ## 0.148.1 — 2026-11-29
 
 - El lanzador de benchmarks ofrece dos presets independientes. Criba prepara las pruebas cortas y Final encola las largas para todos los modelos elegidos.

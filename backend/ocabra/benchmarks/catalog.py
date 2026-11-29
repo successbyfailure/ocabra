@@ -197,7 +197,9 @@ APPS["ocabra"] = AppSpec(
             "rapida", "Un prompt corto para comprobar respuesta y velocidad.", "quick"
         ),
         "velocidad": _probe(
-            "velocidad", "TTFT, prefill y generación en serie a tres tamaños.", "speed"
+            "velocidad",
+            "TTFT, prefill y generación por tamaño, y tiempo del lote de ×1 a ×4.",
+            "speed",
         ),
         "documentos": _probe(
             "documentos", "Recuperación exacta a tres longitudes y tres profundidades.", "documents"
@@ -227,7 +229,15 @@ for _app, _suite, _args in (
     )
 
 
-def catalog_payload() -> list[dict[str, object]]:
+APPS["api"] = replace(
+    APPS["ocabra"],
+    name="api",
+    description="Mide modelos de un proveedor OpenAI compatible con la clave configurada en el hub.",
+    suites={name: APPS["ocabra"].suites[name] for name in ("rapida", "velocidad", "documentos")},
+)
+
+
+def catalog_payload(*, external_enabled: bool = False) -> list[dict[str, object]]:
     """Return the stable JSON shape consumed by the dashboard."""
     return [
         {
@@ -245,6 +255,7 @@ def catalog_payload() -> list[dict[str, object]]:
             ],
         }
         for app in APPS.values()
+        if app.name != "api" or external_enabled
     ]
 
 

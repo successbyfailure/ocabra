@@ -232,6 +232,9 @@ def test_execution_observations_keep_every_gpu_backend_and_version_context() -> 
         "errors": 1,
         "inputTokens": 130,
         "outputTokens": 20,
+        "tokenCoverage": 2,
+        "requestTimeMs": None,
+        "computeTimeMs": None,
     }
 
 
