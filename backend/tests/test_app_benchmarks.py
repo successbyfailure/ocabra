@@ -46,11 +46,11 @@ def _write_source(tmp_path: Path, script_body: str) -> Path:
     return source
 
 
-def test_el_manifiesto_de_escriba_declara_las_cuatro_suites() -> None:
+def test_el_manifiesto_de_escriba_declara_las_suites_de_calidad_y_criba() -> None:
     config = app_benchmarks.load_app_config(PROJECT_ROOT / "benchmark" / "apps" / "escriba.json")
 
     assert config.app == "escriba"
-    assert set(config.suites) == {"llm", "stt", "stt_diarization", "embeddings"}
+    assert set(config.suites) == {"llm", "stt", "stt_diarization", "embeddings", "criba"}
     assert config.suites["stt"].prepare_script == Path("stt/download_dataset.py")
     assert config.suites["stt_diarization"].prepare_script == Path(
         "stt_diarization/download_dataset.py"

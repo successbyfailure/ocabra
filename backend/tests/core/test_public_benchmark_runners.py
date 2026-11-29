@@ -68,8 +68,14 @@ def test_ifeval_checkpoints_each_response_and_normalizes_official_scores(
     )
     calls: list[str] = []
 
+    second = threading.Event()
+
     def fake_request(prompt: str, model: str):
+        if prompt == "uno":
+            assert second.wait(5)
         calls.append(prompt)
+        if prompt == "dos":
+            second.set()
         return f"respuesta {prompt}", 1.5, {"input_tokens": 10, "output_tokens": 4}
 
     scorer_commands: list[list[str]] = []
@@ -99,13 +105,15 @@ def test_ifeval_checkpoints_each_response_and_normalizes_official_scores(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["ifeval.py", "--source-root", str(tmp_path), "--models", "model", "--skip-done"],
+        ["ifeval.py", "--source-root", str(tmp_path), "--models", "model", "--skip-done", "--concurrency", "2"],
     )
 
     assert ifeval.main() == 0
     result_path = dataset / "ocabra_results_model" / "results.json"
     result = json.loads(result_path.read_text())
-    assert calls == ["uno", "dos"]
+    assert calls == ["dos", "uno"]
+    order = (result_path.parent / "runs.jsonl").read_text().splitlines()
+    assert [json.loads(line)["case_id"] for line in order] == ["ifeval:1", "ifeval:2"]
     assert result["cases"] == 2
     assert result["metrics"]["strict_prompt_accuracy"] == 0.5
     assert result["metrics"]["strict_instruction_accuracy"] == 2 / 3

@@ -31,6 +31,18 @@
       "script": "embeddings/benchmark_embeddings.py",
       "result_glob": "embeddings/results_*/results.json",
       "models_flag": "--models"
+    },
+    "criba": {
+      "description": "Subconjunto corto para la criba.",
+      "script": "llm/benchmark_llm.py",
+      "result_glob": "llm/results_*/results.json",
+      "models_flag": "--models",
+      "default_args": [
+        "--transcript-size",
+        "S",
+        "--repeats",
+        "1"
+      ]
     }
   }
 }

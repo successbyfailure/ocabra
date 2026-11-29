@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "app": "ocabra",
+  "description": "Velocidad del despliegue y recuperación en documentos largos.",
+  "repository": "bundled",
+  "default_revision": "v1",
+  "dataset_root": ".",
+  "suites": {
+    "rapida": {
+      "description": "Un prompt corto para comprobar respuesta y velocidad.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "quick"
+      ]
+    },
+    "velocidad": {
+      "description": "TTFT, prefill y generación en serie a tres tamaños.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "speed"
+      ]
+    },
+    "documentos": {
+      "description": "Recuperación exacta a tres longitudes y tres profundidades.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "documents"
+      ]
+    },
+    "criba": {
+      "description": "Prueba rápida que activa la criba de esta batería.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "quick"
+      ]
+    },
+    "criba_documentos": {
+      "description": "Recuperación en un documento a tres profundidades.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "screen_documents"
+      ]
+    }
+  }
+}

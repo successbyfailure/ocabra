@@ -224,7 +224,7 @@ function MatrixTable({ rows, weights, selectedId, onSelect }: {
             <th className="px-2 py-2">Modelo</th>
             {header("score", "Puntuación", "Suma ponderada según el objetivo elegido; una prueba sin medir cuenta como 0.")}
             {QUALITY_DIMENSIONS.map((dimension) => header(dimension, DIMENSION_LABELS[dimension], DIMENSION_HELP[dimension], "text-center"))}
-            {header("speed", "tok/s", "Tokens por segundo de decode medidos en Corrala (o Escriba). Depende de la GPU donde se midió: mira el detalle.")}
+            {header("speed", "tok/s", "Tokens por segundo de generación en la batería de velocidad. Para históricos se usa Corrala o Escriba. Depende de la GPU donde se midió: mira el detalle.")}
           </tr>
         </thead>
         <tbody>

@@ -307,3 +307,27 @@ normalización, muestreo y métricas pertenecen a cada aplicación y deben
 versionarse junto al dataset. Esto permite que Escriba evolucione su evaluación
 sin acoplarla al ciclo de releases de oCabra, y que una comparación histórica
 pueda volver siempre a la revisión exacta que produjo el resultado.
+
+## Velocidad, criba y capacidades
+
+En **Benchmarks → Lanzar**, **Preparar criba y final** rellena una batería
+editable. El umbral indica el mínimo de la media de las puntuaciones cortas,
+con el mismo peso por prueba. Se exige que el modelo responda al smoke y que
+haya puntuación en todas las pruebas cortas. Un modelo con media igual al
+umbral pasa. La criba mide 12 casos de BFCL y 12 de IFEval, el perfil quick de
+Corrala, una transcripción S de Escriba, una repetición de Fulcrum y tres
+extracciones de documentos. La final usa BFCL core e IFEval full.
+
+La batería de velocidad mide en serie. El resultado conserva el número real
+de tokens y los tiempos por tamaño. Si el motor no comunica tiempos propios,
+el prefill efectivo divide los tokens de entrada entre el tiempo hasta el
+primer token (incluye cola y red). La generación usa los intervalos entre
+tokens recibidos. La suite rápida hace una sola petición. La vista de
+capacidades muestra porcentajes por modelo y motor. Un guion indica que
+falta una medida. La recuperación exige copiar la clave exacta en documentos
+de 128, 512 y 1024 registros a profundidades del 10 %, 50 % y 90 %.
+
+BFCL e IFEval admiten un máximo configurable de 1 a 32 casos simultáneos
+(4 por defecto en el hub), acotado por los slots del modelo en el destino.
+Con capacidad desconocida usan un solo caso. El runner conserva el orden
+original para puntuación, diagnóstico y exportación.

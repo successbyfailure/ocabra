@@ -11,6 +11,16 @@
       "script": "ocabra_suite.py",
       "result_glob": "results_*/results.json",
       "models_flag": "--models"
+    },
+    "criba": {
+      "description": "Subconjunto corto para la criba.",
+      "script": "ocabra_suite.py",
+      "result_glob": "results_*/results.json",
+      "models_flag": "--models",
+      "default_args": [
+        "--reps",
+        "1"
+      ]
     }
   }
 }

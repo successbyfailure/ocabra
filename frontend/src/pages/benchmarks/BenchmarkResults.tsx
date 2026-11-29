@@ -49,6 +49,8 @@ function downloadJson(run: BenchmarkRun) {
 
 export function BenchmarkResults({ run }: { run: BenchmarkRun }) {
   const rows = parseBenchmarkResults(run.result)
+  const excluded = rows.filter(row => row.status === "screened_out").length
+  const accepted = rows.length - excluded
   const metricDefinitions = Array.from(
     new Map(rows.flatMap((row) => row.metrics.map((item) => [item.key, item]))).values(),
   )
@@ -60,7 +62,8 @@ export function BenchmarkResults({ run }: { run: BenchmarkRun }) {
         <div>
           <h4 className="text-sm font-medium">Resultados</h4>
           <p className="text-xs text-muted-foreground">
-            {rows.length} resultado{rows.length === 1 ? "" : "s"} aceptado{rows.length === 1 ? "" : "s"}
+            {accepted} resultado{accepted === 1 ? "" : "s"} aceptado{accepted === 1 ? "" : "s"}
+            {excluded > 0 && ` · ${excluded} fuera de la final`}
           </p>
         </div>
         <button
@@ -72,7 +75,7 @@ export function BenchmarkResults({ run }: { run: BenchmarkRun }) {
         </button>
       </div>
 
-      {metricDefinitions.length > 0 ? (
+      {metricDefinitions.length > 0 || excluded > 0 ? (
         <div className="overflow-x-auto">
           <table className="w-full min-w-max text-left text-xs">
             <thead className="bg-muted/20 text-muted-foreground">
@@ -93,7 +96,7 @@ export function BenchmarkResults({ run }: { run: BenchmarkRun }) {
                     <td className="px-3 py-2 font-mono font-medium">{row.model}</td>
                     <td className="px-3 py-2 text-muted-foreground">{row.scope}</td>
                     <td className="px-3 py-2">
-                      {row.status ? (
+                      {row.status === "screened_out" ? "Fuera de la final" : row.status ? (
                         <span className="inline-flex items-center gap-1 text-emerald-400">
                           <Check size={12} /> {row.status}
                         </span>

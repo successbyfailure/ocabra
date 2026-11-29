@@ -3,6 +3,7 @@ import { paretoIds, scatterPointRows } from "@/pages/benchmarks/BenchmarkModelRa
 import {
   backendComparison,
   buildModelRanking,
+  capabilityRows,
   RANKING_PROFILES,
   rankingFilterOptions,
   type ModelRankingRow,
@@ -207,4 +208,15 @@ describe("BFCL simple_python", () => {
     const ranking = buildModelRanking([simple, run("ifeval", "full", "g", 0.9)], balanced)
     expect(ranking[0].sources.find((source) => source.dimension === "bfcl")?.quality).toBeCloseTo(93)
   })
+})
+
+it("usa velocidad dedicada, excluye la criba y muestra la recuperación exacta", () => {
+  const speed = run("ocabra", "velocidad", "m", 0)
+  speed.result.m = { benchmark: "speed", metrics: { decode_tok_s: 77 } }
+  const docs = run("ocabra", "documentos", "m", 0)
+  docs.result.m = { benchmark: "documents", metrics: { retrieval_accuracy: 2 / 3 } }
+  const runs = [speed, docs, run("ifeval", "criba", "m", 1), run("escriba", "llm", "m", 0.8)]
+  const rows = buildModelRanking(runs, RANKING_PROFILES[0].weights)
+  expect(rows[0].speedTokS).toBe(77)
+  expect(capabilityRows(runs, rows)[0].values).toEqual([expect.closeTo(0.8), 2 / 3, undefined, undefined, undefined])
 })

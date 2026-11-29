@@ -129,6 +129,10 @@ function parseEscriba(
 }
 
 const PUBLIC_METRICS: Record<string, [string, MetricFormat, ("higher" | "lower")?]> = {
+  retrieval_accuracy: ["Recuperación exacta", "percent", "higher"],
+  prefill_tok_s: ["Prefill efectivo", "rate", "higher"],
+  decode_tok_s: ["Generación", "rate", "higher"],
+  ttft_s: ["Primer token", "seconds", "lower"],
   strict_prompt_accuracy: ["Strict · prompts", "percent", "higher"],
   strict_instruction_accuracy: ["Strict · instrucciones", "percent", "higher"],
   loose_prompt_accuracy: ["Loose · prompts", "percent", "higher"],
@@ -170,13 +174,26 @@ function parsePublic(
     const parsed = metric(key, definition[0], value, definition[1], definition[2])
     return parsed ? [parsed] : []
   })
-  return [{
+  const summary = {
     model: typeof result.model === "string" ? result.model : outerModel,
     scope: `${result.benchmark}${typeof result.cases === "number" ? ` · ${result.cases} casos` : ""}`,
     status: typeof result.status === "string" ? result.status : null,
     metrics,
     raw: result,
-  }]
+  }
+  if (!Array.isArray(result.samples) || !["speed", "documents", "screen_documents"].includes(String(result.benchmark))) return [summary]
+  return [summary, ...result.samples.flatMap(sample => {
+    const row = asRecord(sample)
+    if (!row) return []
+    const count = typeof row.prompt_tokens === "number" ? `${row.prompt_tokens} tokens` : String(row.case_id)
+    return [{ ...summary, scope: typeof row.depth === "number" ? `${count} · profundidad ${Math.round(row.depth * 100)} %` : count,
+      metrics: present([
+        metric("prefill_tok_s", `Prefill (${row.prefill_source ?? "efectivo"})`, row.prefill_tok_s, "rate", "higher"),
+        metric("decode_tok_s", "Generación", row.decode_tok_s, "rate", "higher"),
+        metric("ttft_s", "Primer token", row.ttft_s, "seconds", "lower"),
+        metric("retrieved", "Recuperado", row.passed, "boolean"),
+      ]), raw: row }]
+  })]
 }
 
 function flattenScalars(
@@ -211,6 +228,9 @@ export function parseBenchmarkResults(
   results: Record<string, Record<string, unknown>>,
 ): BenchmarkResultRow[] {
   return Object.entries(results).flatMap(([model, result]) => {
+    if (result.status === "screened_out") return [{
+      model, scope: String(result.reason ?? "Descartado en la criba"), status: "screened_out", metrics: [], raw: result,
+    }]
     const publicBenchmark = parsePublic(model, result)
     if (publicBenchmark.length > 0) return publicBenchmark
     const corrala = parseCorrala(model, result)

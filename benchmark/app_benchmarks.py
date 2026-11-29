@@ -211,6 +211,12 @@ def acquire_source(
     revision: str | None,
 ) -> Iterator[SourceCheckout]:
     """Use a local checkout or clone a disposable checkout at a requested revision."""
+    if config.repository == "bundled" and source is None:
+        if revision and revision != config.default_revision:
+            raise BenchmarkError("Revisión de batería integrada desconocida")
+        with tempfile.TemporaryDirectory(prefix="ocabra-probe-") as temp:
+            yield SourceCheckout(Path(temp), config.default_revision, None, False, "bundled")
+        return
     if source is not None:
         root = source.resolve()
         if not root.is_dir():

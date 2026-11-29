@@ -11,6 +11,7 @@ import {
   YAxis,
 } from "recharts"
 import type { BenchmarkRun } from "@/types"
+import { capabilityRows, buildModelRanking, DEFAULT_CUSTOM_WEIGHTS } from "./modelRanking"
 import { BenchmarkHistory } from "./BenchmarkHistory"
 import { BenchmarkModelRanking } from "./BenchmarkModelRanking"
 import { BenchmarkResults } from "./BenchmarkResults"
@@ -92,6 +93,7 @@ export function BenchmarkResultsDashboard({ runs }: { runs: BenchmarkRun[] }) {
   const completed = useMemo(() => runs.filter((run) => (
     run.status === "completed" && Object.keys(run.result).length > 0
   )), [runs])
+  const capabilities = useMemo(() => capabilityRows(completed, buildModelRanking(completed, DEFAULT_CUSTOM_WEIGHTS)), [completed])
   const suiteKeys = useMemo(() => Array.from(new Set(
     completed.map((run) => `${run.app}/${run.suite}`),
   )), [completed])
@@ -150,6 +152,12 @@ export function BenchmarkResultsDashboard({ runs }: { runs: BenchmarkRun[] }) {
   return (
     <div className="space-y-6">
       <BenchmarkModelRanking runs={completed} />
+      {capabilities.length > 0 && <section className="overflow-x-auto rounded-xl border border-border bg-card p-4">
+        <h2 className="mb-3 font-medium">Capacidades por modelo</h2>
+        <table className="w-full text-left text-sm"><thead><tr>{["Modelo", "Manejar textos", "Copiar información fielmente", "Seguir instrucciones", "Orquestar procesos", "Usar herramientas"].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead>
+          <tbody>{capabilities.map(row => <tr key={row.id} className="border-t"><th className="p-2 font-mono text-xs">{row.profile}</th>{row.values.map((value, i) => <td key={i} className="p-2">{value === undefined ? "—" : `${Math.round(value * 100)} %`}</td>)}</tr>)}</tbody>
+        </table>
+      </section>}
       <section className="overflow-hidden rounded-xl border border-border bg-card">
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border px-4 py-4">
           <div>

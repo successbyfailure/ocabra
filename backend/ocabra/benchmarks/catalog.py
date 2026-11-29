@@ -6,7 +6,7 @@ catalog contains only the checkout and invocation contract required by oCabra.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 
@@ -171,6 +171,60 @@ APPS: dict[str, AppSpec] = {
         },
     ),
 }
+
+
+def _probe(name: str, description: str, mode: str) -> SuiteSpec:
+    return SuiteSpec(
+        name,
+        description,
+        None,
+        "results_deployment/results.json",
+        "--models",
+        local_runner="deployment.py",
+        default_args=("--mode", mode),
+        resume_args=(),
+    )
+
+
+APPS["ocabra"] = AppSpec(
+    "ocabra",
+    "Velocidad del despliegue y recuperación en documentos largos.",
+    "bundled",
+    "v1",
+    ".",
+    suites={
+        "rapida": _probe(
+            "rapida", "Un prompt corto para comprobar respuesta y velocidad.", "quick"
+        ),
+        "velocidad": _probe(
+            "velocidad", "TTFT, prefill y generación en serie a tres tamaños.", "speed"
+        ),
+        "documentos": _probe(
+            "documentos", "Recuperación exacta a tres longitudes y tres profundidades.", "documents"
+        ),
+        "criba": _probe("criba", "Prueba rápida que activa la criba de esta batería.", "quick"),
+        "criba_documentos": _probe(
+            "criba_documentos",
+            "Recuperación en un documento a tres profundidades.",
+            "screen_documents",
+        ),
+    },
+)
+
+
+for _app, _suite, _args in (
+    ("bfcl", "simple_python", ("--categories", "simple_python", "--limit", "12")),
+    ("ifeval", "full", ("--limit", "12")),
+    ("fulcrum", "orquestacion", ("--reps", "1")),
+    ("corrala", "llm", ("--profile", "quick")),
+    ("escriba", "llm", ("--transcript-size", "S", "--repeats", "1")),
+):
+    APPS[_app].suites["criba"] = replace(
+        APPS[_app].suites[_suite],
+        name="criba",
+        description="Subconjunto corto para la criba.",
+        default_args=_args,
+    )
 
 
 def catalog_payload() -> list[dict[str, object]]:

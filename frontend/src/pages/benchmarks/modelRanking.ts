@@ -160,6 +160,7 @@ function pct(value: number): string {
 }
 
 function dimensionFor(run: BenchmarkRun): RankingDimension | null {
+  if (run.suite.startsWith("criba")) return null
   if (run.app === "corrala" && run.suite === "llm") return "corrala"
   if (run.app === "escriba" && run.suite === "llm") return "escriba"
   if (run.app === "bfcl") return "bfcl"
@@ -403,6 +404,33 @@ export function normalizeWeights(weights: RankingWeights): RankingWeights {
   return Object.fromEntries(entries.map(([key, weight]) => [key, Math.max(0, weight) / total])) as RankingWeights
 }
 
+function deploymentMetrics(runs: BenchmarkRun[], suite: string, key: string, filters: RankingFilters) {
+  const latest = new Map<string, { value: number, hardware: string, profile: string }>()
+  for (const run of [...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
+    if (run.status !== "completed" || run.scoringIssue || run.sampling === "recommended" || run.app !== "ocabra" || run.suite !== suite) continue
+    for (const [profile, result] of Object.entries(run.result)) {
+      const attempt = latestAttempt(run, profile)
+      const hardware = attemptHardware(attempt)
+      if (filters.hardware && hardware !== filters.hardware || filters.ocabraVersion && attemptVersion(attempt) !== filters.ocabraVersion) continue
+      const id = splitBackendPrefix(profile)[1] + "::" + attemptBackend(attempt, profile)
+      const measured = parseBenchmarkResults({ [profile]: result })[0]?.metrics.find(m => m.key === key)?.value
+      if (!latest.has(id) && typeof measured === "number") latest.set(id, { value: measured, hardware, profile })
+    }
+  }
+  return latest
+}
+
+export function capabilityRows(runs: BenchmarkRun[], rows: ModelRankingRow[]) {
+  const retrieval = deploymentMetrics(runs, "documentos", "retrieval_accuracy", {hardware: "", ocabraVersion: ""})
+  const profiles = new Map([...retrieval].map(([id, v]) => [id, v.profile]))
+  const ranked = new Map(rows.map(row => [row.id, row]))
+  for (const row of rows) profiles.set(row.id, row.profile)
+  return [...profiles].map(([id, profile]) => {
+    const cells = ranked.get(id)?.cells
+    return { id, profile, values: [cells?.escriba?.quality, retrieval.get(id)?.value, cells?.ifeval?.quality, cells?.fulcrum?.quality, cells?.bfcl?.quality] }
+  })
+}
+
 export function buildModelRanking(
   runs: BenchmarkRun[],
   weights: RankingWeights,
@@ -413,9 +441,11 @@ export function buildModelRanking(
   const unscored: Unscored = new Map()
   observations(runs, filters, unscored).forEach((item) => grouped.set(item.identity, [...(grouped.get(item.identity) ?? []), item]))
 
+  const speedRuns = deploymentMetrics(runs, "velocidad", "decode_tok_s", filters)
   const partial = [...grouped.entries()].map(([id, allItems]) => {
     const items = latestByDimension(allItems)
-    const speedSource = items.find((item) => item.dimension === "corrala" && item.speedTokS !== null)
+    const dedicated = speedRuns.get(id)
+    const speedSource = dedicated ? { speedTokS: dedicated.value, hardware: dedicated.hardware } : items.find((item) => item.dimension === "corrala" && item.speedTokS !== null)
       ?? items.find((item) => item.speedTokS !== null)
     const cells: Partial<Record<RankingDimension, RankingCell>> = {}
     items.forEach((item) => {

@@ -36,6 +36,7 @@ from ocabra.benchmarks import capture as bench_capture
 from ocabra.benchmarks.catalog import APPS, AppSpec, SuiteSpec
 from ocabra.benchmarks.diagnosis.jobs import DiagnosisRunner, DiagnosisStore
 from ocabra.benchmarks.models import bench_profile, ensure_deployment, pending_deployment
+from ocabra.benchmarks.screening import concurrency_limit, screening_decision
 from ocabra.config import APP_VERSION, settings
 from ocabra.core.cloud import timeline as cloud_timeline
 from ocabra.database import AsyncSessionLocal
@@ -766,7 +767,8 @@ class BenchmarkManager:
         """La ejecución en cola más antigua de una máquina que no esté midiendo ya."""
         async with AsyncSessionLocal() as session:
             query = (
-                select(BenchmarkRun.id, BenchmarkRun.node)
+                select(BenchmarkRun)
+                .options(sa.orm.defer(BenchmarkRun.result))
                 .where(
                     BenchmarkRun.status == "queued",
                     # Las que esperan su pod no ocupan la cola: las mueve
@@ -782,8 +784,29 @@ class BenchmarkManager:
                 query = query.where(
                     sa.or_(BenchmarkRun.node.is_(None), BenchmarkRun.node.not_in(remote))
                 )
-            row = (await session.execute(query.limit(1))).first()
-            return (row[0], row[1] or "") if row else None
+            for run in (await session.scalars(query)).all():
+                decision = await self._screening(session, run)
+                if decision != "waiting":
+                    return run.id, run.node or ""
+            return None
+
+    @staticmethod
+    async def _screening(session, run: BenchmarkRun) -> str:
+        if not run.batch_id or run.current_model_index >= len(run.models):
+            return "ready"
+        if run.app == "ocabra" and run.suite == "criba":
+            return "ready"
+        screens = (
+            await session.scalars(
+                select(BenchmarkRun)
+                .options(sa.orm.undefer(BenchmarkRun.result))
+                .where(
+                    BenchmarkRun.batch_id == run.batch_id,
+                    BenchmarkRun.suite.in_(("criba", "criba_documentos")),
+                )
+            )
+        ).all()
+        return screening_decision(run, screens)
 
     async def _next_queued_run(self) -> uuid.UUID | None:
         picked = await self._next_queued(set())
@@ -853,6 +876,14 @@ class BenchmarkManager:
             app = APPS[run.app]
             suite = app.suites[run.suite]
             model = run.models[run.current_model_index]
+            decision = await self._screening(session, run)
+            if decision == "waiting":
+                return
+            if decision != "ready":
+                await self._advance_run(
+                    run_id, model, {"status": "screened_out", "reason": decision}
+                )
+                return
             skipped = (run.cloud or {}).get("skipped") or {}
             if model in skipped:
                 reason = f"no se pudo copiar al pod: {skipped[model]}"
@@ -938,7 +969,12 @@ class BenchmarkManager:
         if suite.local_runner:
             command.extend(("--source-root", str(source)))
         command.extend((suite.models_flag, model, *suite.default_args))
-        command.extend(await self._suite_args(run_id))
+        args = await self._suite_args(run_id)
+        if app.name in {"ifeval", "bfcl"}:
+            snapshot = await self._model_snapshot(model, node)
+            limit, args = concurrency_limit(snapshot or {}, args)
+            args.extend(("--concurrency", str(limit)))
+        command.extend(args)
         if resume:
             command.extend(suite.resume_args)
         await self._set_phase(run_id, "running")
@@ -1152,6 +1188,11 @@ class BenchmarkManager:
     async def _ensure_checkout(
         self, source: Path, app: AppSpec, revision: str, log_path: Path
     ) -> None:
+        if app.repository == "bundled":
+            if revision != app.default_revision:
+                raise ValueError("Revisión de batería integrada desconocida")
+            await asyncio.to_thread(source.mkdir, parents=True, exist_ok=True)
+            return
         if (source / ".git").is_dir():
             return
         source.parent.mkdir(parents=True, exist_ok=True)
@@ -1428,8 +1469,16 @@ class BenchmarkManager:
         model: str,
     ) -> dict[str, object]:
         """Describe immutable software and dataset versions before inference starts."""
-        commit = await self._git_value(source, "rev-parse", "HEAD")
-        repository = await self._git_value(source, "remote", "get-url", "origin")
+        commit = (
+            None
+            if app.repository == "bundled"
+            else await self._git_value(source, "rev-parse", "HEAD")
+        )
+        repository = (
+            None
+            if app.repository == "bundled"
+            else await self._git_value(source, "remote", "get-url", "origin")
+        )
         runner_version: str | None = None
         if app.name == "bfcl":
             pyproject = source / app.dataset_root / "pyproject.toml"

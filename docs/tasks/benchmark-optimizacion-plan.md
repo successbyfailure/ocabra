@@ -16,11 +16,11 @@ cómo se ejecutan y puntúan las baterías, en `docs/BENCHMARKS.md`.
 
 | # | Item | Estado |
 |---|------|--------|
-| 1 | Velocidad en su propia batería + prueba rápida | Pendiente |
-| 2 | Paralelismo en BFCL e IFEval | Pendiente |
+| 1 | Velocidad en su propia batería + prueba rápida | Implementado en 0.148.0 |
+| 2 | Paralelismo en BFCL e IFEval | Implementado en 0.148.0 |
 | 3 | Reutilizar resultados con el mismo snapshot | **Descartado** |
-| 4 | Criba + ronda final (nuevas categorías BFCL) | Pendiente |
-| 5 | Vista de capacidades + suite de documentos largos | Pendiente |
+| 4 | Criba + ronda final (nuevas categorías BFCL) | Implementado en 0.148.0 |
+| 5 | Vista de capacidades + suite de documentos largos | Implementado en 0.148.0 |
 
 API de proveedores externos: **aplazada** («lo de la API lo hacemos después»).
 

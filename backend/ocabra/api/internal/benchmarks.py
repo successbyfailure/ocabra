@@ -99,7 +99,7 @@ class BenchmarkRunCreate(BaseModel):
     cloud: BenchmarkCloudSpec | None = None
     # Más pruebas en el mismo pedido: se crea una ejecución por prueba y, con
     # pod propio, comparten la máquina.
-    battery: list[BenchmarkBatteryItem] = Field(default_factory=list, max_length=12)
+    battery: list[BenchmarkBatteryItem] = Field(default_factory=list, max_length=24)
 
     @model_validator(mode="after")
     def validate_sampling_node(self):

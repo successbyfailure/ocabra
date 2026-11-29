@@ -225,7 +225,22 @@ export function Benchmarks() {
   const [cloudSpec, setCloudSpec] = useState<BenchmarkCloudSpec>(DEFAULT_CLOUD_SPEC)
   // Batería: varias pruebas en un solo pedido (con pod propio comparten máquina).
   const [battery, setBattery] = useState<BenchmarkBatteryItem[]>([])
-  const currentItem = (): BenchmarkBatteryItem => ({ app: appName, suite: suiteName, suite_args: suiteProfileArgs(appName, profile) })
+  const [threshold, setThreshold] = useState(50)
+  const [concurrency, setConcurrency] = useState(4)
+  const concurrencyArgs = ["--concurrency", String(concurrency)]
+  const screeningBattery = (): BenchmarkBatteryItem[] => [
+    { app: "ocabra", suite: "criba", suite_args: ["--threshold", String(threshold / 100)] },
+    ...["ifeval", "bfcl", "corrala", "escriba", "fulcrum"].map(app => ({
+      app, suite: "criba", suite_args: ["ifeval", "bfcl"].includes(app) ? concurrencyArgs : [],
+    })),
+    { app: "ocabra", suite: "criba_documentos" },
+    { app: "ifeval", suite: "full", suite_args: concurrencyArgs },
+    { app: "bfcl", suite: "core", suite_args: concurrencyArgs },
+    { app: "corrala", suite: "llm", suite_args: ["--profile", "full"] },
+    { app: "escriba", suite: "llm" }, { app: "fulcrum", suite: "orquestacion" },
+    { app: "ocabra", suite: "documentos" }, { app: "ocabra", suite: "velocidad" },
+  ]
+  const currentItem = (): BenchmarkBatteryItem => ({ app: appName, suite: suiteName, suite_args: ["ifeval", "bfcl"].includes(appName) ? concurrencyArgs : suiteName === "criba" ? [] : suiteProfileArgs(appName, profile) })
   const sameItem = (a: BenchmarkBatteryItem, b: BenchmarkBatteryItem) =>
     a.app === b.app && a.suite === b.suite && JSON.stringify(a.suite_args ?? []) === JSON.stringify(b.suite_args ?? [])
   // Lo que se encarga: la batería si hay, si no la prueba elegida.
@@ -395,6 +410,12 @@ export function Benchmarks() {
     setScheduleName(schedule.name)
     setAppName(schedule.app)
     setSuiteName(schedule.suite)
+    if (schedule.app === "ocabra" && schedule.suite === "criba") {
+      const i = schedule.suiteArgs.indexOf("--threshold")
+      setThreshold(i >= 0 ? Number(schedule.suiteArgs[i + 1]) * 100 : 50)
+    }
+    const parallelArgs = [schedule.suiteArgs, ...(schedule.battery ?? []).map(item => item.suite_args ?? [])].find(args => args.includes("--concurrency"))
+    setConcurrency(parallelArgs ? Number(parallelArgs[parallelArgs.indexOf("--concurrency") + 1]) : 4)
     setBattery(schedule.battery?.length ? [{ app: schedule.app, suite: schedule.suite, suite_args: schedule.suiteArgs }, ...schedule.battery] : [])
     setModels(schedule.models)
     setRevision(schedule.revision)
@@ -674,7 +695,7 @@ export function Benchmarks() {
                 <span className="block text-xs text-muted-foreground">{selectedSuite?.description} {selectedSuite?.resumable ? "Admite reanudación." : ""}</span>
               </label>
 
-              {appName === "corrala" && (
+              {appName === "corrala" && suiteName !== "criba" && (
                 <label className="block space-y-1 text-sm">
                   <span className="font-medium">Perfil de coste</span>
                   <select value={profile} onChange={(event) => setProfile(event.target.value)} className="w-full rounded-md border border-border bg-background px-3 py-2">
@@ -706,6 +727,7 @@ export function Benchmarks() {
 
               <details className="rounded-lg border border-border p-3 text-sm">
                 <summary className="flex cursor-pointer list-none items-center justify-between font-medium">Opciones avanzadas <ChevronDown size={14} /></summary>
+                <label className="mt-3 block">Máximo de casos simultáneos en BFCL e IFEval <input type="number" min={1} max={32} value={concurrency} onChange={e => setConcurrency(Math.max(1, Math.min(32, Math.floor(Number(e.target.value)))))} className="w-16 rounded border bg-background px-1" /></label>
                 <label className="mt-3 block space-y-1"><span className="text-xs text-muted-foreground">Revisión Git</span><input value={revision} onChange={(event) => setRevision(event.target.value)} className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" /></label>
               </details>
 
@@ -732,6 +754,22 @@ export function Benchmarks() {
                   >
                     <Plus size={13} /> Añadir {appName}/{suiteName}
                   </button>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                  <label>Umbral de criba (%) <input aria-label="Umbral de criba" type="number" min={0} max={100} value={threshold}
+                    onChange={e => {
+                      const value = Math.min(100, Math.max(0, Number(e.target.value)))
+                      setThreshold(value)
+                      setBattery(current => current.map(item => item.app === "ocabra" && item.suite === "criba"
+                        ? { ...item, suite_args: ["--threshold", String(value / 100)] } : item))
+                    }} className="w-16 rounded border bg-background px-1" /></label>
+                  <button type="button" className={ACTION_BUTTON} onClick={() => {
+                    setBattery(screeningBattery())
+                    setRevision("")
+                    setAppName("ocabra")
+                    setSuiteName("criba")
+                    setModels(current => current.filter(id => modelOptions.some(option => option.profileId === id && option.category === "llm")))
+                  }}>Preparar criba y final</button>
                 </div>
                 {battery.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">

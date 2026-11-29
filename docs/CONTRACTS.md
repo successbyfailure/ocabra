@@ -530,6 +530,15 @@ JSONL de entrada: `{"custom_id", "method": "POST", "url", "body"}`.
 
 ### 5.10 Benchmarks de aplicaciones
 
+La batería que incluye `ocabra/criba` usa esa prueba como smoke. Las otras
+suites `criba` y `criba_documentos` producen puntuaciones de 0 a 1. Para cada
+modelo, las suites restantes esperan a las cortas del mismo `batch_id`.
+Pasan si la media alcanza `--threshold` (por defecto 0,5), y en caso
+contrario se registra `{"status":"screened_out","reason":"…"}` sin lanzar el
+runner final. Un fallo de infraestructura en la criba deja el motivo por
+separado de la calidad. Una ejecución independiente siempre vuelve a medir.
+
+
 Rutas internas (rol `model_manager`) en `api/internal/benchmarks.py`:
 `GET /ocabra/benchmarks/catalog`, `POST/GET /ocabra/benchmarks/runs`, detalle,
 log y acciones `pause|resume|cancel|retry|baseline`. `retry` solo admite ejecuciones

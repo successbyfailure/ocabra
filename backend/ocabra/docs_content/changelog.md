@@ -16,6 +16,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.148.0 — 2026-11-29
+
+- Benchmarks incorpora una prueba rápida, una batería de velocidad en serie y una de recuperación exacta de información en documentos largos.
+- BFCL e IFEval admiten `--concurrency N` en `suite_args`, limitado por los slots del perfil. Conservan el orden del dataset y el muestreo de cada prueba.
+- Una batería con `ocabra/criba` puede filtrar los finalistas por la media de sus pruebas cortas. Los resultados de los modelos descartados indican `status: screened_out` y el motivo.
+
 ## 0.147.0 — 2026-11-29
 
 ### Cambios

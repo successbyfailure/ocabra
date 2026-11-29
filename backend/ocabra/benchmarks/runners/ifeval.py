@@ -12,6 +12,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 _SCORER_DEPENDENCIES = ("absl-py", "langdetect", "nltk", "immutabledict")
@@ -64,7 +65,7 @@ def _retry_after(exc: urllib.error.HTTPError) -> float:
         return RETRY_DELAY_S
 
 
-def _request(prompt: str, model: str) -> tuple[str, float, dict[str, int]]:
+def _request(prompt: str, model: str) -> tuple[str, float, dict[str, object]]:
     base_url = os.environ["OPENAI_COMPATIBLE_URL"].rstrip("/")
     endpoint = f"{base_url}/v1/chat/completions"
     body = json.dumps(
@@ -111,6 +112,7 @@ def _request(prompt: str, model: str) -> tuple[str, float, dict[str, int]]:
         str(content),
         elapsed,
         {
+            "finish_reason": payload["choices"][0].get("finish_reason"),
             "input_tokens": int(usage.get("prompt_tokens") or 0),
             "output_tokens": int(usage.get("completion_tokens") or 0),
         },
@@ -146,6 +148,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--models", required=True)
+    parser.add_argument("--concurrency", type=int, choices=range(1, 33), default=1)
     parser.add_argument("--limit", type=int)
     parser.add_argument("--skip-done", action="store_true")
     args = parser.parse_args()
@@ -164,31 +167,44 @@ def main() -> int:
     _write_jsonl(selected_input, inputs)
 
     completed: dict[str, dict[str, object]] = {}
-    if responses_path.is_file():
+    if args.skip_done and responses_path.is_file():
+        prompts = {item["prompt"] for item in inputs}
         completed = {
             row["prompt"]: row
             for row in (
                 json.loads(line) for line in responses_path.read_text().splitlines() if line
             )
-        }
-    _write_progress(len(completed), len(inputs), "generating")
-    for index, item in enumerate(inputs, 1):
-        prompt = item["prompt"]
-        if prompt in completed:
-            continue
-        response, latency, usage = _request(prompt, args.models)
-        completed[prompt] = {
-            "prompt": prompt,
-            "response": response,
-            "latency_s": latency,
-            **usage,
+            if row["prompt"] in prompts
         }
         _write_jsonl(
-            responses_path,
-            [completed[row["prompt"]] for row in inputs if row["prompt"] in completed],
+            responses_path, [completed[r["prompt"]] for r in inputs if r["prompt"] in completed]
         )
-        _write_progress(len(completed), len(inputs), "generating")
-        print(f"IFEval {index}/{len(inputs)}", flush=True)
+    _write_progress(len(completed), len(inputs), "generating")
+    with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
+        pending = {
+            pool.submit(_request, item["prompt"], args.models): item["prompt"]
+            for item in inputs
+            if item["prompt"] not in completed
+        }
+        try:
+            for future in as_completed(pending):
+                prompt = pending[future]
+                response, latency, usage = future.result()
+                completed[prompt] = {
+                    "prompt": prompt,
+                    "response": response,
+                    "latency_s": latency,
+                    **usage,
+                }
+                _write_jsonl(
+                    responses_path,
+                    [completed[r["prompt"]] for r in inputs if r["prompt"] in completed],
+                )
+                _write_progress(len(completed), len(inputs), "generating")
+                print(f"IFEval {len(completed)}/{len(inputs)}", flush=True)
+        finally:
+            for future in pending:
+                future.cancel()
 
     uv = shutil.which("uv")
     if uv is None:
@@ -229,6 +245,25 @@ def main() -> int:
 
     strict = _accuracy(output / "eval_results_strict.jsonl")
     loose = _accuracy(output / "eval_results_loose.jsonl")
+    cases = []
+    strict_rows = (output / "eval_results_strict.jsonl").read_text().splitlines()
+    for item, line in zip(inputs, strict_rows, strict=True):
+        followed = json.loads(line)["follow_instruction_list"]
+        response = completed[item["prompt"]]
+        cases.append(
+            {
+                "case_id": f"ifeval:{item['key']}",
+                "messages": [{"role": "user", "content": item["prompt"]}],
+                "tools": None,
+                "response": response["response"],
+                "finish_reason": response.get("finish_reason"),
+                "prompt_tokens": response["input_tokens"],
+                "completion_tokens": response["output_tokens"],
+                "passed": all(followed),
+                "score": sum(followed) / len(followed),
+            }
+        )
+    _write_jsonl(output / "runs.jsonl", cases)
     rows = list(completed.values())
     latencies = [float(row["latency_s"]) for row in rows]
     result = {
@@ -236,6 +271,7 @@ def main() -> int:
         "model": args.models,
         "status": "completed",
         "cases": len(inputs),
+        "concurrency": args.concurrency,
         "metrics": {
             "strict_prompt_accuracy": strict[0],
             "strict_instruction_accuracy": strict[1],

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
 import json
 import os
@@ -108,11 +109,13 @@ def _watch_generation_progress(
     categories: list[str],
     version_prefix: str,
     stop: threading.Event,
+    selected_total: int | None = None,
 ) -> None:
     total = sum(
         _line_count(project / "bfcl_eval" / "data" / f"{version_prefix}_{category}.json")
         for category in categories
     )
+    total = selected_total or total
     while True:
         completed = sum(
             _line_count(path)
@@ -128,6 +131,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--models", required=True)
+    parser.add_argument("--concurrency", type=int, choices=range(1, 33), default=1)
+    parser.add_argument("--limit", type=int, choices=range(1, 401))
     parser.add_argument("--categories", default="simple_python")
     parser.add_argument("--skip-done", action="store_true")
     args = parser.parse_args()
@@ -139,7 +144,7 @@ def main() -> int:
     os.environ["OPENAI_BASE_URL"] = base_url if base_url.endswith("/v1") else base_url + "/v1"
     os.environ["OPENAI_API_KEY"] = os.environ["OPENAI_COMPATIBLE_KEY"]
 
-    from bfcl_eval._llm_response_generation import main as generate  # noqa: PLC0415
+    from bfcl_eval import _llm_response_generation as generation
     from bfcl_eval.constants.category_mapping import (  # noqa: PLC0415
         TEST_COLLECTION_MAPPING,
         VERSION_PREFIX,
@@ -178,37 +183,51 @@ def main() -> int:
         _line_count(project / "bfcl_eval" / "data" / f"{VERSION_PREFIX}_{category}.json")
         for category in expanded
     )
+    if args.limit:
+        result_dir += f"_first_{args.limit}"
+
+        selected = {}
+        for category in expanded:
+            path = project / "bfcl_eval" / "data" / f"{VERSION_PREFIX}_{category}.json"
+            selected[category] = [
+                json.loads(line)["id"] for line in path.read_text().splitlines()[: args.limit]
+            ]
+        ids_file = project / result_dir / "selected_ids.json"
+        ids_file.parent.mkdir(parents=True, exist_ok=True)
+        ids_file.write_text(json.dumps(selected))
+        generation.TEST_IDS_TO_GENERATE_PATH = ids_file
+        total = sum(map(len, selected.values()))
     stop = threading.Event()
     watcher = threading.Thread(
         target=_watch_generation_progress,
-        args=(project, project / result_dir, expanded, VERSION_PREFIX, stop),
+        args=(project, project / result_dir, expanded, VERSION_PREFIX, stop, total),
         daemon=True,
     )
     watcher.start()
     try:
-        generate(
+        generation.main(
             SimpleNamespace(
                 model=[model],
                 test_category=categories,
                 temperature=0.001,
-                include_input_log=False,
+                include_input_log=True,
                 exclude_state_log=False,
                 num_gpus=1,
-                num_threads=1,
+                num_threads=args.concurrency,
                 gpu_memory_utilization=0.9,
                 backend="sglang",
                 skip_server_setup=True,
                 local_model_path=None,
                 result_dir=result_dir,
                 allow_overwrite=False,
-                run_ids=False,
+                run_ids=bool(args.limit),
             )
         )
     finally:
         stop.set()
         watcher.join(timeout=2)
     _write_progress(total, total, "scoring")
-    evaluate([model], categories, result_dir, score_dir, partial_eval=False)
+    evaluate([model], categories, result_dir, score_dir, partial_eval=bool(args.limit))
 
     score_path = project / score_dir / "data_non_live.csv"
     with score_path.open(newline="", encoding="utf-8") as handle:
@@ -234,12 +253,38 @@ def main() -> int:
         metrics.pop("non_live_accuracy", None)
     output = project / f"ocabra_results_{_safe_model(model)}"
     output.mkdir(parents=True, exist_ok=True)
+    with (output / "runs.jsonl").open("w", encoding="utf-8") as handle:
+        for category in expanded:
+            raw = next((project / result_dir).rglob(f"{VERSION_PREFIX}_{category}_result.json"))
+            scores = next((project / score_dir).rglob(f"{VERSION_PREFIX}_{category}_score.json"))
+            failures = {
+                json.loads(line)["id"] for line in scores.read_text().splitlines()[1:] if line
+            }
+            for line in raw.read_text().splitlines():
+                entry = json.loads(line)
+                log = (entry.get("inference_log") or [{}])[0].get("content") or {}
+                message = log.get("message") if isinstance(log, dict) else None
+                passed = entry["id"] not in failures
+                case = {
+                    "case_id": f"bfcl:{entry['id']}",
+                    "messages": ast.literal_eval(message) if message else None,
+                    "tools": log.get("tools") if isinstance(log, dict) else None,
+                    "response": entry["result"],
+                    "finish_reason": entry.get("finish_reason"),
+                    "passed": passed,
+                    "score": int(passed),
+                    "prompt_tokens": entry.get("input_token_count"),
+                    "completion_tokens": entry.get("output_token_count"),
+                }
+                handle.write(json.dumps(case) + "\n")
     result = {
         "benchmark": "bfcl_v4",
         "model": model,
         "status": "completed",
         "categories": categories,
         "primary_metric": primary,
+        "cases": total,
+        "concurrency": args.concurrency,
         "metrics": metrics,
     }
     (output / "results.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
