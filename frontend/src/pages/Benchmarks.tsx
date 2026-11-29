@@ -223,6 +223,7 @@ export function benchmarkPreset(preset: "criba" | "final", concurrency: number):
 }
 
 const API_DESTINATION = "__external_api__"
+const ENVIRONMENT_PROVIDER_ID = "00000000-0000-0000-0000-000000000001"
 
 export function Benchmarks() {
   const [view, setView] = useState<"results" | "runs" | "launch">("results")
@@ -237,11 +238,12 @@ export function Benchmarks() {
   const [appName, setAppName] = useState("")
   const [suiteName, setSuiteName] = useState("")
   const [models, setModels] = useState<string[]>([])
-  const externalBattery = appName === "api"
+  const [node, setNode] = useState("")
+  const externalBattery = node === API_DESTINATION
   const [providers, setProviders] = useState<BenchmarkProviders>({ providers: [], environmentProvider: false })
   const [provider, setProvider] = useState("")
   const [providerRevision, setProviderRevision] = useState(0)
-  const selectedProvider = externalBattery && provider !== ENVIRONMENT_PROVIDER ? provider || null : null
+  const selectedProvider = externalBattery ? (provider === ENVIRONMENT_PROVIDER ? ENVIRONMENT_PROVIDER_ID : provider || null) : null
   const providerReady = !externalBattery || (provider === ENVIRONMENT_PROVIDER
     ? providers.environmentProvider : providers.providers.some(item => item.id === provider))
   const refreshProviders = useCallback(async () => {
@@ -255,8 +257,6 @@ export function Benchmarks() {
   const [revision, setRevision] = useState("")
   const [profile, setProfile] = useState("standard")
   const [autoPause, setAutoPause] = useState(true)
-  // Nodo de la federación donde medir ("" = este nodo).
-  const [node, setNode] = useState("")
   const [sampling, setSampling] = useState<"benchmark" | "recommended">("benchmark")
   const [cloudSpec, setCloudSpec] = useState<BenchmarkCloudSpec>(DEFAULT_CLOUD_SPEC)
   // Batería: varias pruebas en un solo pedido (con pod propio comparten máquina).
@@ -362,26 +362,25 @@ export function Benchmarks() {
 
   const changeApp = (value: string) => {
     const app = catalog.find((item) => item.app === value)
-    if (value === "api" || externalBattery) {
-      setBattery([])
-      setSampling("benchmark")
-    }
     setAppName(value)
-    setSuiteName(app?.suites[0]?.name ?? "")
+    setSuiteName(app?.suites.find(suite => !externalBattery || suite.supportsApi)?.name ?? "")
     setRevision(app?.defaultRevision ?? "")
     setProfile("standard")
-    setModels([])
+    if (!externalBattery) setModels([])
   }
 
   const changeDestination = (destination: string) => {
     setNode(destination)
     setModels([])
     if (destination === API_DESTINATION) {
-      changeApp("api")
+      setBattery([])
+      setSampling("benchmark")
+      changeApp("ocabra")
       if (providers.providers.length === 1 && !providers.environmentProvider && !provider) {
         setProvider(providers.providers[0].id)
       }
     } else if (externalBattery) {
+      setBattery([])
       changeApp("ocabra")
     }
   }
@@ -400,7 +399,7 @@ export function Benchmarks() {
     setCreating(true)
     try {
       await api.benchmarks.create({
-        ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE && !externalBattery ? node : null, sampling: node ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
+        ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE && !externalBattery ? node : null, sampling: node || externalBattery ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
       })
       toast.success(battery.length > 1 ? `Batería de ${battery.length} pruebas añadida a la cola` : "Benchmark añadido a la cola")
       setModels([])
@@ -415,7 +414,7 @@ export function Benchmarks() {
   }
 
   const schedulePayload = (overrides: Partial<BenchmarkScheduleInput> = {}): BenchmarkScheduleInput => ({
-    name: scheduleName.trim(), ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE && !externalBattery ? node : null, sampling: node ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
+    name: scheduleName.trim(), ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE && !externalBattery ? node : null, sampling: node || externalBattery ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
     enabled: scheduleEnabled,
     weekdays: scheduleDays, timeOfDay: scheduleTime, timezone: scheduleTimezone,
     ...overrides,
@@ -448,16 +447,18 @@ export function Benchmarks() {
   const editSchedule = (schedule: BenchmarkSchedule) => {
     setEditingScheduleId(schedule.id)
     setScheduleName(schedule.name)
-    setAppName(schedule.app)
+    setAppName(schedule.app === "api" ? "ocabra" : schedule.app)
     setSuiteName(schedule.suite)
     const parallelArgs = [schedule.suiteArgs, ...(schedule.battery ?? []).map(item => item.suite_args ?? [])].find(args => args.includes("--concurrency"))
     setConcurrency(parallelArgs ? Number(parallelArgs[parallelArgs.indexOf("--concurrency") + 1]) : 4)
     setBattery(schedule.battery?.length ? [{ app: schedule.app, suite: schedule.suite, suite_args: schedule.suiteArgs }, ...schedule.battery] : [])
-    setProvider(schedule.providerId ?? (schedule.app === "api" ? ENVIRONMENT_PROVIDER : ""))
+    const usesProvider = Boolean(schedule.providerId) || schedule.app === "api"
+    setProvider(schedule.providerId && schedule.providerId !== ENVIRONMENT_PROVIDER_ID
+      ? schedule.providerId : usesProvider ? ENVIRONMENT_PROVIDER : "")
     setModels(schedule.models)
     setRevision(schedule.revision)
     setAutoPause(schedule.autoPause)
-    setNode(schedule.app === "api" ? API_DESTINATION : schedule.cloud ? CLOUD_NODE : schedule.node ?? "")
+    setNode(usesProvider ? API_DESTINATION : schedule.cloud ? CLOUD_NODE : schedule.node ?? "")
     setCloudSpec(schedule.cloud ?? DEFAULT_CLOUD_SPEC)
     setSampling(schedule.sampling ?? "benchmark")
     setScheduleEnabled(schedule.enabled)
@@ -665,10 +666,10 @@ export function Benchmarks() {
               </p>
             )}
           </div>
-          {!externalBattery && <div>
+          <div>
             <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Batería</p>
             <div className="grid gap-2 md:grid-cols-2">
-              {catalog.filter(item => item.app !== "api").map((item) => (
+              {catalog.filter(item => item.app !== "api" && (!externalBattery || item.suites.some(suite => suite.supportsApi))).map((item) => (
                 <button
                   key={item.app}
                   type="button"
@@ -680,7 +681,7 @@ export function Benchmarks() {
                 </button>
               ))}
             </div>
-          </div>}
+          </div>
 
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)]">
             <div className="space-y-3">
@@ -738,7 +739,7 @@ export function Benchmarks() {
               <label className="block space-y-1 text-sm">
                 <span className="font-medium">Suite</span>
                 <select value={suiteName} onChange={(event) => { setSuiteName(event.target.value); if (!externalBattery) setModels([]) }} className="w-full rounded-md border border-border bg-background px-3 py-2">
-                  {selectedApp?.suites.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+                  {selectedApp?.suites.filter(item => !externalBattery || item.supportsApi).map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
                 </select>
                 <span className="block text-xs text-muted-foreground">{selectedSuite?.description} {selectedSuite?.resumable ? "Admite reanudación." : ""}</span>
               </label>
@@ -804,14 +805,14 @@ export function Benchmarks() {
                   </button>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-3">
-                  {!externalBattery && (["criba", "final"] as const).map(preset => (
+                  {(["criba", "final"] as const).map(preset => (
                     <button key={preset} type="button" className={ACTION_BUTTON} onClick={() => {
                       const items = benchmarkPreset(preset, concurrency)
                       setBattery(items)
                       setRevision("")
                       setAppName(items[0].app)
                       setSuiteName(items[0].suite)
-                      setModels(current => current.filter(id => modelOptions.some(option => option.profileId === id && option.category === "llm")))
+                      if (!externalBattery) setModels(current => current.filter(id => modelOptions.some(option => option.profileId === id && option.category === "llm")))
                     }}>{preset === "criba" ? "Criba · corta" : "Final · larga"}</button>
                   ))}
                 </div>
@@ -956,7 +957,7 @@ function RunCard({ run, history, busy, log, logOpen, extra, onPause, onResume, o
         {run.scoringIssue && <div className="mt-3 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"><AlertTriangle size={14} className="mt-0.5 shrink-0" />{run.scoringIssue.reason} No cuenta en el ranking.</div>}
         {run.error && <div className="mt-3 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">{run.error}</div>}
         {run.attempts.length > 0 && <Attempts attempts={run.attempts} />}
-        {run.attempts.length > 0 && <BenchmarkDiagnoses run={run} />}
+        {run.attempts.length > 0 && !run.providerId && run.app !== "api" && <BenchmarkDiagnoses run={run} />}
       </div>
 
       {logOpen && <div className="border-t border-border bg-black/40"><div className="flex items-center justify-between px-3 py-2"><span className="text-xs font-medium text-zinc-300">Salida del último intento</span><div className="flex gap-1"><button type="button" onClick={onRefreshLog} className="rounded p-1.5 text-zinc-400 hover:bg-white/10" title="Actualizar log"><RefreshCw size={13} /></button><button type="button" onClick={() => void copyLog()} className="rounded p-1.5 text-zinc-400 hover:bg-white/10" title="Copiar log"><Copy size={13} /></button></div></div><pre className="max-h-96 overflow-auto border-t border-white/10 p-3 text-[11px] leading-relaxed text-zinc-300">{log?.join("\n") || "Sin salida todavía"}</pre></div>}

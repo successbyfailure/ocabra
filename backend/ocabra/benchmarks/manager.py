@@ -36,8 +36,9 @@ from ocabra.benchmarks import capture as bench_capture
 from ocabra.benchmarks.catalog import APPS, AppSpec, SuiteSpec
 from ocabra.benchmarks.diagnosis.jobs import DiagnosisRunner, DiagnosisStore
 from ocabra.benchmarks.models import bench_profile, ensure_deployment, pending_deployment
+from ocabra.benchmarks.provider_inference import ProviderInference
 from ocabra.benchmarks.providers import (
-    ProviderConnection,
+    ENVIRONMENT_PROVIDER_ID,
     legacy_provider_available,
     provider_connection,
 )
@@ -343,6 +344,7 @@ class BenchmarkManager:
         # Intento que está midiendo cada máquina ("" = hub): una ejecución a la
         # vez por máquina, así que el nodo basta para enlazar lo capturado,
         # también los modelos auxiliares de la suite.
+        self.provider_inference: dict[uuid.UUID, ProviderInference] = {}
         self._active_by_node: dict[str, tuple[uuid.UUID, uuid.UUID]] = {}
         self._capture_tasks: set[asyncio.Task] = set()
 
@@ -558,8 +560,8 @@ class BenchmarkManager:
             run = await self._get_run(session, run_id)
             if run.status != "failed":
                 raise ValueError("Solo se puede reintentar una ejecución fallida")
-            if run.app == "api":
-                if run.provider_id:
+            if run.app == "api" or run.provider_id:
+                if run.provider_id not in (None, ENVIRONMENT_PROVIDER_ID):
                     provider = await session.get(
                         BenchmarkProvider, run.provider_id, with_for_update=True
                     )
@@ -636,6 +638,10 @@ class BenchmarkManager:
             run = await session.get(BenchmarkRun, attempt.run_id)
             if attempt.status != "completed" or run is None:
                 raise ValueError("Solo se diagnostican intentos completados")
+            if run.provider_id or run.app == "api":
+                raise ValueError(
+                    "La repetición diagnóstica del proveedor API todavía no está disponible"
+                )
             if run.app not in EXTRACTORS:
                 raise ValueError(f"El diagnóstico aún no sabe leer los casos de '{run.app}'")
             request = {
@@ -929,7 +935,13 @@ class BenchmarkManager:
                 return
             # En un nodo remoto el tráfico del hub no comparte hardware con la
             # medida: solo cuenta el que llega a ese nodo (se mira al terminar).
-            if run.app != "api" and run.auto_pause and self._identity is not None and not run.node:
+            if (
+                run.app != "api"
+                and not run.provider_id
+                and run.auto_pause
+                and self._identity is not None
+                and not run.node
+            ):
                 active = external_active_requests(self._model_manager, self._identity)
                 if active:
                     run.status = "paused"
@@ -989,14 +1001,12 @@ class BenchmarkManager:
             (workspace / ".prepared").touch()
 
         node = await self._run_node(run_id)
-        external_api = app.name == "api"
-        provider = None
-        if external_api:
-            async with AsyncSessionLocal() as session:
-                provider_id = await session.scalar(
-                    select(BenchmarkRun.provider_id).where(BenchmarkRun.id == run_id)
-                )
-            provider = await provider_connection(provider_id)
+        async with AsyncSessionLocal() as session:
+            provider_id = await session.scalar(
+                select(BenchmarkRun.provider_id).where(BenchmarkRun.id == run_id)
+            )
+        external_api = app.name == "api" or provider_id is not None
+        provider = await provider_connection(provider_id) if external_api else None
         if not external_api and not node and await ensure_deployment(self._app.state, model):
             # Un backend compatible que aquí no estaba desplegado.
             logger.info("benchmark_deployment_created", run_id=str(run_id), model=model)
@@ -1016,8 +1026,11 @@ class BenchmarkManager:
         command.extend((suite.models_flag, model, *suite.default_args))
         args = await self._suite_args(run_id)
         if app.name in {"ifeval", "bfcl"}:
-            snapshot = await self._model_snapshot(model, node)
-            limit, args = concurrency_limit(snapshot or {}, args)
+            if provider:
+                limit, args = concurrency_limit({"config": {"parallel_slots": 4}}, args)
+            else:
+                snapshot = await self._model_snapshot(model, node)
+                limit, args = concurrency_limit(snapshot or {}, args)
             args.extend(("--concurrency", str(limit)))
         command.extend(args)
         if resume:
@@ -1031,8 +1044,17 @@ class BenchmarkManager:
                 "params": sampling["params"],
                 "api_key": self._identity.raw_api_key,
             }
-        if not external_api:
-            self._active_by_node[(node or "").lower()] = (run_id, attempt.id)
+        inference = None
+        if provider:
+            inference = ProviderInference(
+                provider,
+                model,
+                settings.benchmark_base_url.rstrip("/"),
+                self._identity.raw_api_key,
+                allow_embeddings=app.name == "escriba",
+            )
+            self.provider_inference[run_id] = inference
+        self._active_by_node[(node or "").lower()] = (run_id, attempt.id)
         try:
             outcome = await self._run_process(
                 run_id,
@@ -1042,12 +1064,14 @@ class BenchmarkManager:
                 detect_external=not node and not external_api,
                 progress_path=workspace / "progress.json",
                 node=node,
-                provider=provider,
+                inference=inference,
             )
         finally:
             self._sampling_overrides.pop(str(run_id), None)
-            if not external_api:
-                self._active_by_node.pop((node or "").lower(), None)
+            self.provider_inference.pop(run_id, None)
+            self._active_by_node.pop((node or "").lower(), None)
+            if inference:
+                await inference.client.aclose()
             # Lo que la suite escribió, salga como salga el intento: los fallos
             # también sirven para entender al modelo y para entrenar.
             archive = asyncio.get_running_loop().create_task(
@@ -1063,13 +1087,17 @@ class BenchmarkManager:
         await asyncio.sleep(0.1)
         elapsed_ms = round((finished_at - started_at).total_seconds() * 1000)
         if external_api:
-            environment["requests"] = {"elapsedMs": elapsed_ms}
-            assert provider is not None
+            assert provider is not None and inference is not None
+            environment["requests"] = {**inference.usage(), "elapsedMs": elapsed_ms}
             from urllib.parse import urlsplit
 
             environment["hardware"] = {"nodes": [provider.name]}
+            if inference.auxiliary:
+                environment["hardware"]["auxiliaryNodes"] = ["hub"]
+            environment["model"]["backends"] = [f"API · {provider.name}"]
             environment["provider"] = {
                 "name": provider.name,
+                "id": str(provider_id or ENVIRONMENT_PROVIDER_ID),
                 "host": urlsplit(provider.chat_url).hostname,
             }
         else:
@@ -1116,8 +1144,15 @@ class BenchmarkManager:
             await self._finish_failed_attempt(attempt.id, outcome.return_code, message, environment)
             await self._model_failed(run_id, model, message)
             return
-        if external_api:
-            environment["requests"].update(result.get("usage") or {})
+        if inference and (not inference.successes or inference.rejection is not None):
+            message = (
+                f"El proveedor rechazó peticiones del benchmark (HTTP {inference.rejection})"
+                if inference.rejection
+                else "El proveedor no completó peticiones del benchmark"
+            )
+            await self._finish_failed_attempt(attempt.id, outcome.return_code, message, environment)
+            await self._model_failed(run_id, model, message)
+            return
         failed_requests = (
             None
             if external_api
@@ -1149,7 +1184,7 @@ class BenchmarkManager:
         detect_external: bool,
         progress_path: Path | None = None,
         node: str | None = None,
-        provider: ProviderConnection | None = None,
+        inference: ProviderInference | None = None,
     ) -> ProcessOutcome:
         env = dict(os.environ)
         env.pop("BENCHMARK_EXTERNAL_API_KEY", None)
@@ -1164,9 +1199,11 @@ class BenchmarkManager:
             }
         )
         app_name = await self._run_app(run_id)
-        if provider is not None:
-            env["OCABRA_BENCHMARK_CHAT_URL"] = provider.chat_url
-            env["OPENAI_COMPATIBLE_KEY"] = provider.api_key.get_secret_value()
+        if inference is not None:
+            env["OPENAI_COMPATIBLE_URL"] = (
+                f"{inference.hub_url}/ocabra/benchmarks/inference/{run_id}"
+            )
+            env["OPENAI_COMPATIBLE_KEY"] = inference.token
         if app_name == "corrala":
             env["CORRALA_BENCH_DATABASE_URL"] = await self._corrala_database_url(node or "")
         if progress_path is not None:

@@ -1,0 +1,173 @@
+"""Forward one benchmark's inference without giving runners provider credentials."""
+
+from __future__ import annotations
+
+import json
+import secrets
+import time
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+import httpx
+from starlette.responses import JSONResponse, Response, StreamingResponse
+
+from ocabra.benchmarks.capture import MAX_EXCHANGE_BYTES
+from ocabra.benchmarks.providers import ProviderConnection
+
+if TYPE_CHECKING:
+    from ocabra.benchmarks.manager import BenchmarkManager
+
+
+@dataclass
+class ProviderInference:
+    provider: ProviderConnection
+    model: str
+    hub_url: str
+    hub_key: str = field(repr=False)
+    allow_embeddings: bool = False
+    token: str = field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
+    client: httpx.AsyncClient = field(
+        default_factory=lambda: httpx.AsyncClient(timeout=600, follow_redirects=False), repr=False
+    )
+    durations: list[int] = field(default_factory=list)
+    successes: int = 0
+    rejection: int | None = None
+    errors: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    token_coverage: int = 0
+    auxiliary: bool = False
+
+    def usage(self) -> dict:
+        return {
+            "count": len(self.durations),
+            "errors": self.errors,
+            "requestTimeMs": sum(self.durations),
+            "inputTokens": self.input_tokens if self.token_coverage else None,
+            "outputTokens": self.output_tokens if self.token_coverage else None,
+            "tokenCoverage": self.token_coverage,
+        }
+
+    async def forward(self, endpoint: str, body: bytes, manager: BenchmarkManager) -> Response:
+        try:
+            request = json.loads(body)
+        except ValueError:
+            return JSONResponse({"error": {"message": "Solicitud JSON no válida"}}, status_code=400)
+        if not isinstance(request, dict):
+            return JSONResponse({"error": {"message": "Solicitud JSON no válida"}}, status_code=400)
+        if endpoint == "embeddings" and self.allow_embeddings:
+            self.auxiliary = True
+            async with httpx.AsyncClient(timeout=600, follow_redirects=False) as client:
+                try:
+                    response = await client.post(
+                        self.hub_url + "/v1/embeddings",
+                        content=body,
+                        headers={
+                            "Authorization": f"Bearer {self.hub_key}",
+                            "Content-Type": "application/json",
+                        },
+                    )
+                except httpx.RequestError:
+                    return JSONResponse(
+                        {"error": {"message": "El servicio auxiliar no responde"}}, status_code=502
+                    )
+            return Response(
+                response.content,
+                response.status_code,
+                media_type=response.headers.get("content-type"),
+            )
+        if endpoint != "chat/completions" or request.get("model") != self.model:
+            return JSONResponse(
+                {"error": {"message": "Esta prueba solo admite el modelo de chat elegido"}},
+                status_code=400,
+            )
+
+        start = time.monotonic()
+        try:
+            upstream = await self.client.send(
+                self.client.build_request(
+                    "POST",
+                    self.provider.chat_url,
+                    content=body,
+                    headers={
+                        "Authorization": f"Bearer {self.provider.api_key.get_secret_value()}",
+                        "Content-Type": "application/json",
+                    },
+                ),
+                stream=True,
+            )
+        except httpx.RequestError:
+            self.errors += 1
+            self.durations.append(round((time.monotonic() - start) * 1000))
+            return JSONResponse(
+                {"error": {"message": "El proveedor de benchmark no responde"}}, status_code=502
+            )
+        content_type = upstream.headers.get("content-type", "application/json")
+        status = upstream.status_code
+        streamed = "event-stream" in content_type
+        if status >= 400:
+            self.errors += 1
+            if status not in {429, 502, 503, 504}:
+                self.rejection = status
+        if 300 <= status < 400:
+            await upstream.aclose()
+            self.errors += 1
+            self.durations.append(round((time.monotonic() - start) * 1000))
+            return JSONResponse(
+                {"error": {"message": "El endpoint del proveedor devolvió una redirección"}},
+                status_code=502,
+            )
+
+        async def relay():
+            from ocabra.stats.collector import _extract_last_payload_from_stream
+
+            captured = bytearray()
+            truncated = False
+            try:
+                async for chunk in upstream.aiter_bytes():
+                    free = max(0, MAX_EXCHANGE_BYTES - len(body) - len(captured))
+                    captured.extend(chunk[:free])
+                    truncated |= len(chunk) > free
+                    yield chunk
+                if 200 <= status < 300:
+                    self.successes += 1
+            except httpx.RequestError:
+                self.errors += 1
+            finally:
+                duration = round((time.monotonic() - start) * 1000)
+                self.durations.append(duration)
+                try:
+                    payload = (
+                        _extract_last_payload_from_stream(captured, content_type)
+                        if streamed
+                        else json.loads(captured)
+                    )
+                except ValueError:
+                    payload = None
+                usage = payload.get("usage") if isinstance(payload, dict) else None
+                if isinstance(usage, dict) and all(
+                    isinstance(usage.get(key), int) and usage[key] >= 0
+                    for key in ("prompt_tokens", "completion_tokens")
+                ):
+                    self.input_tokens += usage["prompt_tokens"]
+                    self.output_tokens += usage["completion_tokens"]
+                    self.token_coverage += 1
+                manager.capture_exchange(
+                    node="",
+                    model=self.model,
+                    path="/v1/chat/completions",
+                    request=body[:MAX_EXCHANGE_BYTES],
+                    response=bytes(captured),
+                    status=status,
+                    duration_ms=duration,
+                    streamed=streamed,
+                    truncated=truncated,
+                )
+                await upstream.aclose()
+
+        headers = {
+            name: upstream.headers[name] for name in ("retry-after",) if name in upstream.headers
+        }
+        return StreamingResponse(
+            relay(), status_code=status, media_type=content_type, headers=headers
+        )

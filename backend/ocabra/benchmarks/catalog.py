@@ -250,6 +250,7 @@ def catalog_payload(*, external_enabled: bool = False) -> list[dict[str, object]
                     "description": suite.description,
                     "resumable": bool(suite.resume_args),
                     "needsPreparation": suite.prepare_script is not None,
+                    "supportsApi": supports_api(app.name, suite.name),
                 }
                 for suite in app.suites.values()
             ],
@@ -317,3 +318,10 @@ def scoring_issue(
         if broken:
             return {"reason": issue.reason, "fixedIn": issue.fixed_in}
     return None
+
+
+def supports_api(app: str, suite: str) -> bool:
+    """Whether the benchmark uses chat plus hub-owned auxiliary services."""
+    return app in {"api", "ocabra", "bfcl", "ifeval", "corrala", "fulcrum"} or (
+        app == "escriba" and suite in {"llm", "criba"}
+    )

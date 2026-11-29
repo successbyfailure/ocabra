@@ -363,5 +363,10 @@ disponibles como **Proveedor del entorno** mientras estén configuradas.
 
 Selecciona los modelos del catálogo del proveedor o añade IDs manualmente.
 Puedes actualizar el catálogo desde el selector. Elige la suite rápida,
-velocidad o documentos. El proveedor debe admitir chat completions en streaming, y los
+velocidad, documentos, IFEval, BFCL, Corrala, Fulcrum o Escriba LLM.
+Criba y Final usan las mismas suites en el hub, en pod y en proveedor. En
+Escriba LLM, las llamadas de embeddings siguen en el hub para que el
+evaluador use la misma referencia. BFCL, Corrala y Fulcrum necesitan que
+el modelo elegido admita las llamadas a herramientas de la suite. El
+proveedor debe admitir chat completions, y los
 totales de tokens dependen del campo `usage` que devuelva.

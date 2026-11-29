@@ -212,7 +212,7 @@ def test_external_catalog_and_battery_require_configured_provider(monkeypatch):
     )
     monkeypatch.setattr(settings, "benchmark_external_api_key", SecretStr("fixture"))
     assert _external_battery(body)
-    with pytest.raises(HTTPException, match="solo admite suites API"):
+    with pytest.raises(HTTPException, match="solo admite las suites de chat"):
         _external_battery(body.model_copy(update={"node": "peer"}))
 
 

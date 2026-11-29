@@ -220,3 +220,18 @@ it("usa velocidad dedicada, excluye la criba y muestra la recuperación exacta",
   expect(rows[0].speedTokS).toBe(77)
   expect(capabilityRows(runs, rows)[0].values).toEqual([expect.closeTo(0.8), 2 / 3, undefined, undefined, undefined])
 })
+
+it("compara una suite externa con el hub y conserva la identidad de cada proveedor", () => {
+  const local = run("ifeval", "full", "model", 0.4)
+  const external = run("ifeval", "full", "model", 0.7, {backend: "API · proveedor"})
+  external.attempts[0].environment.provider = {id: "provider-id", name: "proveedor", host: "example.invalid"}
+  const speed = run("ocabra", "velocidad", "model", 0, {backend: "API · proveedor"})
+  speed.result.model = { benchmark: "speed", metrics: { decode_tok_s: 77 } }
+  speed.attempts[0].environment.provider = external.attempts[0].environment.provider
+  const rows = buildModelRanking([local, external, speed], RANKING_PROFILES[0].weights)
+  expect(rows).toHaveLength(2)
+  const remote = rows.find(row => row.id === "model::provider-id")
+  expect(remote?.cells.ifeval?.quality).toBe(0.7)
+  expect(remote?.speedTokS).toBe(77)
+  expect(remote?.nodes).toEqual(["proveedor"])
+})

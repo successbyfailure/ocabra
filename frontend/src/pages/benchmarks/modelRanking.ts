@@ -193,6 +193,7 @@ function attemptBackend(attempt: BenchmarkAttempt | undefined, profile: string):
 }
 
 function attemptHardware(attempt: BenchmarkAttempt | undefined): string {
+  if (attempt?.environment.provider) return attempt.environment.provider.name
   const gpus = attempt?.environment.hardware?.gpus ?? []
   if (gpus.length === 0) return "GPU no informada"
   const names = gpus.map((gpu) => gpu.name || `GPU ${gpu.index}`).join(" + ")
@@ -332,15 +333,16 @@ function observations(runs: BenchmarkRun[], filters: RankingFilters, unscored: U
       const backend = attemptBackend(attempt, profile)
       // El nodo donde se midió es un dato de la medida, no otro modelo: un
       // pod nuevo por batería partía cada modelo en varias filas.
-      const model = splitBackendPrefix(profile)[1]
+      const model = attempt?.environment.provider ? profile : splitBackendPrefix(profile)[1]
+      const identity = `${model}::${attempt?.environment.provider?.id ?? backend}`
       if (measured === null) {
         // Se ve en la celda: si no, la nota antigua parecía la actual.
-        const key = `${model}::${backend}::${dimension}`
+        const key = `${identity}::${dimension}`
         if ((unscored.get(key) ?? "") < run.createdAt) unscored.set(key, run.createdAt)
         return
       }
       result.push({
-        identity: `${model}::${backend}`,
+        identity,
         model,
         profile,
         backend,
@@ -407,12 +409,13 @@ export function normalizeWeights(weights: RankingWeights): RankingWeights {
 function deploymentMetrics(runs: BenchmarkRun[], suite: string, key: string, filters: RankingFilters) {
   const latest = new Map<string, { value: number, hardware: string, profile: string }>()
   for (const run of [...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
-    if (run.status !== "completed" || run.scoringIssue || run.sampling === "recommended" || run.app !== "ocabra" || run.suite !== suite) continue
+    if (run.status !== "completed" || run.scoringIssue || run.sampling === "recommended" || !["ocabra", "api"].includes(run.app) || run.suite !== suite) continue
     for (const [profile, result] of Object.entries(run.result)) {
       const attempt = latestAttempt(run, profile)
       const hardware = attemptHardware(attempt)
       if (filters.hardware && hardware !== filters.hardware || filters.ocabraVersion && attemptVersion(attempt) !== filters.ocabraVersion) continue
-      const id = splitBackendPrefix(profile)[1] + "::" + attemptBackend(attempt, profile)
+      const model = attempt?.environment.provider ? profile : splitBackendPrefix(profile)[1]
+      const id = model + "::" + (attempt?.environment.provider?.id ?? attemptBackend(attempt, profile))
       const measured = parseBenchmarkResults({ [profile]: result })[0]?.metrics.find(m => m.key === key)?.value
       if (!latest.has(id) && typeof measured === "number") latest.set(id, { value: measured, hardware, profile })
     }
@@ -462,7 +465,7 @@ export function buildModelRanking(
         hardware: item.hardware,
         version: item.version,
         newerWithoutScore: (() => {
-          const newer = unscored.get(`${item.model}::${item.backend}::${item.dimension}`)
+          const newer = unscored.get(`${item.identity}::${item.dimension}`)
             ?? unscored.get(`${item.model}::backend no informado::${item.dimension}`)
           return newer && newer > item.run.createdAt ? newer : null
         })(),
@@ -502,7 +505,7 @@ export function buildModelRanking(
       eligible: dimensions.length >= MIN_DIMENSIONS,
       versions: Array.from(new Set(items.map((item) => item.version))),
       hardware: Array.from(new Set(items.map((item) => item.hardware))),
-      nodes: Array.from(new Set(items.map((item) => item.run.node ?? "hub"))),
+      nodes: Array.from(new Set(items.map((item) => item.attempt?.environment.provider?.name ?? item.run.node ?? "hub"))),
       sources: items.map((item) => ({
         dimension: item.dimension,
         runId: item.run.id,

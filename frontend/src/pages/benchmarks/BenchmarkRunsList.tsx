@@ -97,7 +97,7 @@ function machine(group: RunGroup): { label: string; pod: boolean; cloud: string 
   const gpu = cloud?.gpuTypeId ?? (gpus.length ? gpus.map((item) => item.name).filter(Boolean).join(" + ") : null)
   // Una ejecución restaurada o reanudada puede no llevar el nodo; su intento sí.
   const node = run.node ?? attempt?.environment?.node?.name ?? null
-  return { label: run.app === "api" ? attempt?.environment.provider?.name ?? "API externa" : node ?? (run.cloud ? "pod" : "hub"), pod: Boolean(cloud || run.cloud), cloud: gpu ? `${gpu}${cloud?.cloudType ? ` · ${cloud.cloudType === "SECURE" ? "Secure" : "Community"}` : ""}` : null }
+  return { label: run.app === "api" || run.providerId ? attempt?.environment.provider?.name ?? "API externa" : node ?? (run.cloud ? "pod" : "hub"), pod: Boolean(cloud || run.cloud), cloud: gpu ? `${gpu}${cloud?.cloudType ? ` · ${cloud.cloudType === "SECURE" ? "Secure" : "Community"}` : ""}` : null }
 }
 
 function models(group: RunGroup): string[] {

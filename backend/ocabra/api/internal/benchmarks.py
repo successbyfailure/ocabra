@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,11 +16,12 @@ from pydantic import AnyHttpUrl, BaseModel, Field, SecretStr, field_validator, m
 from sqlalchemy import select
 
 from ocabra.api._deps_auth import UserContext, require_role
-from ocabra.benchmarks.catalog import APPS, catalog_payload, scoring_issue
+from ocabra.benchmarks.catalog import APPS, catalog_payload, scoring_issue, supports_api
 from ocabra.benchmarks.manager import list_runs, load_run, next_schedule_occurrence
 from ocabra.benchmarks.models import normalize_models
 from ocabra.benchmarks.models import validate_models as validate_bench_models
 from ocabra.benchmarks.providers import (
+    ENVIRONMENT_PROVIDER_ID,
     legacy_provider_available,
     provider_connection,
     provider_models,
@@ -361,23 +363,26 @@ def _validate_catalog(app_name: str, suite_name: str) -> None:
 
 
 def _external_battery(body: BenchmarkRunCreate) -> bool:
-    apps = {app for app, _, _ in body.battery_items()}
-    if "api" not in apps:
-        if body.provider_id is not None:
-            raise HTTPException(400, "Selecciona una suite API para usar este proveedor")
+    items = body.battery_items()
+    if body.provider_id is None and all(app != "api" for app, _, _ in items):
         return False
-    if apps != {"api"} or body.node or body.cloud or body.sampling != "benchmark":
-        raise HTTPException(
-            400, "El proveedor externo solo admite suites API y sus propios modelos"
-        )
-    if body.provider_id is None and not legacy_provider_available():
+    if (
+        body.node
+        or body.cloud
+        or body.sampling != "benchmark"
+        or any(not supports_api(app, suite) for app, suite, _ in items)
+    ):
+        raise HTTPException(400, "El proveedor externo solo admite las suites de chat compatibles")
+    if body.provider_id in (None, ENVIRONMENT_PROVIDER_ID) and not legacy_provider_available():
         raise HTTPException(400, "Selecciona un proveedor API configurado")
+    if body.provider_id is None and any(app != "api" for app, _, _ in items):
+        raise HTTPException(400, "Indica el proveedor para todas las suites de la batería")
     return True
 
 
 async def _check_provider(session, provider_id: uuid.UUID | None) -> None:
     if (
-        provider_id
+        provider_id not in (None, ENVIRONMENT_PROVIDER_ID)
         and await session.get(BenchmarkProvider, provider_id, with_for_update=True) is None
     ):
         raise HTTPException(404, "Proveedor API no encontrado")
@@ -600,6 +605,27 @@ async def delete_benchmark_provider(
             )
         await session.delete(provider)
         await session.commit()
+
+
+@router.get("/inference/{run_id}/health", include_in_schema=False)
+async def benchmark_inference_health(run_id: uuid.UUID, request: Request) -> dict[str, str]:
+    """Report the hub version to runners of active provider benchmarks."""
+    if run_id not in _manager(request).provider_inference:
+        raise HTTPException(404)
+    from ocabra.config import APP_VERSION
+
+    return {"version": APP_VERSION}
+
+
+@router.post("/inference/{run_id}/v1/{endpoint:path}", include_in_schema=False)
+async def benchmark_inference(run_id: uuid.UUID, endpoint: str, request: Request):
+    """Pass a runner request to the selected provider or the hub auxiliary service."""
+    manager = _manager(request)
+    inference = manager.provider_inference.get(run_id)
+    auth = request.headers.get("Authorization", "").encode()
+    if inference is None or not secrets.compare_digest(auth, f"Bearer {inference.token}".encode()):
+        raise HTTPException(404)
+    return await inference.forward(endpoint, await request.body(), manager)
 
 
 @router.post("/runs", status_code=202, summary="Queue a benchmark run")

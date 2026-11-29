@@ -530,14 +530,17 @@ JSONL de entrada: `{"custom_id", "method": "POST", "url", "body"}`.
 
 ### 5.10 Benchmarks de aplicaciones
 
-La aplicación `api` admite rápida, velocidad y documentos contra proveedores
-compatibles con chat completions en streaming. `GET /ocabra/benchmarks/providers`
+El catálogo marca `supportsApi` en las suites que admiten un proveedor como
+destino. Cada ejecución conserva su aplicación y suite. En Escriba LLM,
+el hub atiende las llamadas auxiliares a embeddings. Las peticiones de
+chat usan exclusivamente el modelo seleccionado. `GET /ocabra/benchmarks/providers`
 lista los proveedores. `GET /ocabra/benchmarks/providers/{provider}/models`
 consulta el catálogo compatible con OpenAI usando la clave guardada. Las
 mutaciones en esa ruta requieren `system_admin`.
 El cuerpo de una ejecución o plan acepta `provider_id`. Las respuestas
 exponen `providerId` y el intento registra el nombre y host del destino.
-El proveedor de entorno se representa con `provider_id: null`.
+El destino del entorno usa `provider_id: 00000000-0000-0000-0000-000000000001`.
+La aplicación histórica `api` también admite `provider_id: null` para él.
 
 `environment.requests` puede incluir `elapsedMs`, `requestTimeMs`,
 `computeTimeMs`, `gpuEnergyWh` y `tokenCoverage`. Las duraciones corresponden

@@ -16,6 +16,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.152.0 — 2026-11-29
+
+- Los modelos de proveedores API se pueden medir con IFEval, BFCL, Corrala,
+  Fulcrum y Escriba LLM, incluidas las baterías Criba y Final. Los resultados
+  conservan la suite y el proveedor para compararlos con los de hub y pods.
+
 ## 0.151.0 — 2026-11-29
 
 - Benchmarks muestra los proveedores API junto a los destinos de ejecución.

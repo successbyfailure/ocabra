@@ -16,6 +16,7 @@ export interface BenchmarkSuiteCatalog {
   description: string;
   resumable: boolean;
   needsPreparation: boolean;
+  supportsApi?: boolean;
 }
 
 export interface BenchmarkProvider {
@@ -102,7 +103,7 @@ export interface BenchmarkAttempt {
         } | null;
       } | null;
     };
-    provider?: { name: string; host: string | null };
+    provider?: { id?: string; name: string; host: string | null };
     requests?: {
       count?: number;
       errors?: number;

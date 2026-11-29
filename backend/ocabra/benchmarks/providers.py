@@ -12,6 +12,8 @@ from ocabra.core.secrets_box import fernet
 from ocabra.database import AsyncSessionLocal
 from ocabra.db.benchmarks import BenchmarkProvider
 
+ENVIRONMENT_PROVIDER_ID = UUID("00000000-0000-0000-0000-000000000001")
+
 
 @dataclass(frozen=True)
 class ProviderConnection:
@@ -35,7 +37,7 @@ def chat_endpoint(configured_url: str) -> str:
 
 async def provider_connection(provider_id: UUID | None) -> ProviderConnection:
     """Resolve the stored provider, or the environment default for older runs."""
-    if provider_id is None:
+    if provider_id is None or provider_id == ENVIRONMENT_PROVIDER_ID:
         url = settings.benchmark_external_chat_url
         key = settings.benchmark_external_api_key
         if url and key:
