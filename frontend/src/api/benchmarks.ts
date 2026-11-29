@@ -36,6 +36,9 @@ export const benchmarksApiModule = {
       request<BenchmarkAppCatalog[]>("GET", "/ocabra/benchmarks/catalog"),
     providers: {
       list: () => request<BenchmarkProviders>("GET", "/ocabra/benchmarks/providers"),
+      models: (id: string) => request<{models: string[]}>(
+        "GET", `/ocabra/benchmarks/providers/${encodeURIComponent(id)}/models`,
+      ),
       save: (id: string | null, body: { name: string; chat_url: string; api_key?: string }) =>
         request<BenchmarkProvider>(
           id ? "PUT" : "POST",

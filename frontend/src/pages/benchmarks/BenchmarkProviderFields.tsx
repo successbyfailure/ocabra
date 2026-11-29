@@ -66,7 +66,7 @@ export function BenchmarkProviderFields({
     <section className="space-y-3 rounded-lg border border-border p-3 text-sm">
       <label className="block space-y-1">
         <span className="font-medium">Proveedor API</span>
-        <select className={FIELD} value={value} onChange={event => {
+        <select className={FIELD} disabled={busy} value={value} onChange={event => {
           onChange(event.target.value)
           setForm(null)
           setRemoving(null)
@@ -93,8 +93,8 @@ export function BenchmarkProviderFields({
         <label className="block space-y-1">Nombre
           <input className={FIELD} required maxLength={120} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} />
         </label>
-        <label className="block space-y-1">Endpoint de chat completions
-          <input className={FIELD} type="url" required placeholder="https://proveedor.example/v1/chat/completions" value={form.url} onChange={event => setForm({ ...form, url: event.target.value })} />
+        <label className="block space-y-1">URL base o endpoint de chat completions
+          <input className={FIELD} type="url" required placeholder="https://proveedor.example/v1" value={form.url} onChange={event => setForm({ ...form, url: event.target.value })} />
         </label>
         <label className="block space-y-1">API key
           <input className={FIELD} type="password" autoComplete="new-password" required={!form.id || form.url.trim() !== selected?.chatUrl} value={form.key} onChange={event => setForm({ ...form, key: event.target.value })} placeholder={form.id ? "Dejar vacía para conservarla" : undefined} />

@@ -352,14 +352,16 @@ que algunos intentos carecen de esa medida.
 
 ### Proveedor con API key
 
-En **Benchmarks → Lanzar → api**, selecciona **Añadir proveedor** e introduce
-el nombre, el endpoint completo de chat completions y su API key. Puedes
+En **Benchmarks → Lanzar → Dónde ejecutar**, elige **Proveedor API**. Pulsa
+**Añadir proveedor** e introduce
+el nombre, la URL base de la API o el endpoint de chat completions y su clave. Puedes
 guardar varios proveedores y cambiar la selección al lanzar o guardar un plan.
 La administración de proveedores requiere el rol de administrador del sistema.
 Las claves se guardan cifradas. Si editas un endpoint, introduce su clave.
 Las ejecuciones anteriores que usaban las variables del hub siguen
 disponibles como **Proveedor del entorno** mientras estén configuradas.
 
-Añade IDs de modelo separados por comas y elige la suite rápida, velocidad o
-documentos. El proveedor debe admitir chat completions en streaming, y los
+Selecciona los modelos del catálogo del proveedor o añade IDs manualmente.
+Puedes actualizar el catálogo desde el selector. Elige la suite rápida,
+velocidad o documentos. El proveedor debe admitir chat completions en streaming, y los
 totales de tokens dependen del campo `usage` que devuelva.

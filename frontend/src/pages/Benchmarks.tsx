@@ -13,6 +13,7 @@ import type {
   ModelProfile,
 } from "@/types"
 import { BenchmarkCloudFields, CLOUD_NODE, DEFAULT_CLOUD_SPEC } from "./benchmarks/BenchmarkCloudFields"
+import { BenchmarkProviderModels } from "./benchmarks/BenchmarkProviderModels"
 import { BenchmarkProviderFields, ENVIRONMENT_PROVIDER } from "./benchmarks/BenchmarkProviderFields"
 import { BenchmarkDiagnoses } from "./benchmarks/BenchmarkDiagnosis"
 import { BenchmarkResultsDashboard } from "./benchmarks/BenchmarkResultsDashboard"
@@ -221,6 +222,8 @@ export function benchmarkPreset(preset: "criba" | "final", concurrency: number):
   ]
 }
 
+const API_DESTINATION = "__external_api__"
+
 export function Benchmarks() {
   const [view, setView] = useState<"results" | "runs" | "launch">("results")
   const captures = useCaptureSummary()
@@ -234,19 +237,20 @@ export function Benchmarks() {
   const [appName, setAppName] = useState("")
   const [suiteName, setSuiteName] = useState("")
   const [models, setModels] = useState<string[]>([])
-  const [externalModels, setExternalModels] = useState("")
   const externalBattery = appName === "api"
   const [providers, setProviders] = useState<BenchmarkProviders>({ providers: [], environmentProvider: false })
   const [provider, setProvider] = useState("")
+  const [providerRevision, setProviderRevision] = useState(0)
   const selectedProvider = externalBattery && provider !== ENVIRONMENT_PROVIDER ? provider || null : null
   const providerReady = !externalBattery || (provider === ENVIRONMENT_PROVIDER
     ? providers.environmentProvider : providers.providers.some(item => item.id === provider))
   const refreshProviders = useCallback(async () => {
     setProviders(await api.benchmarks.providers.list())
+    setProviderRevision(revision => revision + 1)
   }, [])
   useEffect(() => {
-    if (externalBattery) void refreshProviders().catch(error => toast.error(error instanceof Error ? error.message : "No se pudieron cargar los proveedores"))
-  }, [externalBattery, refreshProviders])
+    if (view === "launch") void refreshProviders().catch(error => toast.error(error instanceof Error ? error.message : "No se pudieron cargar los proveedores"))
+  }, [view, refreshProviders])
   const [modelSearch, setModelSearch] = useState("")
   const [revision, setRevision] = useState("")
   const [profile, setProfile] = useState("standard")
@@ -359,9 +363,7 @@ export function Benchmarks() {
   const changeApp = (value: string) => {
     const app = catalog.find((item) => item.app === value)
     if (value === "api" || externalBattery) {
-      setNode("")
       setBattery([])
-      setExternalModels("")
       setSampling("benchmark")
     }
     setAppName(value)
@@ -369,6 +371,19 @@ export function Benchmarks() {
     setRevision(app?.defaultRevision ?? "")
     setProfile("standard")
     setModels([])
+  }
+
+  const changeDestination = (destination: string) => {
+    setNode(destination)
+    setModels([])
+    if (destination === API_DESTINATION) {
+      changeApp("api")
+      if (providers.providers.length === 1 && !providers.environmentProvider && !provider) {
+        setProvider(providers.providers[0].id)
+      }
+    } else if (externalBattery) {
+      changeApp("ocabra")
+    }
   }
 
   const toggleModel = (model: string) => {
@@ -385,11 +400,10 @@ export function Benchmarks() {
     setCreating(true)
     try {
       await api.benchmarks.create({
-        ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE ? node : null, sampling: node ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
+        ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE && !externalBattery ? node : null, sampling: node ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
       })
       toast.success(battery.length > 1 ? `Batería de ${battery.length} pruebas añadida a la cola` : "Benchmark añadido a la cola")
       setModels([])
-      setExternalModels("")
       setBattery([])
       await refresh()
       setView("runs")
@@ -401,7 +415,7 @@ export function Benchmarks() {
   }
 
   const schedulePayload = (overrides: Partial<BenchmarkScheduleInput> = {}): BenchmarkScheduleInput => ({
-    name: scheduleName.trim(), ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE ? node : null, sampling: node ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
+    name: scheduleName.trim(), ...orderFields(), models, providerId: selectedProvider, revision: battery.length > 1 ? undefined : revision, autoPause, node: node && node !== CLOUD_NODE && !externalBattery ? node : null, sampling: node ? "benchmark" : sampling, cloud: node === CLOUD_NODE ? cloudSpec : null,
     enabled: scheduleEnabled,
     weekdays: scheduleDays, timeOfDay: scheduleTime, timezone: scheduleTimezone,
     ...overrides,
@@ -440,11 +454,10 @@ export function Benchmarks() {
     setConcurrency(parallelArgs ? Number(parallelArgs[parallelArgs.indexOf("--concurrency") + 1]) : 4)
     setBattery(schedule.battery?.length ? [{ app: schedule.app, suite: schedule.suite, suite_args: schedule.suiteArgs }, ...schedule.battery] : [])
     setProvider(schedule.providerId ?? (schedule.app === "api" ? ENVIRONMENT_PROVIDER : ""))
-    setExternalModels(schedule.models.join(", "))
     setModels(schedule.models)
     setRevision(schedule.revision)
     setAutoPause(schedule.autoPause)
-    setNode(schedule.cloud ? CLOUD_NODE : schedule.node ?? "")
+    setNode(schedule.app === "api" ? API_DESTINATION : schedule.cloud ? CLOUD_NODE : schedule.node ?? "")
     setCloudSpec(schedule.cloud ?? DEFAULT_CLOUD_SPEC)
     setSampling(schedule.sampling ?? "benchmark")
     setScheduleEnabled(schedule.enabled)
@@ -625,10 +638,37 @@ export function Benchmarks() {
         </div>
 
         <div className="space-y-5 p-4">
-          <div>
+          <div className="space-y-1.5" data-testid="benchmark-node">
+            <label className="text-sm font-medium" htmlFor="benchmark-node-select">Dónde ejecutar</label>
+            <select
+              id="benchmark-node-select"
+              value={node}
+              onChange={event => changeDestination(event.target.value)}
+              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+            >
+              <option value="">Este nodo</option>
+              {catalog.some(item => item.app === "api") && <option value={API_DESTINATION}>Proveedor API…</option>}
+              {cloudReady && <option value={CLOUD_NODE}>Pod nuevo en RunPod…</option>}
+              {peers.map((peer) => (
+                <option key={peer.peer_id} value={peer.name} disabled={!peer.online}>
+                  {peer.name}{peer.online ? "" : " (desconectado)"}
+                  {peer.gpus.length > 0 ? ` · ${peer.gpus.map((gpu) => gpu.name).join(" + ")}` : ""}
+                </option>
+              ))}
+            </select>
+            {node === CLOUD_NODE && <BenchmarkCloudFields value={cloudSpec} onChange={setCloudSpec} modelIds={podModelIds} />}
+            {selectedPeer && (
+              <p className="text-xs text-muted-foreground">
+                El runner sigue aquí y cada petición va forzada a {selectedPeer.name}. El túnel añade
+                latencia al TTFT y a la duración, no a los tokens/s ni a los fps.
+                {selectedPeer.access_level !== "full" && " Sin acceso completo no se puede comprobar su tráfico propio: la medida quedará sin verificar."}
+              </p>
+            )}
+          </div>
+          {!externalBattery && <div>
             <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Batería</p>
             <div className="grid gap-2 md:grid-cols-2">
-              {catalog.map((item) => (
+              {catalog.filter(item => item.app !== "api").map((item) => (
                 <button
                   key={item.app}
                   type="button"
@@ -640,39 +680,14 @@ export function Benchmarks() {
                 </button>
               ))}
             </div>
-          </div>
+          </div>}
 
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(320px,0.8fr)]">
             <div className="space-y-3">
-              {externalBattery && <BenchmarkProviderFields data={providers} value={provider} onChange={setProvider} onSaved={refreshProviders} />}
-              {!externalBattery && (peers.length > 0 || cloudReady) && (
-                <div className="space-y-1.5" data-testid="benchmark-node">
-                  <label className="text-sm font-medium" htmlFor="benchmark-node-select">Nodo</label>
-                  <select
-                    id="benchmark-node-select"
-                    value={node}
-                    onChange={(event) => { setNode(event.target.value); setModels([]) }}
-                    className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
-                  >
-                    <option value="">Este nodo</option>
-                    {cloudReady && <option value={CLOUD_NODE}>Pod nuevo en RunPod…</option>}
-                    {peers.map((peer) => (
-                      <option key={peer.peer_id} value={peer.name} disabled={!peer.online}>
-                        {peer.name}{peer.online ? "" : " (desconectado)"}
-                        {peer.gpus.length > 0 ? ` · ${peer.gpus.map((gpu) => gpu.name).join(" + ")}` : ""}
-                      </option>
-                    ))}
-                  </select>
-                  {node === CLOUD_NODE && <BenchmarkCloudFields value={cloudSpec} onChange={setCloudSpec} modelIds={podModelIds} />}
-                  {selectedPeer && (
-                    <p className="text-xs text-muted-foreground">
-                      El runner sigue aquí y cada petición va forzada a {selectedPeer.name}. El túnel añade
-                      latencia al TTFT y a la duración, no a los tokens/s ni a los fps.
-                      {selectedPeer.access_level !== "full" && " Sin acceso completo no se puede comprobar su tráfico propio: la medida quedará sin verificar."}
-                    </p>
-                  )}
-                </div>
-              )}
+              {externalBattery && <BenchmarkProviderFields data={providers} value={provider} onChange={id => {
+                if (id !== provider) setModels([])
+                setProvider(id)
+              }} onSaved={refreshProviders} />}
               <div className="flex items-center justify-between gap-2">
                 <label className="text-sm font-medium">Modelos</label>
                 {!externalBattery && <div className="flex gap-2 text-xs">
@@ -680,14 +695,12 @@ export function Benchmarks() {
                   <button type="button" onClick={() => setModels([])} className="text-muted-foreground hover:underline">Limpiar</button>
                 </div>}
               </div>
-              {externalBattery ? (
-                <label className="block space-y-1 text-sm">
-                  <span>IDs de modelos del proveedor</span>
-                  <input value={externalModels} onChange={event => {
-                    setExternalModels(event.target.value)
-                    setModels([...new Set(event.target.value.split(",").map(model => model.trim()).filter(Boolean))])
-                  }} placeholder="modelo-a, modelo-b" className="w-full rounded-md border bg-background px-3 py-2" />
-                </label>
+              {externalBattery ? providerReady && (
+                <BenchmarkProviderModels
+                  key={`${provider}/${providerRevision}`} provider={provider} selected={models}
+                  onToggle={toggleModel}
+                  onAdd={ids => setModels(current => [...new Set([...current, ...ids])])}
+                />
               ) : <>
               <div className="relative">
                 <Search size={14} className="absolute left-3 top-2.5 text-muted-foreground" />
@@ -713,7 +726,7 @@ export function Benchmarks() {
               {models.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {models.map((model) => (
-                    <button key={model} type="button" onClick={() => { toggleModel(model); if (externalBattery) setExternalModels(models.filter(id => id !== model).join(", ")) }} className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-1 font-mono text-[11px] text-primary">
+                    <button key={model} type="button" onClick={() => toggleModel(model)} className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-1 font-mono text-[11px] text-primary">
                       {model} <X size={11} />
                     </button>
                   ))}

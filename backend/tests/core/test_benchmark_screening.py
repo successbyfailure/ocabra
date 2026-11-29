@@ -276,3 +276,31 @@ async def test_provider_keys_are_encrypted_and_resolved_per_saved_id(monkeypatch
     finally:
         await delete_benchmark_provider(first_id, admin)
         await delete_benchmark_provider(second_id, admin)
+
+
+@pytest.mark.asyncio
+async def test_provider_catalog_uses_sibling_url_and_bearer(monkeypatch):
+    import httpx
+    from pydantic import SecretStr
+
+    from ocabra.benchmarks.providers import ProviderConnection, provider_models
+
+    async def handle(request):
+        assert str(request.url) == "https://provider.invalid/openai/v1/models?api-version=1"
+        assert request.headers["Authorization"] == "Bearer example-key"
+        return httpx.Response(
+            200, json={"data": [{"id": "vendor/b"}, {"id": "vendor/a"}, {"id": "vendor/b"}, {}]}
+        )
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: client_type(transport=httpx.MockTransport(handle), **kwargs),
+    )
+    connection = ProviderConnection(
+        "Example",
+        "https://provider.invalid/openai/v1/?api-version=1",
+        SecretStr("example-key"),
+    )
+    assert await provider_models(connection) == ["vendor/a", "vendor/b"]

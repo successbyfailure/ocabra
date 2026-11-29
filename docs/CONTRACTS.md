@@ -532,7 +532,9 @@ JSONL de entrada: `{"custom_id", "method": "POST", "url", "body"}`.
 
 La aplicación `api` admite rápida, velocidad y documentos contra proveedores
 compatibles con chat completions en streaming. `GET /ocabra/benchmarks/providers`
-lista los proveedores. Las mutaciones en esa ruta requieren `system_admin`.
+lista los proveedores. `GET /ocabra/benchmarks/providers/{provider}/models`
+consulta el catálogo compatible con OpenAI usando la clave guardada. Las
+mutaciones en esa ruta requieren `system_admin`.
 El cuerpo de una ejecución o plan acepta `provider_id`. Las respuestas
 exponen `providerId` y el intento registra el nombre y host del destino.
 El proveedor de entorno se representa con `provider_id: null`.

@@ -16,6 +16,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.151.0 — 2026-11-29
+
+- Benchmarks muestra los proveedores API junto a los destinos de ejecución.
+  Puedes descubrir y seleccionar sus modelos desde el lanzador o añadir IDs
+  manualmente. El catálogo también se puede consultar por la API de gestión.
+
 ## 0.150.0 — 2026-11-29
 
 - Benchmarks permite guardar varios proveedores API desde la interfaz y

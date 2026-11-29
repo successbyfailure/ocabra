@@ -19,7 +19,11 @@ from ocabra.benchmarks.catalog import APPS, catalog_payload, scoring_issue
 from ocabra.benchmarks.manager import list_runs, load_run, next_schedule_occurrence
 from ocabra.benchmarks.models import normalize_models
 from ocabra.benchmarks.models import validate_models as validate_bench_models
-from ocabra.benchmarks.providers import legacy_provider_available
+from ocabra.benchmarks.providers import (
+    legacy_provider_available,
+    provider_connection,
+    provider_models,
+)
 from ocabra.config import settings
 from ocabra.core.secrets_box import fernet
 from ocabra.database import AsyncSessionLocal
@@ -502,6 +506,25 @@ async def list_benchmark_providers(
             ],
             "environmentProvider": legacy_provider_available(),
         }
+
+
+@router.get("/providers/{provider}/models", summary="Discover benchmark models")
+async def discover_benchmark_models(
+    provider: str,
+    _user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, list[str]]:
+    """Return model IDs from a saved provider UUID, or the environment provider."""
+    try:
+        provider_id = None if provider == "environment" else uuid.UUID(provider)
+    except ValueError as exc:
+        raise HTTPException(404, "Proveedor API no encontrado") from exc
+    try:
+        connection = await provider_connection(provider_id)
+        return {"models": await provider_models(connection)}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 @router.post("/providers", status_code=201, summary="Create a benchmark API provider")
