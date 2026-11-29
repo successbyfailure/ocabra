@@ -235,7 +235,12 @@ Implementado:
   por carga y desglose por modelo. El seguimiento separa el avance total por
   modelos del avance interno por casos de la prueba actual y estima el tiempo
   restante de ambos sin contar pausas ni intentos contaminados.
-  Uso y contrato en `docs/BENCHMARKS.md`.
+  Uso y contrato en `docs/BENCHMARKS.md`. Cada petición del runner se guarda
+  comprimida con su respuesta y los ficheros de cada intento, exportables y
+  borrables a mano, como materia prima de fine-tuning (v0.147.0). Plan de
+  optimización (velocidad en su propia batería, paralelismo, criba + ronda
+  final, vista de capacidades y documentos largos) en
+  `docs/tasks/benchmark-optimizacion-plan.md`.
 
 ---
 
