@@ -310,11 +310,11 @@ pueda volver siempre a la revisión exacta que produjo el resultado.
 
 ## Velocidad, criba y capacidades
 
-En **Benchmarks → Lanzar**, **Preparar criba y final** rellena una batería
-editable. El umbral indica el mínimo de la media de las puntuaciones cortas,
-con el mismo peso por prueba. Se exige que el modelo responda al smoke y que
-haya puntuación en todas las pruebas cortas. Un modelo con media igual al
-umbral pasa. La criba mide 12 casos de BFCL y 12 de IFEval, el perfil quick de
+En **Benchmarks → Lanzar → Batería**, elige **Criba · corta** para comparar
+rápidamente los modelos o **Final · larga** para medirlos con las suites
+completas. Cada botón prepara una batería editable que se encola por separado.
+Puedes lanzar la final directamente con todos los modelos que selecciones.
+La criba mide 12 casos de BFCL y 12 de IFEval, el perfil quick de
 Corrala, una transcripción S de Escriba, una repetición de Fulcrum y tres
 extracciones de documentos. La final usa BFCL core e IFEval full.
 

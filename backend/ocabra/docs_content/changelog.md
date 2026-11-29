@@ -16,6 +16,10 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.148.1 — 2026-11-29
+
+- El lanzador de benchmarks ofrece dos presets independientes. Criba prepara las pruebas cortas y Final encola las largas para todos los modelos elegidos.
+
 ## 0.148.0 — 2026-11-29
 
 - Benchmarks incorpora una prueba rápida, una batería de velocidad en serie y una de recuperación exacta de información en documentos largos.

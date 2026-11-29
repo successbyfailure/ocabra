@@ -202,6 +202,24 @@ export function benchmarkModelGroups(
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
+export function benchmarkPreset(preset: "criba" | "final", concurrency: number): BenchmarkBatteryItem[] {
+  const concurrencyArgs = ["--concurrency", String(concurrency)]
+  if (preset === "criba") return [
+    { app: "ocabra", suite: "rapida" },
+    ...["ifeval", "bfcl", "corrala", "escriba", "fulcrum"].map(app => ({
+      app, suite: "criba", suite_args: ["ifeval", "bfcl"].includes(app) ? concurrencyArgs : [],
+    })),
+    { app: "ocabra", suite: "criba_documentos" },
+  ]
+  return [
+    { app: "ifeval", suite: "full", suite_args: concurrencyArgs },
+    { app: "bfcl", suite: "core", suite_args: concurrencyArgs },
+    { app: "corrala", suite: "llm", suite_args: ["--profile", "full"] },
+    { app: "escriba", suite: "llm" }, { app: "fulcrum", suite: "orquestacion" },
+    { app: "ocabra", suite: "documentos" }, { app: "ocabra", suite: "velocidad" },
+  ]
+}
+
 export function Benchmarks() {
   const [view, setView] = useState<"results" | "runs" | "launch">("results")
   const captures = useCaptureSummary()
@@ -225,21 +243,8 @@ export function Benchmarks() {
   const [cloudSpec, setCloudSpec] = useState<BenchmarkCloudSpec>(DEFAULT_CLOUD_SPEC)
   // Batería: varias pruebas en un solo pedido (con pod propio comparten máquina).
   const [battery, setBattery] = useState<BenchmarkBatteryItem[]>([])
-  const [threshold, setThreshold] = useState(50)
   const [concurrency, setConcurrency] = useState(4)
   const concurrencyArgs = ["--concurrency", String(concurrency)]
-  const screeningBattery = (): BenchmarkBatteryItem[] => [
-    { app: "ocabra", suite: "criba", suite_args: ["--threshold", String(threshold / 100)] },
-    ...["ifeval", "bfcl", "corrala", "escriba", "fulcrum"].map(app => ({
-      app, suite: "criba", suite_args: ["ifeval", "bfcl"].includes(app) ? concurrencyArgs : [],
-    })),
-    { app: "ocabra", suite: "criba_documentos" },
-    { app: "ifeval", suite: "full", suite_args: concurrencyArgs },
-    { app: "bfcl", suite: "core", suite_args: concurrencyArgs },
-    { app: "corrala", suite: "llm", suite_args: ["--profile", "full"] },
-    { app: "escriba", suite: "llm" }, { app: "fulcrum", suite: "orquestacion" },
-    { app: "ocabra", suite: "documentos" }, { app: "ocabra", suite: "velocidad" },
-  ]
   const currentItem = (): BenchmarkBatteryItem => ({ app: appName, suite: suiteName, suite_args: ["ifeval", "bfcl"].includes(appName) ? concurrencyArgs : suiteName === "criba" ? [] : suiteProfileArgs(appName, profile) })
   const sameItem = (a: BenchmarkBatteryItem, b: BenchmarkBatteryItem) =>
     a.app === b.app && a.suite === b.suite && JSON.stringify(a.suite_args ?? []) === JSON.stringify(b.suite_args ?? [])
@@ -410,10 +415,6 @@ export function Benchmarks() {
     setScheduleName(schedule.name)
     setAppName(schedule.app)
     setSuiteName(schedule.suite)
-    if (schedule.app === "ocabra" && schedule.suite === "criba") {
-      const i = schedule.suiteArgs.indexOf("--threshold")
-      setThreshold(i >= 0 ? Number(schedule.suiteArgs[i + 1]) * 100 : 50)
-    }
     const parallelArgs = [schedule.suiteArgs, ...(schedule.battery ?? []).map(item => item.suite_args ?? [])].find(args => args.includes("--concurrency"))
     setConcurrency(parallelArgs ? Number(parallelArgs[parallelArgs.indexOf("--concurrency") + 1]) : 4)
     setBattery(schedule.battery?.length ? [{ app: schedule.app, suite: schedule.suite, suite_args: schedule.suiteArgs }, ...schedule.battery] : [])
@@ -756,20 +757,16 @@ export function Benchmarks() {
                   </button>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-3">
-                  <label>Umbral de criba (%) <input aria-label="Umbral de criba" type="number" min={0} max={100} value={threshold}
-                    onChange={e => {
-                      const value = Math.min(100, Math.max(0, Number(e.target.value)))
-                      setThreshold(value)
-                      setBattery(current => current.map(item => item.app === "ocabra" && item.suite === "criba"
-                        ? { ...item, suite_args: ["--threshold", String(value / 100)] } : item))
-                    }} className="w-16 rounded border bg-background px-1" /></label>
-                  <button type="button" className={ACTION_BUTTON} onClick={() => {
-                    setBattery(screeningBattery())
-                    setRevision("")
-                    setAppName("ocabra")
-                    setSuiteName("criba")
-                    setModels(current => current.filter(id => modelOptions.some(option => option.profileId === id && option.category === "llm")))
-                  }}>Preparar criba y final</button>
+                  {(["criba", "final"] as const).map(preset => (
+                    <button key={preset} type="button" className={ACTION_BUTTON} onClick={() => {
+                      const items = benchmarkPreset(preset, concurrency)
+                      setBattery(items)
+                      setRevision("")
+                      setAppName(items[0].app)
+                      setSuiteName(items[0].suite)
+                      setModels(current => current.filter(id => modelOptions.some(option => option.profileId === id && option.category === "llm")))
+                    }}>{preset === "criba" ? "Criba · corta" : "Final · larga"}</button>
+                  ))}
                 </div>
                 {battery.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">

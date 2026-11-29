@@ -60,13 +60,12 @@ y complica la invalidación. Documentado como decisión para no reabrirlo.
 
 ## 4 — Criba + ronda final
 
-Dos fases para no gastar las baterías largas en modelos que ya se ven peores:
+Dos presets independientes en el lanzador:
 
-1. **Criba**: prueba rápida (item 1) + un subconjunto corto de cada batería.
-   Descarta los claramente peores según un umbral.
-2. **Ronda final**: solo los supervivientes, con las baterías completas y las
-   **nuevas categorías de BFCL** (más allá de `simple_python`: `core`, multiple,
-   parallel…). Es donde se gasta el tiempo bueno.
+1. **Criba · corta** incluye la prueba rápida y un subconjunto de cada batería.
+2. **Final · larga** incluye las suites completas y las categorías de BFCL core
+   (múltiples, paralelas e irrelevancia). Quien lanza la prueba elige los modelos
+   directamente o después de comparar sus resultados cortos.
 
 Encaja con el ranking por cohorte homogénea de `docs/BENCHMARKS.md` (preferir
 `core` sobre `simple_python`, `full` sobre `quick`).
