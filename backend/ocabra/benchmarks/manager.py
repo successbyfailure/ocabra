@@ -32,6 +32,7 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from ocabra.benchmarks import capture as bench_capture
 from ocabra.benchmarks.catalog import APPS, AppSpec, SuiteSpec
 from ocabra.benchmarks.diagnosis.jobs import DiagnosisRunner, DiagnosisStore
 from ocabra.benchmarks.models import bench_profile, ensure_deployment, pending_deployment
@@ -39,7 +40,13 @@ from ocabra.config import APP_VERSION, settings
 from ocabra.core.cloud import timeline as cloud_timeline
 from ocabra.database import AsyncSessionLocal
 from ocabra.db.auth import ApiKey, User, UserRole
-from ocabra.db.benchmarks import BenchmarkAttempt, BenchmarkRun, BenchmarkSchedule
+from ocabra.db.benchmarks import (
+    BenchmarkArtifact,
+    BenchmarkAttempt,
+    BenchmarkCapture,
+    BenchmarkRun,
+    BenchmarkSchedule,
+)
 from ocabra.db.stats import RequestStat
 
 logger = structlog.get_logger(__name__)
@@ -304,6 +311,11 @@ class BenchmarkManager:
         self._corrala_slots: dict[str, int] = {}
         # Muestreo que manda el runner, por (máquina, modelo): combinación → peticiones.
         self._observed_sampling: dict[tuple[str, str], dict[str, int]] = {}
+        # Intento que está midiendo cada máquina ("" = hub): una ejecución a la
+        # vez por máquina, así que el nodo basta para enlazar lo capturado,
+        # también los modelos auxiliares de la suite.
+        self._active_by_node: dict[str, tuple[uuid.UUID, uuid.UUID]] = {}
+        self._capture_tasks: set[asyncio.Task] = set()
 
     @property
     def service_api_key(self) -> str | None:
@@ -316,6 +328,93 @@ class BenchmarkManager:
         key = json.dumps(params, sort_keys=True)
         if key in counts or len(counts) < 50:
             counts[key] = counts.get(key, 0) + 1
+
+    def capture_exchange(
+        self,
+        *,
+        node: str,
+        model: str | None,
+        path: str,
+        request: bytes,
+        response: bytes,
+        status: int | None,
+        duration_ms: int,
+        streamed: bool,
+        truncated: bool = False,
+    ) -> None:
+        """Guarda (en segundo plano) una petición del runner y su respuesta."""
+        active = self._active_by_node.get(node.lower())
+        run_id, attempt_id = active if active else (None, None)
+        task = asyncio.get_running_loop().create_task(
+            self._store_capture(
+                run_id, attempt_id, node, model, path, request, response,
+                status, duration_ms, streamed, truncated,
+            )
+        )  # fmt: skip
+        self._capture_tasks.add(task)
+        task.add_done_callback(self._capture_tasks.discard)
+
+    async def _store_capture(
+        self,
+        run_id: uuid.UUID | None,
+        attempt_id: uuid.UUID | None,
+        node: str,
+        model: str | None,
+        path: str,
+        request: bytes,
+        response: bytes,
+        status: int | None,
+        duration_ms: int,
+        streamed: bool,
+        truncated: bool,
+    ) -> None:
+        try:
+            data, raw = await asyncio.to_thread(
+                bench_capture.pack_exchange, request, response, truncated=truncated
+            )
+            async with AsyncSessionLocal() as session:
+                session.add(
+                    BenchmarkCapture(
+                        run_id=run_id,
+                        attempt_id=attempt_id,
+                        node=node,
+                        model=model,
+                        path=path,
+                        status_code=status,
+                        duration_ms=duration_ms,
+                        streamed=streamed,
+                        raw_bytes=raw,
+                        stored_bytes=len(data),
+                        data=data,
+                    )
+                )
+                await session.commit()
+        except Exception as exc:  # noqa: BLE001 — capturar nunca rompe la medida
+            logger.warning("benchmark_capture_failed", path=path, error=str(exc))
+
+    async def _archive_attempt(
+        self, run_id: uuid.UUID, attempt_id: uuid.UUID, workspace: Path, since: float
+    ) -> None:
+        """Guarda los ficheros que la suite escribió durante el intento."""
+        try:
+            packed = await asyncio.to_thread(bench_capture.archive_attempt, workspace, since)
+            if packed is None:
+                return
+            data, files, raw = packed
+            async with AsyncSessionLocal() as session:
+                session.add(
+                    BenchmarkArtifact(
+                        run_id=run_id,
+                        attempt_id=attempt_id,
+                        files=files,
+                        raw_bytes=raw,
+                        stored_bytes=len(data),
+                        data=data,
+                    )
+                )
+                await session.commit()
+        except Exception as exc:  # noqa: BLE001 — archivar nunca rompe la medida
+            logger.warning("benchmark_archive_failed", attempt_id=str(attempt_id), error=str(exc))
 
     def _sampling_summary(self, node: str | None, model: str) -> list[dict[str, object]]:
         counts = self._observed_sampling.pop(((node or "").lower(), model), {})
@@ -851,6 +950,7 @@ class BenchmarkManager:
                 "params": sampling["params"],
                 "api_key": self._identity.raw_api_key,
             }
+        self._active_by_node[(node or "").lower()] = (run_id, attempt.id)
         try:
             outcome = await self._run_process(
                 run_id,
@@ -863,6 +963,14 @@ class BenchmarkManager:
             )
         finally:
             self._sampling_overrides.pop(str(run_id), None)
+            self._active_by_node.pop((node or "").lower(), None)
+            # Lo que la suite escribió, salga como salga el intento: los fallos
+            # también sirven para entender al modelo y para entrenar.
+            archive = asyncio.get_running_loop().create_task(
+                self._archive_attempt(run_id, attempt.id, workspace, started_at.timestamp() - 1)
+            )
+            self._capture_tasks.add(archive)
+            archive.add_done_callback(self._capture_tasks.discard)
         finished_at = datetime.now(UTC)
         await self._set_phase(run_id, "finalizing")
         # StatsMiddleware records at response completion. Give its short DB

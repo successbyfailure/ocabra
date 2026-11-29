@@ -16,6 +16,7 @@ import { BenchmarkCloudFields, CLOUD_NODE, DEFAULT_CLOUD_SPEC } from "./benchmar
 import { BenchmarkDiagnoses } from "./benchmarks/BenchmarkDiagnosis"
 import { BenchmarkResultsDashboard } from "./benchmarks/BenchmarkResultsDashboard"
 import { BenchmarkRunsList } from "./benchmarks/BenchmarkRunsList"
+import { CaptureStrip, RunCaptures, useCaptureSummary } from "./benchmarks/BenchmarkCaptures"
 import { BenchmarkTimeEstimate } from "./benchmarks/BenchmarkTimeEstimate"
 import {
   estimateBenchmarkRemaining, estimateBenchmarkTime, formatEstimatedDuration,
@@ -203,6 +204,7 @@ export function benchmarkModelGroups(
 
 export function Benchmarks() {
   const [view, setView] = useState<"results" | "runs" | "launch">("results")
+  const captures = useCaptureSummary()
   const [catalog, setCatalog] = useState<BenchmarkAppCatalog[]>([])
   const [profiles, setProfiles] = useState<ModelProfile[]>([])
   const [logicalModels, setLogicalModels] = useState<LogicalModel[]>([])
@@ -776,8 +778,10 @@ export function Benchmarks() {
         </div>
 
         {!loading && visibleRuns.length === 0 && <div className="rounded-xl border border-dashed border-border p-10 text-center text-sm text-muted-foreground">{runs.length === 0 ? "No hay benchmarks todavía." : "Ninguna ejecución coincide con los filtros."}</div>}
+        <CaptureStrip summary={captures.summary} onChange={captures.reload} />
         {visibleRuns.length > 0 && <BenchmarkRunsList runs={visibleRuns} renderRun={(run) => (
           <RunCard run={run} history={runs} busy={busyId === run.id} log={logs[run.id]} logOpen={openLogs.has(run.id)}
+            extra={<RunCaptures run={run} summary={captures.summary} onChange={captures.reload} />}
             onPause={() => void control(run, "pause")} onResume={() => void control(run, "resume")} onCancel={() => void control(run, "cancel")}
             onRetry={() => void retry(run)} onRerun={() => void rerun(run)} onBaseline={() => void setBaseline(run)} onToggleLog={() => toggleLog(run.id)} onRefreshLog={() => void loadLog(run.id, false)} />
         )} />}
@@ -792,8 +796,8 @@ function SummaryCard({ icon, label, value, tone }: { icon: ReactNode; label: str
   return <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-3"><span className={`rounded-lg p-2 ${colors[tone]}`}>{icon}</span><div><p className="text-xl font-semibold tabular-nums">{value}</p><p className="text-xs text-muted-foreground">{label}</p></div></div>
 }
 
-function RunCard({ run, history, busy, log, logOpen, onPause, onResume, onCancel, onRetry, onRerun, onBaseline, onToggleLog, onRefreshLog }: {
-  run: BenchmarkRun; history: BenchmarkRun[]; busy: boolean; log?: string[]; logOpen: boolean; onPause: () => void; onResume: () => void;
+function RunCard({ run, history, busy, log, logOpen, extra, onPause, onResume, onCancel, onRetry, onRerun, onBaseline, onToggleLog, onRefreshLog }: {
+  run: BenchmarkRun; history: BenchmarkRun[]; busy: boolean; log?: string[]; logOpen: boolean; extra?: ReactNode; onPause: () => void; onResume: () => void;
   onCancel: () => void; onRetry: () => void; onRerun: () => void; onBaseline: () => void; onToggleLog: () => void; onRefreshLog: () => void
 }) {
   const progress = run.models.length > 0 ? Math.round((run.currentModelIndex / run.models.length) * 100) : 0
@@ -864,6 +868,7 @@ function RunCard({ run, history, busy, log, logOpen, onPause, onResume, onCancel
         {run.phase && <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-sky-500/10 px-2 py-1 text-xs text-sky-300"><Loader2 size={11} className={ACTIVE_STATUSES.includes(run.status) && run.status !== "paused" ? "animate-spin" : ""} />{PHASE_LABEL[run.phase] ?? run.phase}</div>}
 
         <ExecutionEnvironment attempt={[...run.attempts].reverse().find((attempt) => Object.keys(attempt.environment ?? {}).length > 0)} />
+        {extra}
 
         {run.pauseReason && <div className="mt-3 flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300"><Activity size={14} className="mt-0.5 shrink-0" />{run.pauseReason === "external_traffic" ? "Pausado por tráfico externo. Se reanudará automáticamente cuando el servidor quede libre." : "Pausado manualmente. Usa Reanudar cuando quieras continuar."}</div>}
         {run.scoringIssue && <div className="mt-3 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"><AlertTriangle size={14} className="mt-0.5 shrink-0" />{run.scoringIssue.reason} No cuenta en el ranking.</div>}

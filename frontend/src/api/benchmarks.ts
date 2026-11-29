@@ -13,6 +13,21 @@ import type {
   BenchmarkScheduleInput,
 } from "@/types"
 
+export interface BenchmarkCaptureStats {
+  captures: number
+  artifacts: number
+  bytes: number
+  rawBytes: number
+}
+
+export interface BenchmarkCaptureSummary {
+  totalBytes: number
+  rawBytes: number
+  captures: number
+  artifacts: number
+  runs: Record<string, BenchmarkCaptureStats>
+}
+
 export const benchmarksApiModule = {
   benchmarks: {
     catalog: () =>
@@ -110,6 +125,16 @@ export const benchmarksApiModule = {
         request<void>("DELETE", `/ocabra/benchmarks/diagnoses/${encodeURIComponent(diagnosisId)}`),
       fileUrl: (diagnosisId: string, name: string) =>
         `/ocabra/benchmarks/diagnoses/${encodeURIComponent(diagnosisId)}/files/${encodeURIComponent(name)}`,
+    },
+    captures: {
+      summary: () => request<BenchmarkCaptureSummary>("GET", "/ocabra/benchmarks/captures/summary"),
+      remove: (runId?: string) =>
+        request<{ captures: number; artifacts: number }>(
+          "DELETE",
+          `/ocabra/benchmarks/captures${buildQuery(runId ? { runId } : {})}`,
+        ),
+      exportUrl: (runId: string) => `/ocabra/benchmarks/runs/${encodeURIComponent(runId)}/captures/export`,
+      artifactsUrl: (attemptId: string) => `/ocabra/benchmarks/attempts/${encodeURIComponent(attemptId)}/artifacts`,
     },
     log: (runId: string, lines = 500) =>
       request<{ lines: string[]; attemptId: string | null }>(

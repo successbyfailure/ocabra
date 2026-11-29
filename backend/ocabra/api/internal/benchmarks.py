@@ -948,3 +948,165 @@ async def delete_benchmark_diagnosis(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+# ── Datos guardados de cada prueba (capturas del runner y ficheros) ──────────
+
+
+@router.get("/captures/summary", summary="Size of the stored benchmark data")
+async def benchmark_captures_summary(
+    _user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, object]:
+    """What is stored from the benchmark runs, per run and in total.
+
+    Returns:
+        ``{"totalBytes", "rawBytes", "captures", "artifacts", "runs": {run_id:
+        {"captures", "artifacts", "bytes", "rawBytes"}}}``. ``bytes`` is the
+        compressed size on disk, ``rawBytes`` before compressing.
+    """
+    from sqlalchemy import func
+
+    from ocabra.db.benchmarks import BenchmarkArtifact, BenchmarkCapture
+
+    runs: dict[str, dict[str, int]] = {}
+    async with AsyncSessionLocal() as session:
+        for table, field in ((BenchmarkCapture, "captures"), (BenchmarkArtifact, "artifacts")):
+            rows = await session.execute(
+                select(
+                    table.run_id,
+                    func.count(),
+                    func.coalesce(func.sum(table.stored_bytes), 0),
+                    func.coalesce(func.sum(table.raw_bytes), 0),
+                ).group_by(table.run_id)
+            )
+            for run_id, count, stored, raw in rows:
+                entry = runs.setdefault(str(run_id), {"captures": 0, "artifacts": 0, "bytes": 0, "rawBytes": 0})
+                entry[field] += int(count)
+                entry["bytes"] += int(stored)
+                entry["rawBytes"] += int(raw)
+    return {
+        "totalBytes": sum(item["bytes"] for item in runs.values()),
+        "rawBytes": sum(item["rawBytes"] for item in runs.values()),
+        "captures": sum(item["captures"] for item in runs.values()),
+        "artifacts": sum(item["artifacts"] for item in runs.values()),
+        "runs": runs,
+    }
+
+
+@router.get("/runs/{run_id}/captures/export", summary="Download a run's captured exchanges")
+async def export_benchmark_captures(
+    run_id: uuid.UUID,
+    _user: UserContext = Depends(require_role("model_manager")),
+):
+    """Every request the runner made in this run and its full response, as
+    gzip-compressed JSON Lines (one exchange per line, oldest first).
+
+    Each line: ``attemptId``, ``model``, ``node``, ``path``, ``status``,
+    ``durationMs``, ``streamed``, ``createdAt``, ``request``, ``response``
+    (``truncated`` if it went over the size cap).
+    """
+    import zlib
+
+    from fastapi.responses import StreamingResponse
+
+    from ocabra.benchmarks.capture import unpack_exchange
+    from ocabra.db.benchmarks import BenchmarkCapture
+
+    async def lines():
+        # wbits 31: salida gzip, comprimida al vuelo sin cargarlo todo en memoria.
+        buffer = zlib.compressobj(6, zlib.DEFLATED, 31)
+        last = None
+        while True:
+            async with AsyncSessionLocal() as session:
+                query = select(BenchmarkCapture).where(BenchmarkCapture.run_id == run_id)
+                if last is not None:
+                    query = query.where(
+                        (BenchmarkCapture.created_at, BenchmarkCapture.id) > (last.created_at, last.id)
+                    )
+                batch = list(
+                    (
+                        await session.execute(
+                            query.order_by(BenchmarkCapture.created_at, BenchmarkCapture.id).limit(200)
+                        )
+                    ).scalars()
+                )
+            if not batch:
+                break
+            for row in batch:
+                document = unpack_exchange(row.data)
+                line = {
+                    "attemptId": str(row.attempt_id) if row.attempt_id else None,
+                    "model": row.model,
+                    "node": row.node or "hub",
+                    "path": row.path,
+                    "status": row.status_code,
+                    "durationMs": row.duration_ms,
+                    "streamed": row.streamed,
+                    "createdAt": row.created_at.isoformat(),
+                    **document,
+                }
+                out = buffer.compress((json.dumps(line, ensure_ascii=False) + "\n").encode())
+                if out:
+                    yield out
+            last = batch[-1]
+        yield buffer.flush()
+
+    return StreamingResponse(
+        lines(),
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="benchmark-{run_id}.jsonl.gz"'},
+    )
+
+
+@router.get("/attempts/{attempt_id}/artifacts", summary="Download the files of an attempt")
+async def download_benchmark_artifacts(
+    attempt_id: uuid.UUID,
+    _user: UserContext = Depends(require_role("model_manager")),
+):
+    """The files the suite wrote during this attempt (per-case outputs, scores,
+    reports), as the ``.tar.gz`` stored when the attempt ended."""
+    from fastapi.responses import Response
+
+    from ocabra.db.benchmarks import BenchmarkArtifact
+
+    async with AsyncSessionLocal() as session:
+        row = (
+            await session.execute(select(BenchmarkArtifact).where(BenchmarkArtifact.attempt_id == attempt_id))
+        ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Este intento no tiene ficheros guardados")
+    return Response(
+        row.data,
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="benchmark-attempt-{attempt_id}.tar.gz"'},
+    )
+
+
+@router.delete("/captures", summary="Delete stored benchmark data")
+async def delete_benchmark_captures(
+    run_id: Annotated[uuid.UUID | None, Query(alias="runId")] = None,
+    _user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, int]:
+    """Delete the captured exchanges and the stored files of one run, or of
+    every run when ``runId`` is omitted. Results and attempts are kept.
+
+    Returns:
+        ``{"captures": n, "artifacts": n}`` deleted.
+    """
+    from sqlalchemy import delete
+
+    from ocabra.db.benchmarks import BenchmarkArtifact, BenchmarkCapture
+
+    async with AsyncSessionLocal() as session:
+        deleted = {}
+        for table, field in ((BenchmarkCapture, "captures"), (BenchmarkArtifact, "artifacts")):
+            statement = delete(table)
+            if run_id is not None:
+                statement = statement.where(table.run_id == run_id)
+            result = await session.execute(statement)
+            deleted[field] = int(result.rowcount or 0)
+        if run_id is None:
+            # Lo capturado fuera de una ejecución (diagnósticos) también.
+            await session.execute(delete(BenchmarkCapture).where(BenchmarkCapture.run_id.is_(None)))
+        await session.commit()
+    return deleted

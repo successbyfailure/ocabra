@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import hmac
 import json
+import re
+import time
 from contextvars import ContextVar
 from typing import Any
 
@@ -69,8 +71,9 @@ def _active_overrides(manager: Any) -> list[dict[str, Any]]:
     return [single] if single else []
 
 
-# Lo que se anota de cada petición del runner (nunca el contenido): los
-# parámetros de muestreo y de salida, para saber con qué se midió de verdad.
+# Lo que se anota en el entorno de cada intento: los parámetros de muestreo y
+# de salida, para saber con qué se midió de verdad. (El contenido completo de
+# las peticiones del runner se guarda aparte, comprimido: ``capture``.)
 OBSERVED_KEYS = (
     "temperature",
     "top_p",
@@ -116,6 +119,51 @@ def observed_params(body: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# Todo lo que el runner pide a la API de inferencia (generación, embeddings,
+# rerank…): con su clave, nunca la de un usuario.
+_CAPTURED = re.compile(r"/(v1|api)/")
+
+
+def _capturing_send(send, manager, captured: dict[str, Any]):
+    """``send`` que además guarda la respuesta del runner al terminar."""
+    from ocabra.benchmarks.capture import MAX_EXCHANGE_BYTES
+
+    state: dict[str, Any] = {"status": None, "stream": False, "chunks": [], "size": 0, "cut": False}
+
+    async def wrapped(message):
+        try:
+            if message.get("type") == "http.response.start":
+                state["status"] = message.get("status")
+                for name, value in message.get("headers") or []:
+                    if name.lower() == b"content-type" and b"event-stream" in value.lower():
+                        state["stream"] = True
+            elif message.get("type") == "http.response.body":
+                chunk = message.get("body") or b""
+                room = MAX_EXCHANGE_BYTES - len(captured["request"]) - state["size"]
+                if chunk and room > 0:
+                    state["chunks"].append(chunk[:room])
+                    state["size"] += min(len(chunk), room)
+                if len(chunk) > room:
+                    state["cut"] = True
+                if not message.get("more_body"):
+                    manager.capture_exchange(
+                        node=captured["node"],
+                        model=captured["model"],
+                        path=captured["path"],
+                        request=captured["request"],
+                        response=b"".join(state["chunks"]),
+                        status=state["status"],
+                        duration_ms=int((time.monotonic() - captured["started"]) * 1000),
+                        streamed=state["stream"],
+                        truncated=state["cut"],
+                    )
+        except Exception:  # noqa: BLE001 — guardar nunca rompe la respuesta
+            pass
+        await send(message)
+
+    return wrapped
+
+
 def _node_of(path: str) -> str:
     if path.startswith("/_node/"):
         from urllib.parse import unquote
@@ -134,7 +182,9 @@ class BenchmarkSamplingMiddleware:
         if scope.get("type") != "http":
             return await self.app(scope, receive, send)
         manager = getattr(getattr(scope.get("app"), "state", None), "benchmark_manager", None)
-        receive = await self._observe(scope, receive, manager)
+        receive, captured = await self._observe(scope, receive, manager)
+        if captured is not None:
+            send = _capturing_send(send, manager, captured)
         overrides = _active_overrides(manager)
         if not overrides:
             return await self.app(scope, receive, send)
@@ -155,20 +205,22 @@ class BenchmarkSamplingMiddleware:
             current_sampling_override.reset(marker)
 
     async def _observe(self, scope, receive, manager):
-        """Anota el muestreo de las peticiones del runner y devuelve el ``receive`` a usar."""
+        """Lee el cuerpo de las peticiones del runner: anota su muestreo y lo
+        prepara para guardarlo. Devuelve ``(receive, captura | None)``."""
         observe = getattr(manager, "observe_sampling", None)
         key = getattr(manager, "service_api_key", None)
         path = str(scope.get("path") or "")
+        generative = path.endswith(_OBSERVED_PATHS)
         if (
             not callable(observe)
             or not key
             or scope.get("method") != "POST"
-            or not path.endswith(_OBSERVED_PATHS)
+            or not (generative or _CAPTURED.search(path))
         ):
-            return receive
+            return receive, None
         token = _bearer(scope)
         if not token or not hmac.compare_digest(token.encode(), str(key).encode()):
-            return receive
+            return receive, None
         chunks: list[bytes] = []
         early: dict | None = None
         while True:
@@ -186,13 +238,20 @@ class BenchmarkSamplingMiddleware:
             async def replay_disconnect():
                 return queued.pop(0) if queued else await receive()
 
-            return replay_disconnect
+            return replay_disconnect, None
+        model = None
         try:
             data = json.loads(body) if body else None
             if isinstance(data, dict) and isinstance(data.get("model"), str):
-                observe(_node_of(path), data["model"], observed_params(data))
+                model = data["model"]
+                if generative:
+                    observe(_node_of(path), model, observed_params(data))
         except Exception:  # noqa: BLE001 — anotar nunca rompe la petición
             pass
+        captured = None
+        if callable(getattr(manager, "capture_exchange", None)):
+            captured = {"node": _node_of(path), "model": model, "path": path,
+                        "request": body, "started": time.monotonic()}  # fmt: skip
         sent = False
 
         async def replay():
@@ -202,4 +261,4 @@ class BenchmarkSamplingMiddleware:
                 return {"type": "http.request", "body": body, "more_body": False}
             return await receive()
 
-        return replay
+        return replay, captured

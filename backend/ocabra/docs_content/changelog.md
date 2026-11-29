@@ -16,6 +16,31 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.147.0 — 2026-11-29
+
+### Cambios
+
+- **Benchmarks: se guarda todo lo que mide cada prueba, comprimido y hasta
+  que se borra a mano.** De cada intento quedan dos cosas:
+  - cada petición que hace el runner de benchmarks, con su respuesta
+    completa: mensajes, herramientas, parámetros, contenido, razonamiento y
+    `finish_reason`;
+  - los ficheros que escribió la suite: respuestas y puntuaciones por caso,
+    `runs.jsonl` e informes.
+
+  Sirve para estudiar los fallos de cada modelo y preparar datos de
+  fine-tuning. Solo se captura el tráfico con la clave de servicio de los
+  benchmarks, nunca el de un usuario.
+
+  Endpoints nuevos:
+  - `GET /ocabra/benchmarks/captures/summary`: cuánto hay guardado.
+  - `GET /ocabra/benchmarks/runs/{id}/captures/export`: JSON Lines con gzip.
+  - `GET /ocabra/benchmarks/attempts/{id}/artifacts`: `.tar.gz` con los
+    ficheros del intento.
+  - `DELETE /ocabra/benchmarks/captures?runId=…`: sin `runId`, borra todo.
+
+---
+
 ## 0.146.1 — 2026-11-28
 
 ### Errores corregidos

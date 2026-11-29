@@ -215,7 +215,11 @@ ocabra/
 - No borres migraciones de Alembic existentes.
 - No guardes historiales de conversación ni el contenido de las peticiones
   más allá de lo que piden Files/Batches (que sí se guardan en disco, con
-  retención) y respeta el modo de privacidad (`privacy_mode`).
+  retención) y respeta el modo de privacidad (`privacy_mode`). Única
+  excepción, pedida por el usuario: el tráfico del **runner de benchmarks**
+  (solo con su clave de servicio, datasets propios) se guarda comprimido en
+  `benchmark_captures`/`benchmark_artifacts` hasta que se borra a mano desde
+  Benchmarks → Ejecuciones. Nunca amplíes esa captura a otras claves.
 - No instales dependencias globales; usa el entorno del proyecto.
 - No modifiques `docker-compose.yml` sin entender el impacto en otros servicios.
 - No uses `time.sleep()` en código async; usa `asyncio.sleep()`.

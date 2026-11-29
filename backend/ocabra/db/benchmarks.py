@@ -5,7 +5,18 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, Text, func, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    Text,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -161,3 +172,68 @@ class BenchmarkSchedule(Base):
     )
 
     __table_args__ = (Index("ix_benchmark_schedules_due", "enabled", "next_run_at"),)
+
+
+
+class BenchmarkCapture(Base):
+    """One request of the benchmark runner and its response, compressed.
+
+    Only traffic with the benchmark service key (never a user's): the material
+    to study failures and build fine-tuning data. Kept until deleted by hand.
+    ``data`` is zlib-compressed JSON ``{"request": ..., "response": ...}``; a
+    streamed response is kept as the raw SSE text.
+    """
+
+    __tablename__ = "benchmark_captures"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("benchmark_runs.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    attempt_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("benchmark_attempts.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    node: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    model: Mapped[str | None] = mapped_column(Text, nullable=True)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    streamed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    raw_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    stored_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+
+
+class BenchmarkArtifact(Base):
+    """The files a suite wrote during one attempt (tar.gz).
+
+    Its per-case outputs (IFEval responses, BFCL scores, Corrala and Fulcrum
+    ``runs.jsonl``, reports) lived only in the attempt's workspace and were lost
+    with it. Kept until deleted by hand.
+    """
+
+    __tablename__ = "benchmark_artifacts"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("benchmark_runs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    attempt_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("benchmark_attempts.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    files: Mapped[list[dict]] = mapped_column(JSONB, nullable=False, default=list)
+    raw_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    stored_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
