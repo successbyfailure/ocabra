@@ -110,3 +110,29 @@ El agregado `overall_accuracy` entra como sexta dimensión del ranking, pero la
 UI conserva las seis tasas individuales. La cobertura es `dimensiones
 medidas / 6`: no se redistribuye el peso de una prueba ausente ni se convierte
 un dato sin medir en un cero observado.
+
+## Estado tras 0.156.0
+
+Entregado:
+
+- presets Rápido, Completo y Rendimiento separados;
+- ejecución equivalente en hub, nodo, pod y proveedor API;
+- velocidad por hardware, backend y host, incluido paralelismo ×1–×4;
+- documentos largos, fidelidad a fuentes y abstención;
+- mapa complementario de seis habilidades y sexta dimensión en el ranking;
+- resultados, consumo, tokens, tiempos, capturas y artefactos visibles por ejecución.
+
+Pendiente de calibración con ejecuciones reales:
+
+1. Ejecutar Rápido y Completo sobre una cohorte común de modelos y revisar
+   dificultad, ambigüedad, duración y dispersión de los 18 casos nuevos.
+2. Decidir si documentos, fidelidad y abstención deben aportar peso directo al
+   ranking global o quedar como capacidades diagnósticas, evitando contarlas
+   dos veces dentro de Mapa y Escriba.
+3. Ampliar seguridad con tools reales, conversación con turnos generados en
+   vivo y contexto multi-documento de mayor tamaño después de medir el coste.
+4. Mantener mapas separados para modalidades no comparables con chat:
+   código/depuración, visión, STT/diarización y embeddings/reranking.
+
+La implementación está completa; estos puntos son la siguiente iteración del
+dataset y de su interpretación, no bloqueos del runner ni de la interfaz.
