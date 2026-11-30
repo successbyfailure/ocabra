@@ -937,7 +937,7 @@ export function Benchmarks() {
 
         {!loading && visibleRuns.length === 0 && <div className="rounded-xl border border-dashed border-border p-10 text-center text-sm text-muted-foreground">{runs.length === 0 ? "No hay benchmarks todavía." : "Ninguna ejecución coincide con los filtros."}</div>}
         <CaptureStrip summary={captures.summary} onChange={captures.reload} />
-        {visibleRuns.length > 0 && <BenchmarkRunsList runs={visibleRuns} renderRun={(run) => (
+        {visibleRuns.length > 0 && <BenchmarkRunsList runs={visibleRuns} history={runs} renderRun={(run) => (
           <RunCard run={run} history={runs} busy={busyId === run.id} log={logs[run.id]} logOpen={openLogs.has(run.id)}
             extra={<RunCaptures run={run} summary={captures.summary} onChange={captures.reload} />}
             onPause={() => void control(run, "pause")} onResume={() => void control(run, "resume")} onCancel={() => void control(run, "cancel")}

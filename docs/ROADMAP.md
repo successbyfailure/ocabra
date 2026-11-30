@@ -247,6 +247,9 @@ Implementado:
   La interfaz separa Resumen, Calidad, Rendimiento, Ejecuciones y lanzamiento
   guiado; hace visible cuándo una cohorte mezcla hardware/versiones y mantiene
   aparte el rendimiento dedicado de las observaciones históricas (v0.157.0).
+  El seguimiento resume cada lote colapsado con estado, progreso agregado,
+  totales y tiempos transcurrido/restante sin obligar a abrir sus ejecuciones
+  individuales (v0.158.0).
 
 ---
 

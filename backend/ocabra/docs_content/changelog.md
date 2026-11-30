@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.158.0 — 2026-11-30
+
+- Los lotes de benchmarks colapsados pasan a ser tarjetas operativas: muestran
+  estado global, progreso agregado por combinación prueba-modelo, pruebas y
+  trabajos completados, tiempo transcurrido y estimación restante.
+- Cada tarjeta conserva a la vista destino, hardware, modelos, pruebas y los
+  primeros totales de uso. Al expandirla se mantienen el desglose completo,
+  controles, resultados, consumo y logs de cada ejecución.
+
 ## 0.157.0 — 2026-11-30
 
 - Benchmarks reorganiza la interfaz en Resumen, Calidad, Rendimiento,

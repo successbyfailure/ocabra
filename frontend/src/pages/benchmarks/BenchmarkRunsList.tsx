@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react"
-import { ChevronDown, ChevronRight, Clock3, Cloud, Server } from "lucide-react"
+import { Activity, ChevronDown, ChevronRight, Cloud, Layers3, Server } from "lucide-react"
 import type { BenchmarkRun, BenchmarkRunStatus } from "@/types"
+import { estimateBenchmarkRemaining, formatEstimatedDuration } from "./benchmarkEstimate"
 import { formatMetric, parseBenchmarkResults } from "./resultAdapters"
 import { preferredMetric } from "./BenchmarkResultsDashboard"
 import { benchmarkSuiteLabel } from "./benchmarkLabels"
@@ -33,6 +34,17 @@ export interface RunGroup {
   runs: BenchmarkRun[]
   createdAt: string
   active: boolean
+}
+
+export interface RunGroupSummary {
+  status: BenchmarkRunStatus | "mixed"
+  statusLabel: string
+  completedRuns: number
+  totalRuns: number
+  completedUnits: number
+  totalUnits: number
+  percent: number
+  remainingSeconds: number | null
 }
 
 /** Runs of the same battery together (one machine, several tests), newest first. */
@@ -105,6 +117,44 @@ function models(group: RunGroup): string[] {
   return Array.from(new Set(group.runs.flatMap((run) => run.models)))
 }
 
+/** Aggregate progress of a battery in comparable test × model work units. */
+export function groupSummary(group: RunGroup, history: BenchmarkRun[]): RunGroupSummary {
+  const totalUnits = group.runs.reduce((sum, run) => sum + run.models.length, 0)
+  const completedUnits = group.runs.reduce((sum, run) => {
+    if (run.status === "completed") return sum + run.models.length
+    const completed = Math.min(run.currentModelIndex, run.models.length)
+    const partial = run.currentModel && run.testProgress?.total
+      ? Math.min(1, run.testProgress.completed / run.testProgress.total)
+      : 0
+    return sum + Math.min(run.models.length, completed + partial)
+  }, 0)
+  const completedRuns = group.runs.filter((run) => run.status === "completed").length
+  const remaining = group.runs.flatMap((run) => {
+    const estimate = estimateBenchmarkRemaining(history, run)
+    return estimate ? [estimate.totalSeconds] : []
+  })
+  const statuses = new Set(group.runs.map((run) => run.status))
+  let status: RunGroupSummary["status"] = "mixed"
+  if (group.runs.every((run) => run.status === "completed")) status = "completed"
+  else if (statuses.has("cancelling")) status = "cancelling"
+  else if (statuses.has("running")) status = "running"
+  else if (statuses.has("pausing")) status = "pausing"
+  else if (statuses.has("paused")) status = "paused"
+  else if (statuses.has("queued")) status = "queued"
+  else if (statuses.has("failed")) status = "failed"
+  else if (statuses.has("cancelled")) status = "cancelled"
+  return {
+    status,
+    statusLabel: status === "mixed" ? "Finalizada con incidencias" : STATUS_TEXT[status] ?? status,
+    completedRuns,
+    totalRuns: group.runs.length,
+    completedUnits,
+    totalUnits,
+    percent: totalUnits ? Math.round((completedUnits / totalUnits) * 100) : 0,
+    remainingSeconds: remaining.length ? remaining.reduce((sum, seconds) => sum + seconds, 0) : null,
+  }
+}
+
 function usage(group: RunGroup): string[] {
   const done = group.runs.flatMap(run => run.attempts).filter(attempt => attempt.finishedAt)
   const rows = done.map(attempt => attempt.environment.requests)
@@ -126,9 +176,17 @@ function usage(group: RunGroup): string[] {
   })
 }
 
-export function BenchmarkRunsList({ runs, renderRun }: { runs: BenchmarkRun[]; renderRun: (run: BenchmarkRun) => ReactNode }) {
+function statusTone(status: RunGroupSummary["status"]): string {
+  if (status === "completed") return "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
+  if (status === "failed") return "border-red-500/40 bg-red-500/10 text-red-400"
+  if (["paused", "pausing", "cancelling"].includes(status)) return "border-amber-500/40 bg-amber-500/10 text-amber-300"
+  if (status === "cancelled" || status === "mixed") return "border-border bg-muted text-muted-foreground"
+  return "border-sky-500/40 bg-sky-500/10 text-sky-300"
+}
+
+export function BenchmarkRunsList({ runs, history = runs, renderRun }: { runs: BenchmarkRun[]; history?: BenchmarkRun[]; renderRun: (run: BenchmarkRun) => ReactNode }) {
   const groups = groupRuns(runs)
-  const [open, setOpen] = useState<Set<string>>(() => new Set(groups.filter((group) => group.active).map((group) => group.id)))
+  const [open, setOpen] = useState<Set<string>>(() => new Set())
   const toggle = (id: string) => setOpen((current) => {
     const next = new Set(current)
     if (next.has(id)) next.delete(id)
@@ -137,30 +195,46 @@ export function BenchmarkRunsList({ runs, renderRun }: { runs: BenchmarkRun[]; r
   })
 
   return (
-    <div className="overflow-hidden rounded-xl border border-border bg-card">
-      <div className="hidden grid-cols-[18px_110px_minmax(150px,0.9fr)_minmax(260px,2fr)_minmax(160px,1fr)_80px] gap-3 border-b border-border bg-muted/30 px-3 py-2 text-[11px] text-muted-foreground lg:grid">
-        <span /><span>Fecha</span><span>Máquina</span><span>Pruebas</span><span>Modelos</span><span className="text-right">Duración</span>
-      </div>
+    <div className="space-y-3">
       {groups.map((group) => {
         const isOpen = open.has(group.id)
         const where = machine(group)
         const names = models(group)
-        const totals = isOpen ? usage(group) : []
+        const totals = usage(group)
+        const summary = groupSummary(group, history)
         return (
-          <div key={group.id} className="border-b border-border/60 last:border-b-0">
+          <article key={group.id} className={`overflow-hidden rounded-xl border bg-card shadow-sm ${group.active ? "border-sky-500/30" : "border-border"}`}>
             <button
               type="button"
               onClick={() => toggle(group.id)}
               aria-expanded={isOpen}
-              className={`grid w-full grid-cols-[18px_minmax(0,1fr)] gap-3 px-3 py-2.5 text-left text-xs hover:bg-muted/30 lg:grid-cols-[18px_110px_minmax(150px,0.9fr)_minmax(260px,2fr)_minmax(160px,1fr)_80px] ${group.active ? "bg-sky-500/5" : ""}`}
+              className={`w-full space-y-3 p-4 text-left hover:bg-muted/20 ${group.active ? "bg-sky-500/[0.04]" : ""}`}
             >
-              <span className="pt-0.5 text-muted-foreground">{isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
-              <span className="text-muted-foreground">{new Date(group.createdAt).toLocaleString("es-ES", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
-              <span className="min-w-0">
-                <span className="flex items-center gap-1 truncate font-mono" title={where.label}>{where.pod ? <Cloud size={11} /> : <Server size={11} />}{where.label}</span>
-                {where.cloud && <span className="block truncate text-[11px] text-muted-foreground" title={where.cloud}>{where.cloud}</span>}
+              <span className="flex flex-wrap items-start justify-between gap-3">
+                <span className="flex min-w-0 items-start gap-2">
+                  <span className="mt-1 text-muted-foreground">{isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</span>
+                  <span className="min-w-0">
+                    <span className="flex flex-wrap items-center gap-2">
+                      <span className={`rounded-full border px-2 py-0.5 text-xs font-medium ${statusTone(summary.status)}`}><span className={`mr-1.5 inline-block h-1.5 w-1.5 rounded-full ${STATUS_DOT[summary.status] ?? "bg-muted-foreground"}`} />{summary.statusLabel}</span>
+                      <span className="text-xs text-muted-foreground">{new Date(group.createdAt).toLocaleString("es-ES", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+                    </span>
+                    <span className="mt-1.5 flex items-center gap-1.5 text-sm font-medium" title={where.label}>{where.pod ? <Cloud size={14} /> : <Server size={14} />}{where.label}{where.cloud && <span className="font-normal text-muted-foreground">· {where.cloud}</span>}</span>
+                  </span>
+                </span>
+                <span className="grid grid-cols-2 gap-x-5 gap-y-1 text-right text-xs sm:grid-cols-4">
+                  <span><span className="block font-semibold text-foreground">{summary.completedRuns}/{summary.totalRuns}</span><span className="text-muted-foreground">pruebas</span></span>
+                  <span><span className="block font-semibold text-foreground">{Math.floor(summary.completedUnits)}/{summary.totalUnits}</span><span className="text-muted-foreground">trabajos</span></span>
+                  <span><span className="block font-semibold text-foreground">{span(group)}</span><span className="text-muted-foreground">transcurrido</span></span>
+                  <span><span className="block font-semibold text-foreground">{summary.remainingSeconds === null ? "—" : `≈ ${formatEstimatedDuration(summary.remainingSeconds)}`}</span><span className="text-muted-foreground">restante</span></span>
+                </span>
               </span>
-              <span className="flex flex-wrap gap-1.5">
+
+              <span className="block">
+                <span className="mb-1.5 flex items-center justify-between text-xs"><span className="flex items-center gap-1.5 font-medium"><Activity size={13} />Progreso total</span><span className="font-mono tabular-nums text-muted-foreground">{summary.percent} %</span></span>
+                <span className="block h-2 overflow-hidden rounded-full bg-muted"><span className={`block h-full rounded-full transition-[width] ${summary.status === "failed" ? "bg-red-500" : summary.status === "completed" ? "bg-emerald-500" : "bg-sky-500"}`} style={{ width: `${summary.percent}%` }} /></span>
+              </span>
+
+              <span className="flex flex-wrap items-center gap-1.5">
                 {group.runs.map((run) => {
                   const value = run.status === "completed" ? headline(run) : null
                   return (
@@ -173,14 +247,14 @@ export function BenchmarkRunsList({ runs, renderRun }: { runs: BenchmarkRun[]; r
                   )
                 })}
               </span>
-              <span className="min-w-0 truncate font-mono text-muted-foreground" title={names.join("\n")}>
-                {names.slice(0, 2).join(", ")}{names.length > 2 ? ` +${names.length - 2}` : ""}
+              <span className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs text-muted-foreground">
+                <span className="flex min-w-0 items-center gap-1.5"><Layers3 size={13} /><span className="truncate font-mono" title={names.join("\n")}>{names.slice(0, 3).join(", ")}{names.length > 3 ? ` +${names.length - 3}` : ""}</span></span>
+                {totals.length > 0 && <span className="flex flex-wrap justify-end gap-x-3">{totals.slice(0, 3).map(total => <span key={total}>{total}</span>)}</span>}
               </span>
-              <span className="flex items-center justify-end gap-1 text-muted-foreground"><Clock3 size={11} />{span(group)}</span>
             </button>
             {isOpen && <div className="space-y-3 border-t border-border/60 bg-background/40 p-3">{totals.length > 0 && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="Totales de los intentos terminados">{totals.map(total => <span key={total}>{total}</span>)}</div>}
               {group.runs.map((run) => <div key={run.id}>{renderRun(run)}</div>)}</div>}
-          </div>
+          </article>
         )
       })}
     </div>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { groupRuns, headline } from "@/pages/benchmarks/BenchmarkRunsList"
+import { groupRuns, groupSummary, headline } from "@/pages/benchmarks/BenchmarkRunsList"
 import type { BenchmarkRun } from "@/types"
 
 function run(id: string, app: string, extra: Partial<BenchmarkRun> = {}): BenchmarkRun {
@@ -28,5 +28,20 @@ describe("lista de ejecuciones", () => {
     const escriba = run("e", "escriba", { result: { m: { m: { status: "OK", speed: { tok_s: 50 }, quality: { default: { claims: 30, valid_json: true } } } } } })
     expect(headline(escriba)).toBe("sin nota")
     expect(headline(run("x", "ifeval", { result: { a: {}, b: {} } }))).toBe("2 modelos")
+  })
+
+  it("resume el progreso de una batería por prueba y modelo", () => {
+    const completed = run("done", "ifeval", { batchId: "batch", models: ["a", "b"] })
+    const active = run("active", "bfcl", {
+      batchId: "batch", models: ["a", "b"], status: "running", currentModelIndex: 0,
+      currentModel: "a", testProgress: { completed: 5, total: 10, unit: "casos", stage: "generating", updatedAt: "2026-11-30T00:00:00Z" },
+    })
+    const group = groupRuns([completed, active])[0]
+    const summary = groupSummary(group, [completed, active])
+    expect(summary.status).toBe("running")
+    expect(summary.completedRuns).toBe(1)
+    expect(summary.totalUnits).toBe(4)
+    expect(summary.completedUnits).toBe(2.5)
+    expect(summary.percent).toBe(63)
   })
 })
