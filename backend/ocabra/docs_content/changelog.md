@@ -25,6 +25,9 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 - `GET /ocabra/benchmarks/speed` incluye estas mediciones. La vista Rendimiento
   las separa de generación y permite compararlas por perfil, host, CPU/GPU,
   backend y nivel de concurrencia.
+- La API de perfiles acepta las categorías no generativas que ya expone el
+  inventario (`embedding`, `rerank` y `video_upscaling`); antes las rechazaba
+  como inválidas al crear o editar un perfil.
 
 ## 0.158.0 — 2026-11-30
 

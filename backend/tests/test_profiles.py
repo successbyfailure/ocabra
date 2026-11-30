@@ -241,6 +241,19 @@ class TestProfileRegistryCRUD:
             )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("category", ["embedding", "rerank", "video_upscaling"])
+    async def test_create_accepts_non_generative_categories(self, category):
+        registry = ProfileRegistry()
+        session = _make_session()
+        profile = await registry.create(
+            session,
+            profile_id=f"valid-{category.replace('_', '-')}",
+            base_model_id="vllm/test-model",
+            category=category,
+        )
+        assert profile.category == category
+
+    @pytest.mark.asyncio
     async def test_create_rejects_missing_base_model(self):
         registry = ProfileRegistry()
         session = _make_session(model_exists=False)

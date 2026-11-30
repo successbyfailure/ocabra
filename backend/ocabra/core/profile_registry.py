@@ -25,6 +25,10 @@ from ocabra.schemas.profiles import RuntimePresetCreate, normalize_placement
 
 logger = structlog.get_logger(__name__)
 
+PROFILE_CATEGORIES = frozenset(
+    {"llm", "embedding", "rerank", "tts", "stt", "image", "music", "video_upscaling"}
+)
+
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9.\-:]*$")
 _MAX_PROFILE_ID_LEN = 512
 
@@ -217,7 +221,7 @@ class ProfileRegistry:
         if profile_id in self._aliases:
             raise ValueError(f"Profile '{profile_id}' conflicts with a compatibility alias.")
 
-        if category not in ("llm", "tts", "stt", "image", "music"):
+        if category not in PROFILE_CATEGORIES:
             raise ValueError(f"Invalid category '{category}'.")
 
         if profile_kind not in {"execution", "router"}:
@@ -322,7 +326,7 @@ class ProfileRegistry:
         for key, value in patch.items():
             if key not in allowed_keys:
                 continue
-            if key == "category" and value not in ("llm", "tts", "stt", "image", "music"):
+            if key == "category" and value not in PROFILE_CATEGORIES:
                 raise ValueError(f"Invalid category '{value}'.")
             if key == "is_default" and value and db_profile.base_model_id is not None:
                 await self._clear_default(session, db_profile.base_model_id)
