@@ -271,6 +271,49 @@ def test_external_speed_sends_bearer_and_measures_overlapping_requests(tmp_path,
     assert batches[-1]["request_time_s"] > batches[-1]["batch_elapsed_s"]
 
 
+def test_embedding_speed_measures_native_batches_and_http_concurrency(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    calls = []
+
+    def respond(request, timeout):
+        body = json.loads(request.data)
+        calls.append((request.full_url, request.headers["Authorization"], body))
+        vectors = [
+            {"index": index, "embedding": [0.1, 0.2, 0.3, 0.4]}
+            for index in range(len(body["input"]))
+        ]
+        return BytesIO(json.dumps({
+            "data": vectors,
+            "usage": {"prompt_tokens": len(vectors) * 10, "total_tokens": len(vectors) * 10},
+        }).encode())
+
+    monkeypatch.setenv("OPENAI_COMPATIBLE_URL", "http://example.invalid")
+    monkeypatch.setenv("OPENAI_COMPATIBLE_KEY", "embedding-test")
+    monkeypatch.setattr(deployment.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["probe", "--source-root", str(tmp_path), "--mode", "embeddings_speed", "--models", "embed"],
+    )
+
+    deployment.main()
+
+    result = json.loads((tmp_path / "results_deployment/results.json").read_text())
+    assert len(calls) == 26  # warmup + 9 lotes nativos + 16 peticiones concurrentes
+    assert {call[0] for call in calls} == {"http://example.invalid/v1/embeddings"}
+    assert {call[1] for call in calls} == {"Bearer embedding-test"}
+    assert {len(call[2]["input"]) for call in calls} == {1, 4, 8, 32}
+    assert result["benchmark"] == "embeddings_speed"
+    assert result["cases"] == 25
+    assert result["metrics"]["embedding_dimension"] == 4
+    assert result["metrics"]["embedding_items_s"] > 0
+    assert [batch["concurrency"] for batch in result["parallel_batches"]] == [1, 2, 3, 4]
+    assert all(batch["requests"] == 4 for batch in result["parallel_batches"])
+    assert result["usage"]["count"] == 26
+    assert result["usage"]["inputTokens"] == sum(len(call[2]["input"]) * 10 for call in calls)
+
+
 def test_external_catalog_and_battery_require_configured_provider(monkeypatch):
     from fastapi import HTTPException
     from pydantic import AnyHttpUrl, SecretStr

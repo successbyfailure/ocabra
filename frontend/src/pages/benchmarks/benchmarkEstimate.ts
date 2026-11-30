@@ -40,6 +40,7 @@ const FALLBACK_SECONDS: Record<string, number> = {
   "escriba/stt": 12 * 60,
   "escriba/stt_diarization": 40 * 60,
   "escriba/embeddings": 10 * 60,
+  "ocabra/velocidad_embeddings": 3 * 60,
 }
 
 const CORRALA_CASES: Record<string, number> = {

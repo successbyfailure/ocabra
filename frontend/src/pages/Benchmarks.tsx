@@ -86,6 +86,7 @@ function suiteProfileArgs(app: string, profile: string): string[] {
 }
 
 function benchmarkCategories(app: string, suite: string): Set<ModelProfile["category"]> {
+  if (app === "ocabra" && suite === "velocidad_embeddings") return new Set(["embedding"])
   if (app === "escriba" && suite === "embeddings") return new Set(["embedding", "rerank"])
   if (app === "escriba" && (suite === "stt" || suite === "stt_diarization")) return new Set(["stt"])
   return new Set(["llm"])

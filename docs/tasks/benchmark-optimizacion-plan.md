@@ -22,6 +22,7 @@ cómo se ejecutan y puntúan las baterías, en `docs/BENCHMARKS.md`.
 | 4 | Criba + ronda final (nuevas categorías BFCL) | Implementado en 0.148.0 |
 | 5 | Vista de capacidades + suite de documentos largos | Implementado en 0.148.0 |
 | 6 | Mapa complementario de seis habilidades + cobertura global | Implementado en 0.156.0 |
+| 7 | Velocidad de embeddings comparable por CPU/GPU y host | Implementado en 0.159.0 |
 
 API de proveedores externos implementada para todas las suites de chat de estas baterías.
 
@@ -121,6 +122,8 @@ Entregado:
 - documentos largos, fidelidad a fuentes y abstención;
 - mapa complementario de seis habilidades y sexta dimensión en el ranking;
 - resultados, consumo, tokens, tiempos, capturas y artefactos visibles por ejecución.
+- suite dedicada de embeddings con lotes 1/8/32, concurrencia ×1–×4 y vista
+  separada por host, CPU/GPU y backend.
 
 Pendiente de calibración con ejecuciones reales:
 

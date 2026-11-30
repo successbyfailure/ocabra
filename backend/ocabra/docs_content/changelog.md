@@ -16,6 +16,16 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.159.0 — 2026-11-30
+
+- El catálogo incorpora `ocabra/velocidad_embeddings`: mide lotes nativos de
+  1, 8 y 32 textos y cuatro peticiones de ocho textos con concurrencia ×1–×4.
+  Devuelve vectores/s, tokens/s, latencia p50, dimensión, tiempo total y suma
+  de latencias, además del consumo agregado del intento.
+- `GET /ocabra/benchmarks/speed` incluye estas mediciones. La vista Rendimiento
+  las separa de generación y permite compararlas por perfil, host, CPU/GPU,
+  backend y nivel de concurrencia.
+
 ## 0.158.0 — 2026-11-30
 
 - Los lotes de benchmarks colapsados pasan a ser tarjetas operativas: muestran

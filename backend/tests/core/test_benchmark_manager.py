@@ -675,13 +675,14 @@ async def test_speed_history_pages_only_runs_with_accepted_speed_attempts(tmp_pa
             (
                 ("ocabra", "velocidad", "completed"),
                 ("escriba", "llm", "completed"),
+                ("ocabra", "velocidad_embeddings", "completed"),
                 ("ocabra", "velocidad", "failed"),
                 ("ifeval", "full", "completed"),
             )
         ):
             run_id = uuid.uuid4()
             all_ids.append(run_id)
-            if i < 2:
+            if i < 3:
                 accepted.append(str(run_id))
             run = BenchmarkRun(
                 id=run_id,
@@ -709,8 +710,10 @@ async def test_speed_history_pages_only_runs_with_accepted_speed_attempts(tmp_pa
         manager = UserContext(None, "test", "model_manager")
         page = await get_benchmark_speed(1, 0, manager)
         assert page["hasMore"]
-        assert [row["id"] for row in page["runs"]] == [accepted[1]]
+        assert [row["id"] for row in page["runs"]] == [accepted[2]]
         page = await get_benchmark_speed(1, 1, manager)
+        assert [row["id"] for row in page["runs"]] == [accepted[1]]
+        page = await get_benchmark_speed(1, 2, manager)
         assert [row["id"] for row in page["runs"]] == [accepted[0]]
         assert page["runs"][0]["attempts"][0]["result"]["metrics"]["decode_tok_s"] == 10
     finally:

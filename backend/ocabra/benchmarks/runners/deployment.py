@@ -522,6 +522,105 @@ def total(rows: list[dict], key: str) -> int | float | None:
     return sum(values) if len(values) == len(rows) and rows else None
 
 
+def embedding_inputs(batch_size: int, namespace: str) -> list[str]:
+    """Stable medium-size Spanish documents shared by every measured deployment."""
+    sentence = (
+        "El acta técnica registra decisiones, responsables, dependencias y fechas para "
+        "que la búsqueda semántica recupere información precisa sin perder contexto. "
+    )
+    return [f"Documento {namespace}-{index}. " + sentence * 8 for index in range(batch_size)]
+
+
+def measure_embeddings(model: str, inputs: list[str]) -> dict:
+    base = os.environ["OPENAI_COMPATIBLE_URL"].rstrip("/")
+    endpoint = base + ("" if base.endswith("/v1") else "/v1") + "/embeddings"
+    request = urllib.request.Request(
+        endpoint,
+        data=json.dumps({"model": model, "input": inputs, "encoding_format": "float"}).encode(),
+        headers={
+            "Authorization": "Bearer " + os.environ["OPENAI_COMPATIBLE_KEY"],
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    started = time.monotonic()
+    with urllib.request.urlopen(request, timeout=600) as response:
+        payload = json.loads(response.read().decode())
+    elapsed = time.monotonic() - started
+    vectors = payload.get("data") or []
+    usage = payload.get("usage") or {}
+    tokens = usage.get("prompt_tokens") or usage.get("total_tokens")
+    dimension = len((vectors[0] or {}).get("embedding") or []) if vectors else 0
+    if len(vectors) != len(inputs) or dimension <= 0:
+        raise RuntimeError(
+            f"Embeddings devolvió {len(vectors)} vectores de dimensión {dimension} para {len(inputs)} entradas"
+        )
+    return {
+        "batch_size": len(inputs),
+        "duration_s": elapsed,
+        "items": len(vectors),
+        "input_tokens": tokens,
+        "prompt_tokens": tokens,
+        "completion_tokens": 0,
+        "compute_ms": None,
+        "dimension": dimension,
+        "items_s": len(vectors) / elapsed,
+        "tokens_s": tokens / elapsed if isinstance(tokens, (int, float)) else None,
+    }
+
+
+def embedding_speed(model: str) -> tuple[list[dict], list[dict], list[dict]]:
+    """Measure native batching separately from simultaneous HTTP requests."""
+    warmup = [measure_embeddings(model, embedding_inputs(4, "warmup"))]
+    samples = []
+    for batch_size in (1, 8, 32):
+        for repetition in range(3):
+            samples.append(
+                {
+                    **measure_embeddings(
+                        model, embedding_inputs(batch_size, f"batch-{batch_size}-{repetition}")
+                    ),
+                    "case_id": f"batch-{batch_size}-{repetition}",
+                }
+            )
+
+    batches = []
+    for workers in (1, 2, 3, 4):
+        def run_case(index: int, workers: int = workers) -> dict:
+            return measure_embeddings(model, embedding_inputs(8, f"parallel-{workers}-{index}"))
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            started = time.monotonic()
+            rows = list(pool.map(run_case, range(4)))
+            elapsed = time.monotonic() - started
+        for index, row in enumerate(rows):
+            samples.append(
+                {
+                    **row,
+                    "case_id": f"parallel-{workers}-{index}",
+                    "concurrency": workers,
+                }
+            )
+        items = total(rows, "items")
+        tokens = total(rows, "input_tokens")
+        batches.append(
+            {
+                "concurrency": workers,
+                "requests": len(rows),
+                "request_batch_size": 8,
+                "batch_elapsed_s": elapsed,
+                "request_time_s": total(rows, "duration_s"),
+                "items": items,
+                "input_tokens": tokens,
+                "batch_items_s": items / elapsed if items is not None else None,
+                "batch_tokens_s": tokens / elapsed if tokens is not None else None,
+                "latency_s_p50": statistics.median(row["duration_s"] for row in rows),
+                "dimension": rows[0]["dimension"],
+            }
+        )
+    return warmup, samples, batches
+
+
 def parallel_batches(model: str) -> tuple[list[dict], list[dict]]:
     """Repeat the same mix of short and long prompts at each concurrency."""
     samples, batches = [], []
@@ -580,6 +679,7 @@ def main() -> None:
         choices=[
             "quick",
             "speed",
+            "embeddings_speed",
             "documents",
             "screen_documents",
             *SOURCE_MODES,
@@ -596,7 +696,22 @@ def main() -> None:
     rows = []
     warmup = []
     batches = []
-    if args.mode in CAPABILITY_MODES:
+    if args.mode == "embeddings_speed":
+        warmup, rows, batches = embedding_speed(args.models)
+        batch_eight = [
+            row for row in rows
+            if row["batch_size"] == 8 and str(row["case_id"]).startswith("batch-")
+        ]
+        token_rates = [row["tokens_s"] for row in batch_eight if row["tokens_s"] is not None]
+        metrics = {
+            "embedding_items_s": statistics.median(row["items_s"] for row in batch_eight),
+            "embedding_latency_s_p50": statistics.median(
+                row["duration_s"] for row in batch_eight
+            ),
+            "embedding_dimension": batch_eight[0]["dimension"],
+            **({"embedding_tokens_s": statistics.median(token_rates)} if token_rates else {}),
+        }
+    elif args.mode in CAPABILITY_MODES:
         rows, metrics = score_capabilities(args.models, args.mode)
     elif args.mode in SOURCE_MODES:
         rows, metrics = score_sources(args.models, args.mode)

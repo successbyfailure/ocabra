@@ -5,6 +5,7 @@ describe("benchmark suite labels", () => {
   it("translates the public benchmark batteries to task-oriented names", () => {
     expect(benchmarkSuiteLabel("bfcl", "criba_mixta")).toBe("Herramientas · criba")
     expect(benchmarkSuiteKeyLabel("ocabra/velocidad")).toBe("Velocidad y concurrencia")
+    expect(benchmarkSuiteKeyLabel("ocabra/velocidad_embeddings")).toBe("Velocidad de embeddings")
   })
 
   it("keeps unknown suites identifiable without exposing snake case", () => {

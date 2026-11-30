@@ -250,6 +250,9 @@ Implementado:
   El seguimiento resume cada lote colapsado con estado, progreso agregado,
   totales y tiempos transcurrido/restante sin obligar a abrir sus ejecuciones
   individuales (v0.158.0).
+  La velocidad de embeddings tiene una suite propia con lotes nativos y
+  concurrencia ×1–×4, comparable por host, perfil CPU/GPU y backend
+  (v0.159.0).
 
 ---
 

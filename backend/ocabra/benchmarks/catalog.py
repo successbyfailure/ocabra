@@ -201,6 +201,11 @@ APPS["ocabra"] = AppSpec(
             "TTFT, prefill y generación por tamaño, y tiempo del lote de ×1 a ×4.",
             "speed",
         ),
+        "velocidad_embeddings": _probe(
+            "velocidad_embeddings",
+            "Latencia y rendimiento de embeddings por lote y con concurrencia de ×1 a ×4.",
+            "embeddings_speed",
+        ),
         "documentos": _probe(
             "documentos", "Recuperación exacta a tres longitudes y tres profundidades.", "documents"
         ),

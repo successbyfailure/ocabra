@@ -75,6 +75,10 @@ export interface BenchmarkAttempt {
       backends?: string[];
       runtimePresets?: string[];
       effectiveContexts?: number[];
+      snapshot?: {
+        loadOverrides?: Record<string, unknown> | null;
+        config?: Record<string, unknown> | null;
+      };
     };
     hardware?: {
       gpus?: Array<{ index: number; name?: string | null; totalVramMb?: number | null; inferred?: boolean }>;

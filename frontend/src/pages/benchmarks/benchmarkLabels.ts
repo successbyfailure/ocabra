@@ -1,6 +1,7 @@
 const SUITE_LABELS: Record<string, string> = {
   "ocabra/rapida": "Chequeo general",
   "ocabra/velocidad": "Velocidad y concurrencia",
+  "ocabra/velocidad_embeddings": "Velocidad de embeddings",
   "ocabra/criba_documentos": "Documentos · criba",
   "ocabra/documentos": "Documentos · completo",
   "ocabra/criba_fuentes": "Fuentes · criba",

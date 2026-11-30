@@ -44,3 +44,21 @@ it("mantiene las tasas históricas y no atribuye al pod las GPUs del hub", () =>
     generation: 28, batches: {}, suite: "Corrala · histórico",
   })
 })
+
+it("separa el rendimiento dedicado de embeddings", () => {
+  const embedding = attempt("embedding", "2026-11-29", "llamacpp_mks", ["RTX 3090"], "local")
+  embedding.model = "qwen3-embedding:0.6b"
+  embedding.result = {
+    benchmark: "embeddings_speed",
+    metrics: { embedding_tokens_s: 12000, embedding_items_s: 180 },
+    samples: [],
+    parallel_batches: [{ concurrency: 4, batch_elapsed_s: 0.25, batch_tokens_s: 15000 }],
+  }
+  embedding.environment.model = {
+    backends: ["llamacpp_mks"], snapshot: { loadOverrides: { gpuLayers: 0 } },
+  }
+  expect(speedObservations([run([embedding], "ocabra", "velocidad_embeddings")])[0]).toMatchObject({
+    suite: "Embeddings", generation: 12000, hardware: "CPU",
+    batches: { 4: { batch_elapsed_s: 0.25, batch_tokens_s: 15000 } },
+  })
+})

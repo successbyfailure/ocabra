@@ -853,7 +853,8 @@ async def get_benchmark_speed(
             .where(
                 or_(
                     and_(
-                        BenchmarkRun.app.in_(("ocabra", "api")), BenchmarkRun.suite == "velocidad"
+                        BenchmarkRun.app.in_(("ocabra", "api")),
+                        BenchmarkRun.suite.in_(("velocidad", "velocidad_embeddings")),
                     ),
                     and_(BenchmarkRun.app.in_(("corrala", "escriba")), BenchmarkRun.suite == "llm"),
                 ),

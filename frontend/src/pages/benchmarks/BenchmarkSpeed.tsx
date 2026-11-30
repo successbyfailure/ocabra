@@ -8,6 +8,8 @@ const CONCURRENCIES = [1, 2, 3, 4]
 const BATCH_METRICS = {
   batch_elapsed_s: { label: "Tiempo total del lote", unit: "s" },
   batch_output_tok_s: { label: "Rendimiento del lote", unit: "tok/s" },
+  batch_tokens_s: { label: "Tokens de embeddings del lote", unit: "tok/s" },
+  batch_items_s: { label: "Vectores del lote", unit: "vec/s" },
   request_time_s: { label: "Suma de latencias", unit: "s" },
   ttft_s_short_p50: { label: "Primer token · entrada corta (p50)", unit: "s" },
   ttft_s_long_p50: { label: "Primer token · entrada larga (p50)", unit: "s" },
@@ -36,8 +38,8 @@ export function BenchmarkSpeed() {
   const [filters, setFilters] = useState({ model: "", host: "", hardware: "", backend: "", suite: "" })
   const [metric, setMetric] = useState<BatchMetric>("batch_elapsed_s")
   const [history, setHistory] = useState(false)
-  const [source, setSource] = useState<"dedicated" | "observed">("dedicated")
-  const chooseSource = (value: "dedicated" | "observed") => {
+  const [source, setSource] = useState<"dedicated" | "embeddings" | "observed">("dedicated")
+  const chooseSource = (value: "dedicated" | "embeddings" | "observed") => {
     setSource(value)
     setFilters({ model: "", host: "", hardware: "", backend: "", suite: "" })
   }
@@ -57,7 +59,8 @@ export function BenchmarkSpeed() {
   }, [offset, retry])
 
   const measurements = useMemo(() => speedObservations(runs), [runs])
-  const sourceRows = measurements.filter(row => source === "dedicated" ? row.suite === "Velocidad" : row.suite !== "Velocidad")
+  const sourceRows = measurements.filter(row => source === "dedicated" ? row.suite === "Velocidad"
+    : source === "embeddings" ? row.suite === "Embeddings" : !["Velocidad", "Embeddings"].includes(row.suite))
   const matched = sourceRows.filter(row => FILTERS.every(([key]) => !filters[key] || row[key] === filters[key]))
   const rows = history ? matched : latestSpeedRows(matched)
   const selectedMetric = BATCH_METRICS[metric]
@@ -70,6 +73,7 @@ export function BenchmarkSpeed() {
         </div>
         <div className="inline-flex rounded-lg border border-border bg-background p-1" role="tablist" aria-label="Origen de la medición">
           <button type="button" role="tab" aria-selected={source === "dedicated"} onClick={() => chooseSource("dedicated")} className={`rounded-md px-3 py-1.5 text-xs ${source === "dedicated" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>Prueba dedicada</button>
+          <button type="button" role="tab" aria-selected={source === "embeddings"} onClick={() => chooseSource("embeddings")} className={`rounded-md px-3 py-1.5 text-xs ${source === "embeddings" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>Embeddings</button>
           <button type="button" role="tab" aria-selected={source === "observed"} onClick={() => chooseSource("observed")} className={`rounded-md px-3 py-1.5 text-xs ${source === "observed" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>Observado en otras pruebas</button>
         </div>
         <div className="flex flex-wrap items-end gap-3">
@@ -84,7 +88,7 @@ export function BenchmarkSpeed() {
               </select>
             </label>
           ))}
-          {source === "dedicated" && <label className="space-y-1 text-xs text-muted-foreground">
+          {source !== "observed" && <label className="space-y-1 text-xs text-muted-foreground">
             <span>Métrica del lote</span>
             <select className={FIELD} value={metric} onChange={event => setMetric(event.target.value as BatchMetric)}>
               {Object.entries(BATCH_METRICS).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}
@@ -105,8 +109,8 @@ export function BenchmarkSpeed() {
               <th scope="col" className="p-3">Backend</th>
               <th scope="col" className="p-3">Host</th>
               <th scope="col" className="p-3">Prueba</th>
-              <th scope="col" className="p-3 text-right">Generación</th>
-              {source === "dedicated" && CONCURRENCIES.map(n => <th key={n} scope="col" className="p-3 text-right" title={selectedMetric.label}>×{n}</th>)}
+              <th scope="col" className="p-3 text-right">{source === "embeddings" ? "Embeddings" : "Generación"}</th>
+              {source !== "observed" && CONCURRENCIES.map(n => <th key={n} scope="col" className="p-3 text-right" title={selectedMetric.label}>×{n}</th>)}
             </tr>
           </thead>
           <tbody>{rows.map(row => {
@@ -133,14 +137,14 @@ export function BenchmarkSpeed() {
                 <td className="p-3">{row.host}</td>
                 <td className="p-3">{row.suite}</td>
                 <td className="p-3 text-right tabular-nums">{format(row.generation, "tok/s")}</td>
-                {source === "dedicated" && CONCURRENCIES.map(n => <td key={n} className="p-3 text-right tabular-nums">{format(row.batches[n]?.[metric], selectedMetric.unit)}</td>)}
+                {source !== "observed" && CONCURRENCIES.map(n => <td key={n} className="p-3 text-right tabular-nums">{format(row.batches[n]?.[metric], selectedMetric.unit)}</td>)}
               </tr>
             )
           })}</tbody>
         </table>
       </div>}
       {!!measurements.length && <p className="border-t border-border px-4 py-3 text-xs text-muted-foreground">
-        {source === "dedicated" ? "×1–×4 mide tiempo total y rendimiento del lote con concurrencia controlada." : "Estas tasas se recogieron durante Corrala o Escriba: sirven como referencia, pero no son directamente equivalentes a la prueba dedicada."}
+        {source === "observed" ? "Estas tasas se recogieron durante Corrala o Escriba: sirven como referencia, pero no son directamente equivalentes a la prueba dedicada." : "×1–×4 mide tiempo total y rendimiento del lote con concurrencia controlada."}
       </p>}
 
       {(loading || error || !rows.length || more) && <div className="space-y-2 border-t border-border p-4 text-sm text-muted-foreground">

@@ -1,4 +1,4 @@
-export type MetricFormat = "number" | "integer" | "percent" | "seconds" | "rate" | "boolean"
+export type MetricFormat = "number" | "integer" | "percent" | "seconds" | "rate" | "items_rate" | "boolean"
 
 export interface BenchmarkMetric {
   key: string
@@ -144,6 +144,10 @@ const PUBLIC_METRICS: Record<string, [string, MetricFormat, ("higher" | "lower")
   prefill_tok_s: ["Prefill efectivo", "rate", "higher"],
   decode_tok_s: ["Generación", "rate", "higher"],
   ttft_s: ["Primer token", "seconds", "lower"],
+  embedding_items_s: ["Vectores", "items_rate", "higher"],
+  embedding_tokens_s: ["Embeddings", "rate", "higher"],
+  embedding_latency_s_p50: ["Latencia p50", "seconds", "lower"],
+  embedding_dimension: ["Dimensión", "integer"],
   strict_prompt_accuracy: ["Strict · prompts", "percent", "higher"],
   strict_instruction_accuracy: ["Strict · instrucciones", "percent", "higher"],
   loose_prompt_accuracy: ["Loose · prompts", "percent", "higher"],
@@ -221,7 +225,7 @@ function parsePublic(
       ]), raw: row }]
     })]
   }
-  if (!Array.isArray(result.samples) || !["speed", "documents", "screen_documents"].includes(String(result.benchmark))) return [summary]
+  if (!Array.isArray(result.samples) || !["speed", "embeddings_speed", "documents", "screen_documents"].includes(String(result.benchmark))) return [summary]
   const batches = Array.isArray(result.parallel_batches) ? result.parallel_batches.flatMap(sample => {
     const row = asRecord(sample)
     if (!row || typeof row.concurrency !== "number") return []
@@ -232,6 +236,9 @@ function parsePublic(
         metric("batch_elapsed_s", "Tiempo del lote", row.batch_elapsed_s, "seconds", "lower"),
         metric("request_time_s", "Suma de latencias", row.request_time_s, "seconds", "lower"),
         metric("batch_output_tok_s", "Generación efectiva del lote", row.batch_output_tok_s, "rate", "higher"),
+        metric("batch_items_s", "Vectores efectivos del lote", row.batch_items_s, "items_rate", "higher"),
+        metric("batch_tokens_s", "Tokens efectivos del lote", row.batch_tokens_s, "rate", "higher"),
+        metric("latency_s_p50", "Latencia p50", row.latency_s_p50, "seconds", "lower"),
         metric("speedup", "Aceleración frente a ×1", row.speedup, "number", "higher"),
         metric("ttft_s_short_p50", "Primer token p50 · entrada corta", row.ttft_s_short_p50, "seconds", "lower"),
         metric("ttft_s_long_p50", "Primer token p50 · entrada larga", row.ttft_s_long_p50, "seconds", "lower"),
@@ -245,13 +252,19 @@ function parsePublic(
   return [summary, ...batches, ...result.samples.flatMap(sample => {
     const row = asRecord(sample)
     if (!row || row.concurrency != null) return []
-    const count = typeof row.prompt_tokens === "number" ? `${row.prompt_tokens} tokens` : String(row.case_id)
+    const count = typeof row.batch_size === "number"
+      ? `Lote de ${row.batch_size}`
+      : typeof row.prompt_tokens === "number" ? `${row.prompt_tokens} tokens` : String(row.case_id)
     return [{ ...summary, scope: typeof row.depth === "number" ? `${count} · profundidad ${Math.round(row.depth * 100)} %` : count,
       metrics: present([
         metric("prefill_tok_s", `Prefill (${row.prefill_source ?? "efectivo"})`, row.prefill_tok_s, "rate", "higher"),
         metric("decode_tok_s", "Generación", row.decode_tok_s, "rate", "higher"),
         metric("ttft_s", "Primer token", row.ttft_s, "seconds", "lower"),
         metric("retrieved", "Recuperado", row.passed, "boolean"),
+        metric("items_s", "Vectores", row.items_s, "items_rate", "higher"),
+        metric("tokens_s", "Embeddings", row.tokens_s, "rate", "higher"),
+        metric("duration_s", "Latencia", row.duration_s, "seconds", "lower"),
+        metric("dimension", "Dimensión", row.dimension, "integer"),
       ]), raw: row }]
   })]
 }
@@ -314,6 +327,7 @@ export function formatMetric(item: BenchmarkMetric): string {
   if (item.format === "percent") return `${(item.value * 100).toFixed(1)}%`
   if (item.format === "seconds") return `${item.value.toFixed(1)} s`
   if (item.format === "rate") return `${item.value.toFixed(1)} tok/s`
+  if (item.format === "items_rate") return `${item.value.toFixed(1)} vec/s`
   if (item.format === "integer") return Math.round(item.value).toLocaleString()
   return Number.isInteger(item.value) ? item.value.toLocaleString() : item.value.toFixed(3)
 }

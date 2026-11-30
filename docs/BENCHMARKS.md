@@ -331,6 +331,14 @@ razonamiento cuantitativo, contexto real, estado conversacional, seguridad
 agéntica y robustez en español. Los casos son deterministas, exigen JSON exacto
 y están versionados como `capacidades-v1`.
 
+La suite **Velocidad de embeddings** (`ocabra/velocidad_embeddings`) es
+independiente de la evaluación de calidad de Escriba. Calienta el modelo,
+mide tres repeticiones con lotes nativos de 1, 8 y 32 textos y después cuatro
+peticiones de ocho textos con concurrencia 1, 2, 3 y 4. Publica vectores/s,
+tokens/s, latencia p50, dimensión y tiempo total del lote. Para comparar CPU y
+GPU deben usarse perfiles del mismo modelo y cuantización; un perfil CPU fija
+`load_overrides.gpu_layers: 0`.
+
 BFCL e IFEval admiten un máximo configurable de 1 a 32 casos simultáneos
 (4 por defecto en el hub), acotado por los slots del modelo en el destino.
 Con capacidad desconocida usan un solo caso. El runner conserva el orden
@@ -348,6 +356,8 @@ Las columnas ×1 a ×4 muestran la métrica de lote elegida. Las tasas
 históricas de Corrala y Escriba proceden de sus propios escenarios y solo
 aparecen en Generación. El hardware procede del intento guardado y la
 interfaz indica cuando el nodo remoto no confirmó sus GPUs.
+La pestaña **Embeddings** usa el mismo histórico con protocolo homogéneo y
+reconoce como CPU los perfiles cuyo snapshot fija `gpu_layers` a cero.
 
 ### Paralelismo y consumo
 

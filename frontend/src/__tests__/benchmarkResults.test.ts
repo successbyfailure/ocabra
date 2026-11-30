@@ -112,6 +112,28 @@ describe("benchmark result adapters", () => {
     expect(formatMetric(ifeval.metrics[0])).toBe("70.0%")
   })
 
+  it("normaliza rendimiento de embeddings por lote y concurrencia", () => {
+    const rows = parseBenchmarkResults({
+      embed: {
+        benchmark: "embeddings_speed", model: "embed", cases: 25,
+        metrics: {
+          embedding_items_s: 120, embedding_tokens_s: 9800,
+          embedding_latency_s_p50: 0.08, embedding_dimension: 1024,
+        },
+        samples: [{ case_id: "batch-8-0", batch_size: 8, items_s: 120, tokens_s: 9800, duration_s: 0.08, dimension: 1024 }],
+        parallel_batches: [{ concurrency: 4, batch_elapsed_s: 0.2, batch_items_s: 160, batch_tokens_s: 13000, latency_s_p50: 0.18 }],
+      },
+    })
+
+    expect(rows.map(row => row.scope)).toEqual([
+      "embeddings_speed · 25 casos", "×4 · paralelo", "Lote de 8",
+    ])
+    expect(formatMetric(rows[0].metrics.find(item => item.key === "embedding_items_s")!)).toBe("120.0 vec/s")
+    expect(Object.fromEntries(rows[1].metrics.map(item => [item.key, item.value]))).toMatchObject({
+      batch_items_s: 160, batch_tokens_s: 13000, latency_s_p50: 0.18,
+    })
+  })
+
   it("exports results together with versions, backend and every observed GPU", () => {
     const run = {
       id: "run-1", app: "ifeval", suite: "quick", revision: "abc", models: ["qwen"],

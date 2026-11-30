@@ -19,6 +19,9 @@ export interface SpeedObservation {
 function hardwareLabel(attempt: BenchmarkAttempt): string {
   const { hardware, provider } = attempt.environment
   if (provider) return "Hardware del proveedor sin informar"
+  const overrides = attempt.environment.model?.snapshot?.loadOverrides
+  const gpuLayers = overrides?.gpuLayers ?? overrides?.gpu_layers
+  if (gpuLayers === 0) return "CPU"
   if (hardware?.source === "hub") return "Hardware remoto sin verificar"
   const cards = (hardware?.gpus ?? []).map(card => {
     const vram = card.totalVramMb ? ` · ${Math.round(card.totalVramMb / 1024)} GB` : ""
@@ -51,12 +54,14 @@ export function speedObservations(runs: BenchmarkRun[]): SpeedObservation[] {
     if (run.scoringIssue || attempt.status !== "completed") return []
     const result = attempt.result ?? run.result[attempt.model]
     if (!result) return []
+    const embeddings = run.app === "ocabra" && run.suite === "velocidad_embeddings"
     const dedicated = ["ocabra", "api"].includes(run.app) && run.suite === "velocidad"
     const legacyKey = run.app === "corrala" ? "decode_tok_s_p50" : "speed_tok_s"
     const rows = parseBenchmarkResults({ [attempt.model]: result })
     const generation = median(rows.flatMap(row => row.metrics.flatMap(metric =>
-      metric.key === (dedicated ? "decode_tok_s" : legacyKey) && typeof metric.value === "number" ? [metric.value] : [],
-    )).slice(0, dedicated ? 1 : undefined))
+      metric.key === (embeddings ? "embedding_tokens_s" : dedicated ? "decode_tok_s" : legacyKey)
+        && typeof metric.value === "number" ? [metric.value] : [],
+    )).slice(0, dedicated || embeddings ? 1 : undefined))
     const batches: SpeedObservation["batches"] = {}
     for (const row of rows) {
       if (typeof row.raw.concurrency !== "number" || !row.scope.startsWith("×")) continue
@@ -70,7 +75,8 @@ export function speedObservations(runs: BenchmarkRun[]): SpeedObservation[] {
     const backend = attempt.environment.model?.backends?.join(" + ") || prefix || "Backend sin informar"
     const host = hostLabel(attempt)
     const hardware = hardwareLabel(attempt)
-    const suite = dedicated ? "Velocidad" : run.app === "corrala" ? "Corrala · histórico" : "Escriba · histórico"
+    const suite = embeddings ? "Embeddings" : dedicated ? "Velocidad"
+      : run.app === "corrala" ? "Corrala · histórico" : "Escriba · histórico"
     const configuration = JSON.stringify([attempt.model, host, hardware, provider?.id ?? backend, suite])
     return [{ key: attempt.id, configuration, model, profile: attempt.model, host, hardware,
       backend, suite, generation, batches, attempt }]

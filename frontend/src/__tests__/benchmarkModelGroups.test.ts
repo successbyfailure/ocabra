@@ -51,6 +51,7 @@ describe("benchmark model groups", () => {
     expect(benchmarkModelGroups(profiles, "ifeval", "quick").map((group) => group.key)).toEqual(["chat"])
     expect(benchmarkModelGroups(profiles, "escriba", "stt").map((group) => group.key)).toEqual(["whisper"])
     expect(benchmarkModelGroups(profiles, "escriba", "embeddings").map((group) => group.key).sort()).toEqual(["embed", "rerank"])
+    expect(benchmarkModelGroups(profiles, "ocabra", "velocidad_embeddings").map((group) => group.key)).toEqual(["embed"])
   })
 
   it("shows the exact source revision when a native backend has no package version", () => {

@@ -26,6 +26,16 @@
         "speed"
       ]
     },
+    "velocidad_embeddings": {
+      "description": "Latencia y rendimiento de embeddings por lote y con concurrencia de ×1 a ×4.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "embeddings_speed"
+      ]
+    },
     "documentos": {
       "description": "Recuperación exacta a tres longitudes y tres profundidades.",
       "result_glob": "results_deployment/results.json",
