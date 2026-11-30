@@ -70,6 +70,17 @@ async def test_compose_runs_only_on_ocabras_own_project_files(argvs):
 
 
 @pytest.mark.asyncio
+async def test_cpu_only_install_recreates_ollama_with_the_cpu_override(argvs, monkeypatch):
+    monkeypatch.setenv("COMPOSE_FILE", "docker-compose.yml:docker-compose.cpu.yml")
+    await ops.run("ollama.recreate", {})
+    files = [argvs[0][i + 1] for i, a in enumerate(argvs[0]) if a == "-f"]
+    assert files == ["/opt/ocabra/docker-compose.yml", "/opt/ocabra/docker-compose.cpu.yml"]
+    monkeypatch.setenv("COMPOSE_FILE", "docker-compose.yml:/etc/evil.yml")
+    await ops.run("ollama.recreate", {})
+    assert [a for a in argvs[1] if a.endswith(".yml")] == ["/opt/ocabra/docker-compose.yml"]
+
+
+@pytest.mark.asyncio
 async def test_uses_build_answers_only_the_boolean(monkeypatch):
     """The api used to read `compose config` itself: every service's secrets."""
     config = {

@@ -96,6 +96,9 @@ def test_the_updater_script_is_valid_shell_and_does_the_steps():
     )
     assert '"0.96.0"' in script  # waits for /health to report the new version
     assert "rollback" in script
+    # hw-monitor moves only on nodes installed on its published image.
+    assert "set_env OCABRA_HW_MONITOR_IMAGE ghcr.io/successbyfailure/ocabra-hw-monitor:0.96.0" in script
+    assert script.count("^OCABRA_HW_MONITOR_IMAGE=.") == 2
 
 
 def _app(inflight: int = 0):

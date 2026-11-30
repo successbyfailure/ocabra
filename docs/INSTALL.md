@@ -99,6 +99,7 @@ script prints it at the end). The API is at `http://localhost:8484/v1`
 | `--images` | Always the published images of this checkout's version. |
 | `--build` | Always build `api` and `frontend` from the checkout. |
 | `--with-services` | Also the optional services whose sources exist. |
+| `--cpu` | No NVIDIA GPU: see [Without a GPU](#without-an-nvidia-gpu). |
 | `--yes` | No questions: defaults, and a generated admin password. |
 
 What `setup.sh` does, in order:
@@ -142,6 +143,28 @@ The api applies the database migrations itself on every start
 **Back up `.env`.** `OCABRA_SECRETS_KEY` encrypts the secrets stored in the
 database (federation keys, MCP credentials); it lives only in `.env`, and
 without it they cannot be read.
+
+## Without an NVIDIA GPU
+
+`bash setup.sh --cpu` installs oCabra on a machine without an NVIDIA GPU;
+models run in system RAM, many times slower than on a GPU. Useful for small
+models (up to ~8B at Q4), embeddings and testing.
+
+- It skips the driver and GPU checks and writes
+  `COMPOSE_FILE=docker-compose.yml:docker-compose.cpu.yml` to `.env`, so every
+  `docker compose` in the folder (and docker-agent's) drops the GPU requests
+  of api, ollama and hw-monitor. Thermal cap and throttle are disabled.
+- **llama.cpp is compiled for CPU** when installed from Backends: the
+  published build is linked to CUDA and cannot start without the driver, so
+  the installer builds from source with `ENABLE_CUDA=OFF` (a few minutes).
+- hw-monitor runs without GPUs (CPU power and temperature only).
+- In **Get models** fit is judged against free RAM, and the install dialog
+  places the model on the CPU.
+- The optional services (`--with-services`) need a GPU and are refused.
+
+To move such an install to a GPU later, remove the `COMPOSE_FILE` line from
+`.env` and re-run `setup.sh` (without `--cpu`); reinstall llama.cpp from
+Backends to get the CUDA build.
 
 ## Windows 11 / WSL2
 
@@ -241,6 +264,7 @@ read-only, and `checkpoints/` read-write).
 |-------|------|-------|
 | `ocabra-api:slim` (default, `backend/Dockerfile.slim`) | ~3.2 GB | `python:3.11-slim-bookworm` + CUDA 13 compiler; no backends (`BACKENDS_FAT_IMAGE=false`). |
 | `ghcr.io/successbyfailure/ocabra-api:X.Y.Z` | ~3.2 GB | The same image, published per release (see [Updating](#updating)). |
+| `ghcr.io/successbyfailure/ocabra-hw-monitor:X.Y.Z` | ~150 MB | hw-monitor, published since 0.162.0 (`OCABRA_HW_MONITOR_IMAGE`; built locally when unset). |
 | `ocabra-api:fat` (`backend/Dockerfile` + `docker-compose.fat.yml`) | tens of GB | Legacy: every backend baked into the image. Kept as a rollback; not needed any more, since every backend installs on slim. |
 | `ghcr.io/successbyfailure/ocabra-node:X.Y.Z` (`backend/Dockerfile.node`) | ~2.3 GB | Self-contained node for rented GPUs (see [Federation](#federation-and-cloud-nodes)). |
 

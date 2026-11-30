@@ -218,3 +218,12 @@ def _pin_autoload_sin_retraso(monkeypatch):
     from ocabra.config import settings
 
     monkeypatch.setattr(settings, "pin_autoload_delay_s", 0)
+
+
+@pytest.fixture(autouse=True)
+def _assume_nvidia_driver(monkeypatch):
+    """Tests model a GPU node unless they say otherwise: whether the machine
+    running them has ``libcuda.so.1`` must not change what they check."""
+    from ocabra.core import backend_installer
+
+    monkeypatch.setattr(backend_installer, "cuda_driver_available", lambda: True)

@@ -59,6 +59,22 @@ METADATA_SCHEMA_VERSION = 1
 INSTALL_LOG_MAX_LINES = 500
 
 
+#: Backends whose published (OCI) build is CUDA-linked: useless without a driver.
+CUDA_PREBUILT = frozenset({"llama_cpp", "llamacpp_mks"})
+
+
+def cuda_driver_available() -> bool:
+    """True when the NVIDIA driver library is loadable here (``libcuda.so.1``,
+    mounted by the NVIDIA container runtime). False on a CPU-only install."""
+    import ctypes
+
+    try:
+        ctypes.CDLL("libcuda.so.1")
+    except OSError:
+        return False
+    return True
+
+
 class BackendInstallStatus(StrEnum):
     """Lifecycle status of a modular backend install."""
 
@@ -438,6 +454,17 @@ class BackendInstaller:
                     use_oci = method == "oci"
                     if method == "auto":
                         use_oci = await self._oci_available(backend_type)
+                    if use_oci and method == "auto" and backend_type in CUDA_PREBUILT:
+                        if not cuda_driver_available():
+                            # The published build links libcuda: on a node
+                            # without an NVIDIA GPU it cannot start. Build
+                            # the CPU version instead of downloading it.
+                            self._log(
+                                backend_type,
+                                "No NVIDIA driver here (libcuda.so.1): building the CPU "
+                                "version from source instead of the CUDA prebuilt",
+                            )
+                            use_oci = False
                     if use_oci:
                         failed = False
                         async for state in self._install_from_oci(backend_type, backend, spec):
@@ -1222,6 +1249,10 @@ class BackendInstaller:
             "BIN_DIR": str(bin_dir),
             "DEBIAN_FRONTEND": "noninteractive",
         }
+        if not cuda_driver_available():
+            # install_llama_cpp.sh builds for CUDA by default; without the
+            # driver that binary cannot even start (libcuda.so.1).
+            env["ENABLE_CUDA"] = os.environ.get("ENABLE_CUDA") or "OFF"
         await self._run_subprocess(
             backend_type,
             ["bash", str(script_path)],

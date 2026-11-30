@@ -126,6 +126,33 @@ def test_sin_proyeccion_lo_dice_en_vez_de_no_cabe():
     assert plan.warnings == [au.PROJECTION_UNAVAILABLE]
 
 
+def test_sin_proyeccion_planifica_con_la_formula():
+    # Qwen3-8B-like dense GGUF (36 layers, 8 KV heads × 128) of 5 GB: fits a
+    # 12 GB card; without llama-fit-params the plan comes from vram_planner.
+    from ocabra.core.vram_planner import ModelArch
+
+    arch = ModelArch(36, 8, 128, 128, context_length=40960)
+    state = SimpleNamespace(
+        backend_model_id="m", extra_config={"llama_cpp": {"model_path": "/m.gguf"}}
+    )
+    budgets = [au.GpuBudget(0, "NVIDIA GeForce RTX 3060", 11000, 11000)]
+    with (
+        patch.object(au, "gpu_budgets", return_value=budgets),
+        patch("ocabra.core.vram_planner.arch_from_gguf", return_value=arch),
+        patch("ocabra.core.host_memory.file_mb", return_value=5000),
+        _with_ram(64000),
+    ):
+        import asyncio
+
+        plan = asyncio.get_event_loop().run_until_complete(
+            au.plan_setup(None, _NoFit(), state, gpus=[0], allow_cpu=False)
+        )
+    (rung,) = plan.rungs
+    assert rung.context == 40960 and rung.gpus == [0]
+    assert plan.warnings[0] == au.PROJECTION_ESTIMATED
+    assert rung.vram_by_gpu[0] < 11000
+
+
 def test_offload_no_pasa_de_la_ram_libre():
     # 15 GB de MoE en una 1660: hace falta dejar ~13 GB de expertos en RAM.
     backend = _Backend(weights=15000, kv_per_1k=20, compute=500, expert=450)
@@ -300,3 +327,17 @@ def test_gpu_por_defecto_inexistente_cae_en_la_de_mas_vram():
     assert pick_default_gpu_index(0, {0: 12288, 1: 24576}) == 0
     assert pick_default_gpu_index(5, {0: 12288, 1: 24576, 2: 24576}) == 1
     assert pick_default_gpu_index(1, {}) is None
+
+
+def test_cuda_driver_available_lee_libcuda(monkeypatch):
+    import ctypes
+
+    from ocabra.core import backend_installer as bi
+
+    monkeypatch.undo()  # the real function, not the conftest stand-in
+
+    def _missing(name):
+        raise OSError(name)
+
+    monkeypatch.setattr(ctypes, "CDLL", _missing)
+    assert bi.cuda_driver_available() is False

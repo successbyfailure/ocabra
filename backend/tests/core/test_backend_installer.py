@@ -1247,3 +1247,60 @@ async def test_backends_api_counts_loaded_models_once_per_canonical_id():
         )
     )
     assert await _loaded_by_backend(request) == {"llamacpp_mks": 2, "piper": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cuda", [True, False])
+async def test_llama_cpp_without_nvidia_driver_builds_cpu_from_source(
+    worker_pool: WorkerPool, backends_dir: Path, monkeypatch: pytest.MonkeyPatch, cuda: bool
+) -> None:
+    """The published llama.cpp links libcuda: on a CPU-only node «auto» must
+    build from source (with ENABLE_CUDA=OFF) instead of downloading it."""
+    from ocabra.core import backend_installer as bi
+
+    inst = BackendInstaller(
+        backends_dir=backends_dir,
+        worker_pool=worker_pool,
+        backend_registry={"llama_cpp": _InstallableMockBackend()},
+    )
+    await inst.start()
+    used: list[str] = []
+
+    async def _from(kind: str):
+        async def gen(self, backend_type, backend, spec):  # noqa: ANN001
+            used.append(kind)
+            state = self._states[backend_type]
+            state.install_status = BackendInstallStatus.INSTALLED
+            yield state
+
+        return gen
+
+    monkeypatch.setattr(bi, "cuda_driver_available", lambda: cuda)
+    monkeypatch.setattr(BackendInstaller, "_oci_available", AsyncMock(return_value=True))
+    monkeypatch.setattr(BackendInstaller, "_install_from_oci", await _from("oci"))
+    monkeypatch.setattr(BackendInstaller, "_install_from_source", await _from("source"))
+    await _collect_states(inst.install("llama_cpp", method="auto"))
+    assert used == (["oci"] if cuda else ["source"])
+
+
+@pytest.mark.asyncio
+async def test_post_install_script_gets_enable_cuda_off_without_driver(
+    installer: BackendInstaller, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ocabra.core import backend_installer as bi
+
+    seen: dict[str, str] = {}
+
+    async def _fake_run(self, backend_type, argv, *, cwd=None, env=None):  # noqa: ANN001
+        seen.update(env or {})
+
+    script = tmp_path / "s.sh"
+    script.write_text("true\n")
+    monkeypatch.delenv("ENABLE_CUDA", raising=False)
+    monkeypatch.setattr(bi, "cuda_driver_available", lambda: False)
+    monkeypatch.setattr(BackendInstaller, "_run_subprocess", _fake_run)
+    await installer._run_post_install_script(
+        "mock", str(script), target_dir=tmp_path, venv_dir=None, python_bin=None,
+        src_dir=None, bin_dir=tmp_path,
+    )
+    assert seen["ENABLE_CUDA"] == "OFF"

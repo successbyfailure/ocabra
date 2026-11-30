@@ -56,7 +56,6 @@ export const REMOTE_HIDDEN_ROUTES = new Set([
   "/groups",
   "/api-keys",
   "/sessions",
-  "/settings",
 ])
 
 // El enrutado al nodo remoto ya no se hace parcheando ``window.fetch`` /

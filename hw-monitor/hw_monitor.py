@@ -11,7 +11,6 @@ import contextlib
 import json
 import os
 import signal
-import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -453,15 +452,17 @@ async def _apply_thermal_caps(r, gpu_states: list[dict], throttled: dict[int, tu
 
 
 async def main() -> None:
-    # Init pynvml — GPUs are essential
+    # Init pynvml. Without an NVIDIA GPU (a CPU-only install) keep running
+    # with no GPUs: CPU power/temperature and the heartbeat the api and the
+    # compose healthcheck wait for still matter. It used to exit, and the
+    # container restarted forever.
     try:
         pynvml.nvmlInit()
+        gpu_count = pynvml.nvmlDeviceGetCount()
+        logger.info("nvml_initialized", gpu_count=gpu_count)
     except pynvml.NVMLError as exc:
-        logger.error("nvml_init_failed", error=str(exc))
-        sys.exit(1)
-
-    gpu_count = pynvml.nvmlDeviceGetCount()
-    logger.info("nvml_initialized", gpu_count=gpu_count)
+        gpu_count = 0
+        logger.warning("nvml_unavailable_cpu_only", error=str(exc))
 
     # CPU sensor probing
     rapl_ok = _rapl_available()

@@ -26,7 +26,6 @@ const ApiKeys = lazy(() => import("@/pages/ApiKeys").then((m) => ({ default: m.A
 const Logs = lazy(() => import("@/pages/Logs").then((m) => ({ default: m.Logs })))
 const Sessions = lazy(() => import("@/pages/Sessions").then((m) => ({ default: m.Sessions })))
 const Routers = lazy(() => import("@/pages/Routers").then((m) => ({ default: m.Routers })))
-const Profiles = lazy(() => import("@/pages/Profiles").then((m) => ({ default: m.Profiles })))
 const Services = lazy(() => import("@/pages/Services").then((m) => ({ default: m.Services })))
 const Batches = lazy(() => import("@/pages/Batches").then((m) => ({ default: m.Batches })))
 const Benchmarks = lazy(() => import("@/pages/Benchmarks").then((m) => ({ default: m.Benchmarks })))
@@ -124,14 +123,8 @@ export default function App() {
                       </ProtectedRoute>
                     }
                   />
-                  <Route
-                    path="/profiles"
-                    element={
-                      <ProtectedRoute minRole="model_manager">
-                        <Profiles />
-                      </ProtectedRoute>
-                    }
-                  />
+                  {/* Profiles are managed from each model's card (2026-11-30). */}
+                  <Route path="/profiles" element={<Navigate to="/models" replace />} />
                   <Route
                     path="/routers"
                     element={

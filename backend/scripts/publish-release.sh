@@ -9,7 +9,7 @@
 #    match APP_VERSION and frontend/package.json at that commit.
 # 2. Builds from a clean worktree of the tag (never the working tree: other
 #    sessions' uncommitted work must not end up in a release).
-# 3. Pushes ghcr.io/<owner>/ocabra-{api,frontend,node}:X.Y.Z and :latest with
+# 3. Pushes ghcr.io/<owner>/ocabra-{api,frontend,hw-monitor,node}:X.Y.Z and :latest with
 #    `gh auth token` (needs write:packages), then creates/updates the GitHub
 #    release with that version's changelog section.
 #
@@ -57,6 +57,7 @@ publish() {  # name context dockerfile
 
 publish ocabra-api "$wt/backend" "$wt/backend/Dockerfile.slim"
 publish ocabra-frontend "$wt/frontend" "$wt/frontend/Dockerfile"
+publish ocabra-hw-monitor "$wt/hw-monitor" "$wt/hw-monitor/Dockerfile"
 [ "$build_node" = 1 ] && publish ocabra-node "$wt/backend" "$wt/backend/Dockerfile.node"
 
 notes="$(mktemp)"

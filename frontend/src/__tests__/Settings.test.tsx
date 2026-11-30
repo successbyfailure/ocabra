@@ -215,4 +215,21 @@ describe("Settings", () => {
     expect(await screen.findByText("agents-page", {}, { timeout: 3000 })).toBeTruthy()
     expect(screen.getByRole("tab", { name: /MCP Servers/ })).toBeTruthy()
   })
+
+  it("on a remote node shows only agents, MCP and OpenAI compat", async () => {
+    useAuthStore.setState({ hasRole: () => true } as never)
+    sessionStorage.setItem("ocabra.remoteNode", JSON.stringify({ id: "n1", name: "Mapache" }))
+    try {
+      render(
+        <MemoryRouter initialEntries={["/settings"]}>
+          <Settings />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByText("agents-page", {}, { timeout: 3000 })).toBeTruthy()
+      expect(screen.queryByRole("tab", { name: /General/ })).toBeNull()
+      expect(screen.getByRole("tab", { name: /OpenAI Compat/ })).toBeTruthy()
+    } finally {
+      sessionStorage.removeItem("ocabra.remoteNode")
+    }
+  })
 })

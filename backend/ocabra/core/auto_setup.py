@@ -91,6 +91,12 @@ class SetupPlan:
         }
 
 
+PROJECTION_ESTIMATED = (
+    "Peldaños calculados con la estimación de oCabra porque falta llama-fit-params "
+    "(menos exacta: deja margen). Reinstala llama.cpp desde Backends para la proyección "
+    "real y pulsa «Configurar automáticamente» en el editor."
+)
+
 PROJECTION_UNAVAILABLE = (
     "No se pudo proyectar la memoria (falta llama-fit-params en el backend de llama.cpp): "
     "no se han creado peldaños. Reinstala llama.cpp desde Backends y pulsa «Configurar "
@@ -234,14 +240,64 @@ class _Projector:
         extra.pop("_runtime", None)
         proj = await self._backend.project_memory(self._state.backend_model_id, gpus, extra)
         if proj is None:
+            # No llama-fit-params (a source build where it did not compile):
+            # plan with the formula estimate instead of planning nothing.
             self.unavailable = True
-            return None
+            proj = formula_projection(gpus, section)
+            if proj is None:
+                return None
         if self.host_limit_mb is not None:
             need = int(self.ram_need(int(proj.get("host_mb") or 0)))
             if need > self.host_limit_mb:
                 self.hit_ram_limit = True
                 return {**proj, "over_ram": True}
         return proj
+
+
+def formula_projection(gpus: list[int], section: dict[str, Any]) -> dict | None:
+    """``llama-fit-params``-shaped projection from oCabra's own estimate
+    (``vram_planner``): GGUF header + file size + KV per token. Less exact
+    (no compute buffers measured, MTP and vision approximated), so plans made
+    with it carry a warning. ``None`` without a readable GGUF.
+    """
+    from ocabra.core import host_memory
+    from ocabra.core import vram_planner as vp
+
+    path = section.get("model_path")
+    arch = vp.arch_from_gguf(path) if path else None
+    file_mb = host_memory.file_mb(path) if path else 0
+    if arch is None or not file_mb:
+        return None
+    layers = max(1, int(arch.layers or 1))
+    raw_layers = section.get("gpu_layers")
+    gpu_layers = None if raw_layers is None or int(raw_layers) >= layers else int(raw_layers)
+    if not gpus or gpu_layers == 0:
+        return {"vram_by_gpu": {}, "estimated_vram_mb": 0, "host_mb": int(file_mb)}
+    n_cpu_moe = int(section["n_cpu_moe"]) if section.get("n_cpu_moe") else None
+    kv_bytes = vp.kv_dtype_bytes_for_cache_type(section.get("cache_type_k") or "q8_0")
+    total = vp.plan_llama_cpp_vram_mb(
+        arch,
+        file_mb,
+        int(section.get("ctx_size") or 4096),
+        gpu_layers=gpu_layers,
+        kv_dtype_bytes=kv_bytes,
+        parallel_slots=int(section.get("parallel_slots") or 1),
+        n_cpu_moe=n_cpu_moe,
+    )
+    offloaded = layers if gpu_layers is None else gpu_layers
+    host = file_mb * (1 - offloaded / layers) + vp.moe_cpu_weights_mb(
+        file_mb, layers, offloaded, n_cpu_moe, expert_mb_by_layer=arch.expert_mb_by_layer
+    )
+    split = [float(x) for x in (section.get("tensor_split") or [])] or [1.0] * len(gpus)
+    if len(split) != len(gpus) or sum(split) <= 0:
+        split = [1.0] * len(gpus)
+    per_gpu = {g: int(total * w / sum(split)) for g, w in zip(gpus, split, strict=True)}
+    return {
+        "vram_by_gpu": per_gpu,
+        "estimated_vram_mb": int(total),
+        "host_mb": int(host),
+        "source": "formula",
+    }
 
 
 def _fits(projection: dict | None, budgets: dict[int, int]) -> bool:
@@ -461,6 +517,7 @@ async def plan_setup(
 
     mem = host_memory.read_host_memory() if allow_cpu else None
     ram_limit = max(0, int(mem["available_mb"]) - host_memory.RAM_MARGIN_MB) if mem else None
+    project = _Projector(backend, state)
     plan = await _plan_setup(
         model_manager,
         backend,
@@ -469,7 +526,10 @@ async def plan_setup(
         allow_cpu=allow_cpu,
         ram_limit_mb=ram_limit,
         ram_need=ram_need,
+        project=project,
     )
+    if project.unavailable and plan.rungs:
+        plan.warnings.insert(0, PROJECTION_ESTIMATED)
     warn_ram(plan, mlock=mlock, model_file_mb=model_file_mb, lookup_mb=lookup_mb)
     return plan
 
@@ -483,6 +543,7 @@ async def _plan_setup(
     allow_cpu: bool,
     ram_limit_mb: int | None = None,
     ram_need: Any = None,
+    project: _Projector | None = None,
 ) -> SetupPlan:
     from ocabra.core import vram_planner as vp
 
@@ -490,7 +551,7 @@ async def _plan_setup(
     budgets_list = await gpu_budgets(model_manager, list(gpus))
     plan.budgets = budgets_list
     budgets = {b.index: b.budget_mb for b in budgets_list}
-    project = _Projector(backend, state)
+    project = project or _Projector(backend, state)
     project.offload_limit_mb = ram_limit_mb
     if ram_need is not None:
         project.ram_need = ram_need
@@ -530,12 +591,14 @@ async def _plan_setup(
     single_ctx, single_place, single_proj = await _fit_on(
         project, [big], budgets, native, layers=layers, moe=moe, allow_cpu=False, mode=mode
     )
-    if project.unavailable:
-        # Without llama-fit-params every projection is None and the plan
-        # would read as «does not fit anywhere»: the model kept its native
-        # context with every layer on the GPU and failed at first load.
-        plan.warnings.append(PROJECTION_UNAVAILABLE)
-        return plan
+    if project.unavailable and single_proj is None and not single_ctx:
+        # Neither llama-fit-params nor a readable GGUF for the formula: the
+        # plan would read as «does not fit anywhere» and the model kept its
+        # native context with every layer on the GPU, failing at first load.
+        probe = await project([big], {"ctx_size": MIN_CONTEXT, "gpu_layers": 999})
+        if probe is None:
+            plan.warnings.append(PROJECTION_UNAVAILABLE)
+            return plan
     if single_ctx:
         plan.rungs.append(
             Rung(

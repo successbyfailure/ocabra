@@ -800,6 +800,61 @@ def _resolve_multi_gpu_row(
     )
 
 
+def _runs_on_cpu(placement: dict[str, Any]) -> bool:
+    """The preset keeps every layer in RAM (``gpu_layers: 0``), or this node
+    has no NVIDIA driver at all (setup.sh --cpu)."""
+    from ocabra.core.backend_installer import cuda_driver_available
+
+    raw = placement.get("gpu_layers")
+    try:
+        if raw is not None and int(raw) <= 0:
+            return True
+    except (TypeError, ValueError):
+        pass
+    return not cuda_driver_available()
+
+
+def _resolve_cpu_row(
+    ctx: _PlanContext,
+    preset: Any,
+    *,
+    effective_parallelism: int,
+    parallelism_warning: str | None,
+    placement: dict[str, Any],
+    offload: _Offload | None,
+) -> dict[str, Any]:
+    """A preset that runs entirely in RAM: no GPU to plan against, so it
+    "fits" with its context capped by the model and the policy. Planning it
+    against GPUs said «does not fit» for every CPU preset, and a CPU-only
+    node could not serve any model (2026-11-30). RAM is checked when the
+    preset is written (auto_setup) and by the load itself."""
+    if preset.context_mode == "max" or not preset.context_tokens:
+        effective = int(ctx.model_max or 32768)
+    else:
+        effective = int(preset.context_tokens)
+    warnings: list[str] = []
+    if ctx.model_max is not None and effective > ctx.model_max:
+        effective = int(ctx.model_max)
+    if ctx.policy_max is not None and effective > ctx.policy_max:
+        effective = int(ctx.policy_max)
+    if parallelism_warning:
+        warnings.append(parallelism_warning)
+    return _resolved_row(
+        ctx,
+        preset,
+        effective=effective,
+        hardware_max=effective,
+        warnings=warnings,
+        fits=effective > 0,
+        effective_parallelism=effective_parallelism,
+        target_gpus=[],
+        footprint_gpus=[],
+        kv_bytes=kv_dtype_for(ctx.backend, preset.kv_cache_dtype)[0],
+        placement=placement,
+        offload=offload,
+    )
+
+
 def _resolve_single_gpu_row(
     ctx: _PlanContext,
     preset: Any,
@@ -1035,6 +1090,10 @@ async def resolve_profile_runtime_capacities(
             "offload": offload,
         }
         requested_gpus = list(preset.preferred_gpus or [])
+
+        if ctx.placement_aware and _runs_on_cpu(placement):
+            rows.append(_resolve_cpu_row(ctx, preset, **common))
+            continue
 
         spread: list[int] | None = None
         if preset.placement_policy == "forced" and len(requested_gpus) > 1:

@@ -1,0 +1,15 @@
+# CPU-only install (no NVIDIA GPU): drops the GPU requests, which Docker
+# refuses without the NVIDIA runtime. `bash setup.sh --cpu` selects it by
+# writing COMPOSE_FILE=docker-compose.yml:docker-compose.cpu.yml in .env, so
+# every `docker compose` in this folder (and docker-agent's) uses both files.
+#
+# Models then run in RAM: llama.cpp is built for CPU when installed from
+# Backends (the published build needs CUDA); hw-monitor reports no GPUs.
+# The optional services (ComfyUI, TRELLIS.2…) need a GPU and stay off.
+services:
+  api:
+    gpus: !reset []
+  hw-monitor:
+    gpus: !reset []
+  ollama:
+    gpus: !reset []

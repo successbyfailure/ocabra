@@ -38,7 +38,7 @@ export function ConfigOverrides({ onReset }: { onReset?: () => void }) {
     setBusy(row.key)
     try {
       const out = await api.config.resetOverride(row.key)
-      toast.success(`${row.key}: ahora ${show(out.value)} (${out.source === "env" ? ".env" : "por defecto"})`)
+      toast.success(`${row.key}: ahora ${show(out.value)} (${out.source === "env" ? "del entorno" : "por defecto"})`)
       await load()
       onReset?.()
     } catch (err) {
@@ -55,7 +55,8 @@ export function ConfigOverrides({ onReset }: { onReset?: () => void }) {
       </h2>
       <p className="text-xs text-muted-foreground">
         Lo guardado aquí, en Backends o en Federación queda en la base de datos y gana a <code>.env</code> en cada
-        arranque. «Restablecer» lo olvida y vuelve a aplicar el valor de <code>.env</code> o el por defecto. Referencia
+        arranque. «Restablecer» lo olvida y vuelve a aplicar el del entorno (<code>.env</code> o
+        <code>docker-compose.yml</code>) o el por defecto. Referencia
         de todas las variables: <code>docs/CONFIG.md</code>.
       </p>
       {rows.length === 0 ? (
@@ -81,7 +82,7 @@ export function ConfigOverrides({ onReset }: { onReset?: () => void }) {
                     <td className="py-1.5 pr-3 font-mono text-xs text-foreground">{show(row.value)}</td>
                     <td className="py-1.5 pr-3 font-mono text-xs text-muted-foreground">
                       {show(row.fallback)}{" "}
-                      <span className="font-sans">({row.fallbackSource === "env" ? ".env" : "defecto"})</span>
+                      <span className="font-sans">({row.fallbackSource === "env" ? "entorno" : "defecto"})</span>
                       {same && <span className="font-sans text-emerald-400"> · igual</span>}
                     </td>
                     <td className="py-1.5 pr-3 text-xs text-muted-foreground">{row.location}</td>

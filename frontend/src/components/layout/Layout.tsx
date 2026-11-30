@@ -87,7 +87,7 @@ export function Layout({ children }: LayoutProps) {
         />
         {remote && REMOTE_HIDDEN_ROUTES.has(location.pathname) ? (
           <div className="mt-6 rounded-lg border border-dashed border-border px-6 py-10 text-center text-sm text-muted-foreground">
-            Esta sección no está disponible en un nodo remoto: usuarios, grupos, claves, ajustes y
+            Esta sección no está disponible en un nodo remoto: usuarios, grupos, claves y
             federación los decide cada servidor.
           </div>
         ) : (

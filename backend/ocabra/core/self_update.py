@@ -218,6 +218,7 @@ def updater_script(dep: Deployment, version: str, current: str, health_tries: in
     """Shell run by the updater container (in the project folder)."""
     api_new = image_for("api", version)
     front_new = image_for("frontend", version)
+    hw_new = image_for("hw-monitor", version)
     files = " ".join(f"-f {shlex.quote(f)}" for f in dep.config_files)
     compose = f"docker compose -p {shlex.quote(dep.project or 'ocabra')} {files}".strip()
     services = shlex.quote(" ".join(dep.services))
@@ -251,6 +252,11 @@ fi
 cp -p .env .env.before-update 2>/dev/null || true
 set_env OCABRA_API_IMAGE {shlex.quote(api_new)}
 set_env OCABRA_FRONTEND_IMAGE {shlex.quote(front_new)}
+# hw-monitor is published since 0.162.0: only nodes installed on its image
+# (setup.sh writes the line) move it; the rest keep building their own.
+if grep -q '^OCABRA_HW_MONITOR_IMAGE=.' .env; then
+  set_env OCABRA_HW_MONITOR_IMAGE {shlex.quote(hw_new)}
+fi
 # docker-agent (the container that holds the Docker socket and launched this
 # updater) uses the api image too, so it is pulled and recreated with it when
 # the checked-out docker-compose.yml defines it. Asked of the compose file in
@@ -260,6 +266,9 @@ with_agent() {{
   svc={services}
   if {compose} config --services 2>/dev/null | grep -qx docker-agent; then
     case " $svc " in *" docker-agent "*) ;; *) svc="$svc docker-agent" ;; esac
+  fi
+  if grep -q '^OCABRA_HW_MONITOR_IMAGE=.' .env 2>/dev/null; then
+    case " $svc " in *" hw-monitor "*) ;; *) svc="$svc hw-monitor" ;; esac
   fi
   echo "$svc"
 }}

@@ -3086,12 +3086,19 @@ class ModelManager:
                     state, backend
                 )
 
-                bitnet_cpu_only = (
-                    state.backend_type == "bitnet" and self._resolve_bitnet_gpu_layers(state) <= 0
+                # A node with no NVIDIA driver (setup.sh --cpu) runs llama.cpp
+                # and BitNet in RAM whatever the config says: their GPU
+                # admission asked for VRAM that does not exist and refused
+                # every load («Need 3018 MB VRAM; total free 0 MB»).
+                from ocabra.core.backend_installer import cuda_driver_available
+
+                no_gpu_node = not cuda_driver_available()
+                bitnet_cpu_only = state.backend_type == "bitnet" and (
+                    no_gpu_node or self._resolve_bitnet_gpu_layers(state) <= 0
                 )
-                llama_cpp_cpu_only = (
-                    is_llama_cpp_family(state.backend_type)
-                    and resolve_llama_cpp_gpu_layers(state, settings.llama_cpp_gpu_layers) <= 0
+                llama_cpp_cpu_only = is_llama_cpp_family(state.backend_type) and (
+                    no_gpu_node
+                    or resolve_llama_cpp_gpu_layers(state, settings.llama_cpp_gpu_layers) <= 0
                 )
                 gpu_managed = (
                     state.backend_type != "ollama"

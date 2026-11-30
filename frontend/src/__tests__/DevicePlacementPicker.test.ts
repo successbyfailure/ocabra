@@ -37,3 +37,19 @@ describe("assessPlacement", () => {
     expect(assessPlacement(null, RTX, [1], false).verdict).toBe("unknown")
   })
 })
+
+describe("CPU-only server", () => {
+  const budget = { gpus: [], ramTotalMb: 32768, ramAvailableMb: 20480 }
+  it("judges fit against RAM and picks the default when it fits", async () => {
+    const { variantFit, pickBestVariant } = await import("@/components/explore/DevicePlacementPicker")
+    expect(variantFit(5, [], budget)).toBe("ram")
+    expect(variantFit(40, [], budget)).toBe("too_big")
+    const variants = [
+      { id: "big", sizeGb: 30 },
+      { id: "def", sizeGb: 5, isDefault: true },
+      { id: "mid", sizeGb: 12 },
+    ]
+    expect(pickBestVariant(variants, [], budget)).toBe("def")
+    expect(pickBestVariant([{ id: "a", sizeGb: 30, isDefault: true }, { id: "b", sizeGb: 12 }], [], budget)).toBe("b")
+  })
+})

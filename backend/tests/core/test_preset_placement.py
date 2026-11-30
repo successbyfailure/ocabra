@@ -870,3 +870,23 @@ def test_admission_estimate_subtracts_moe_experts_on_cpu() -> None:
     full = vp.plan_llama_cpp_vram_mb(arch, 20000, 32768)
     moe = vp.plan_llama_cpp_vram_mb(arch, 20000, 32768, n_cpu_moe=20)
     assert full - moe == pytest.approx(20000 * 20 / 40 * vp.MOE_EXPERT_WEIGHT_SHARE, abs=2)
+
+
+@pytest.mark.asyncio
+async def test_cpu_preset_fits_without_planning_against_gpus(monkeypatch):
+    """`gpu_layers: 0` (auto-setup's CPU rung) runs in RAM: planned against
+    the GPUs it never fitted and a CPU-only node served nothing."""
+    (row,) = await _resolve(monkeypatch, [
+        _cap_preset("cpu", tokens=32_768, placement={"gpu_layers": 0}),
+    ], weights_mb=900_000)  # far bigger than any GPU: irrelevant on CPU
+    assert row["fits"] is True and row["target_gpus"] == []
+    assert row["effective_context"] == 32_768 and row["runtime_key"]
+
+
+@pytest.mark.asyncio
+async def test_on_a_node_without_driver_every_llama_preset_runs_on_cpu(monkeypatch):
+    from ocabra.core import backend_installer
+
+    monkeypatch.setattr(backend_installer, "cuda_driver_available", lambda: False)
+    (row,) = await _resolve(monkeypatch, [_cap_preset("normal", gpus=[1], policy="forced")])
+    assert row["fits"] is True and row["target_gpus"] == []

@@ -131,8 +131,14 @@ export function variantFit(
   gpus: GpuLike[],
   budget?: PlacementBudget | null,
 ): VariantFit {
-  if (!sizeGb || gpus.length === 0) return "unknown"
+  if (!sizeGb) return "unknown"
   const need = neededMb(sizeGb)
+  if (gpus.length === 0) {
+    // CPU-only server: everything runs in RAM.
+    const ram = ramCapacityMb(budget)
+    if (ram === null) return "unknown"
+    return need <= ram ? "ram" : "too_big"
+  }
   const caps = gpus.map((g) => gpuCapacityMb(g, budget))
   if (need <= Math.max(...caps)) return "gpu"
   const sum = caps.reduce((a, b) => a + b, 0)
@@ -174,8 +180,18 @@ export function pickBestVariant(
   budget?: PlacementBudget | null,
 ): string | null {
   const known = variants.filter((v) => v.eligible !== false && v.sizeGb && v.sizeGb > 0)
-  if (known.length === 0 || gpus.length === 0) return null
+  if (known.length === 0) return null
   const fallback = variants.find((v) => v.isDefault)?.id ?? null
+  if (gpus.length === 0) {
+    // CPU only: the default if it fits in RAM (smaller is faster on a CPU),
+    // else the largest that does.
+    const ram = ramCapacityMb(budget)
+    if (ram === null) return null
+    const fitsRam = (v: VariantCandidate) => neededMb(v.sizeGb ?? 0) <= ram
+    const def = known.find((v) => v.id === fallback)
+    if (def && fitsRam(def)) return def.id
+    return [...known].sort((a, b) => (b.sizeGb ?? 0) - (a.sizeGb ?? 0)).find(fitsRam)?.id ?? fallback
+  }
   const quantised = known.filter((v) => !FULL_PRECISION.test(`${v.quantization ?? ""} ${v.id}`))
   const pool = quantised.length > 0 ? quantised : known
   const biggestGpu = Math.max(...gpus.map((g) => gpuCapacityMb(g, budget)))

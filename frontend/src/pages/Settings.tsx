@@ -28,6 +28,7 @@ import { RoutingSettings } from "@/components/settings/RoutingSettings"
 import { StorageSettings } from "@/components/settings/StorageSettings"
 import { SelfUpdateSettings } from "@/components/settings/SelfUpdateSettings"
 import { useAuthStore } from "@/stores/authStore"
+import { getRemoteNode } from "@/lib/remoteNode"
 import type { GPUState, LocalModel, ServerConfig } from "@/types"
 
 // Whole pages that live here as tabs since 2026-11-30 (they had their own
@@ -138,7 +139,59 @@ const EMPTY_CONFIG: ServerConfig = {
 const TAB_TRIGGER =
   "inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-t-md transition-colors text-muted-foreground hover:text-foreground data-[state=active]:text-foreground data-[state=active]:border-b-2 data-[state=active]:border-primary data-[state=active]:bg-transparent"
 
+/** On a remote node only what that node manages for its models: agents, MCP
+ *  servers and the OpenAI compatibility pins. Server settings stay local. */
+function RemoteSettings() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const isManager = useAuthStore((s) => s.hasRole("model_manager"))
+  const requested = searchParams.get("tab") as SettingsTab | null
+  const tab: SettingsTab = requested && MANAGER_TABS.includes(requested) ? requested : "agents"
+  if (!isManager) {
+    return (
+      <p className="mt-6 text-sm text-muted-foreground">
+        Los ajustes del servidor no están disponibles en un nodo remoto.
+      </p>
+    )
+  }
+  return (
+    <div className="space-y-4 pb-6">
+      <div>
+        <h1 className="text-2xl font-semibold">Settings</h1>
+        <p className="text-muted-foreground">
+          Nodo remoto: agentes, servidores MCP y compatibilidad OpenAI de ese servidor. El resto de
+          ajustes los decide cada servidor.
+        </p>
+      </div>
+      <Tabs.Root value={tab} onValueChange={(next) => setSearchParams({ tab: next }, { replace: true })}>
+        <Tabs.List className="mb-4 flex gap-1 border-b border-border">
+          <Tabs.Trigger value="agents" className={TAB_TRIGGER}>
+            <Bot size={14} />
+            Agents
+          </Tabs.Trigger>
+          <Tabs.Trigger value="mcp" className={TAB_TRIGGER}>
+            <Plug size={14} />
+            MCP Servers
+          </Tabs.Trigger>
+          <Tabs.Trigger value="openai-compat" className={TAB_TRIGGER}>
+            <ArrowRightLeft size={14} />
+            OpenAI Compat
+          </Tabs.Trigger>
+        </Tabs.List>
+        <Suspense fallback={<SkeletonList count={3} className="h-24" />}>
+          <Tabs.Content value="agents">{tab === "agents" && <Agents />}</Tabs.Content>
+          <Tabs.Content value="mcp">{tab === "mcp" && <MCPServers />}</Tabs.Content>
+          <Tabs.Content value="openai-compat">{tab === "openai-compat" && <OpenAICompat />}</Tabs.Content>
+        </Suspense>
+      </Tabs.Root>
+    </div>
+  )
+}
+
 export function Settings() {
+  return getRemoteNode() ? <RemoteSettings /> : <LocalSettings />
+}
+
+function LocalSettings() {
   const [searchParams, setSearchParams] = useSearchParams()
   const isManager = useAuthStore((s) => s.hasRole("model_manager"))
   const requested = searchParams.get("tab") as SettingsTab | null

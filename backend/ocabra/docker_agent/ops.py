@@ -88,12 +88,13 @@ def _compose(*, services_profile: bool = False) -> list[str]:
     argv = ["docker", "compose"]
     if services_profile:
         argv += ["--profile", "services"]
-    return argv + [
-        "-f",
-        f"{project_dir}/docker-compose.yml",
-        "--env-file",
-        f"{project_dir}/.env",
-    ]
+    argv += ["-f", f"{project_dir}/docker-compose.yml"]
+    # A CPU-only install adds docker-compose.cpu.yml through COMPOSE_FILE in
+    # .env (setup.sh --cpu): recreating Ollama without it would ask for a GPU
+    # the host does not have. Only that known file, never an arbitrary one.
+    if "docker-compose.cpu.yml" in os.environ.get("COMPOSE_FILE", ""):
+        argv += ["-f", f"{project_dir}/docker-compose.cpu.yml"]
+    return argv + ["--env-file", f"{project_dir}/.env"]
 
 
 def _catalogue() -> tuple[set[str], set[str]]:

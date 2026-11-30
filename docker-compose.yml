@@ -178,6 +178,7 @@ services:
       # compose file, its .env, the Ollama env_file and the build contexts
       # of the optional services, at the same paths the api uses.
       - ./docker-compose.yml:/opt/ocabra/docker-compose.yml:ro
+      - ./docker-compose.cpu.yml:/opt/ocabra/docker-compose.cpu.yml:ro
       - ./.env:/opt/ocabra/.env:ro
       - ./data/ollama:/opt/ocabra/data/ollama:ro
       - ./services:/opt/ocabra/services:ro
@@ -251,6 +252,10 @@ services:
     restart: unless-stopped
 
   hw-monitor:
+    # Published since 0.162.0 (ghcr.io/successbyfailure/ocabra-hw-monitor:X.Y.Z);
+    # setup.sh sets OCABRA_HW_MONITOR_IMAGE on installs that use published
+    # images. Unset, it is built here under the name compose always gave it.
+    image: ${OCABRA_HW_MONITOR_IMAGE:-ocabra-hw-monitor:latest}
     build:
       context: ./hw-monitor
       dockerfile: Dockerfile

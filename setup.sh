@@ -5,6 +5,7 @@
 #   bash setup.sh --images         # always the published images of this version
 #   bash setup.sh --build          # always build the images from this checkout
 #   bash setup.sh --with-services  # also the optional UI/model services
+#   bash setup.sh --cpu            # no NVIDIA GPU: models run in RAM (slow)
 #   bash setup.sh --yes            # no questions (defaults; generated admin password)
 #
 # Environment overrides for unattended installs (only used when .env is new):
@@ -32,14 +33,16 @@ IMAGE_REPO="${OCABRA_IMAGE_REPO:-ghcr.io/successbyfailure}"
 MODE=auto
 WITH_SERVICES=false
 ASSUME_YES=false
+CPU_ONLY=false
 for arg in "$@"; do
     case "$arg" in
         --with-services) WITH_SERVICES=true ;;
+        --cpu) CPU_ONLY=true ;;
         --images) MODE=images ;;
         --build) MODE=build ;;
         -y|--yes|--non-interactive) ASSUME_YES=true ;;
         -h|--help)
-            sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) fatal "Unknown option: $arg (see bash setup.sh --help)" ;;
@@ -172,41 +175,48 @@ fi
 ok "Docker Compose found: ${COMPOSE_VERSION}"
 command -v curl >/dev/null 2>&1 || fatal "curl is required by the setup health check."
 
-# WSL exposes the Windows driver here even when nvidia-smi is not on PATH.
-NVIDIA_SMI="$(command -v nvidia-smi || true)"
-if [ -z "$NVIDIA_SMI" ] && [ -x /usr/lib/wsl/lib/nvidia-smi ]; then
-    NVIDIA_SMI=/usr/lib/wsl/lib/nvidia-smi
-fi
-[ -n "$NVIDIA_SMI" ] || fatal "nvidia-smi not found. Install the NVIDIA host driver (R580 or newer) first."
-DRIVER_VERSION="$($NVIDIA_SMI --query-gpu=driver_version --format=csv,noheader | head -1 | tr -d ' ')"
-ok "NVIDIA driver: ${DRIVER_VERSION}"
-# The published backends (llama.cpp, whisper.cpp…) are CUDA 13 builds: an
-# older driver sees the GPU but every model fails to load.
-if [ "${DRIVER_VERSION%%.*}" -lt 580 ] 2>/dev/null; then
-    warn "Driver ${DRIVER_VERSION} is older than R580 (CUDA 13). oCabra will start, but the"
-    warn "inference backends will not run on the GPU until you update the driver."
-fi
-
-# Test the capability instead of looking for Linux-specific toolkit files.
-GPU_TEST_IMAGE="${OCABRA_GPU_TEST_IMAGE:-nvidia/cuda:12.4.1-base-ubuntu22.04}"
-info "Checking CUDA access from a Linux container..."
-if ! docker run --rm --gpus all "$GPU_TEST_IMAGE" nvidia-smi >/dev/null 2>&1; then
-    if $IS_WSL; then
-        fatal "Docker cannot access the GPU. Update WSL and the Windows NVIDIA driver, then enable Docker Desktop's WSL2 backend."
+if $CPU_ONLY; then
+    $WITH_SERVICES && fatal "--with-services needs a GPU (ComfyUI, TRELLIS.2…): drop it with --cpu."
+    warn "CPU-only install: models run in RAM, much slower than on a GPU."
+    GPU_ROWS=""; GPU_COUNT=0; BIGGEST_GPU=""; TOTAL_VRAM_MB=0
+else
+    # WSL exposes the Windows driver here even when nvidia-smi is not on PATH.
+    NVIDIA_SMI="$(command -v nvidia-smi || true)"
+    if [ -z "$NVIDIA_SMI" ] && [ -x /usr/lib/wsl/lib/nvidia-smi ]; then
+        NVIDIA_SMI=/usr/lib/wsl/lib/nvidia-smi
     fi
-    fatal "Docker cannot access the GPU. Install the NVIDIA Container Toolkit, then:
-         sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker"
-fi
-ok "CUDA is available inside Docker"
+    [ -n "$NVIDIA_SMI" ] || fatal "nvidia-smi not found. Install the NVIDIA host driver (R580 or newer) first,
+         or install without a GPU (models in RAM, slow): bash setup.sh --cpu"
+    DRIVER_VERSION="$($NVIDIA_SMI --query-gpu=driver_version --format=csv,noheader | head -1 | tr -d ' ')"
+    ok "NVIDIA driver: ${DRIVER_VERSION}"
+    # The published backends (llama.cpp, whisper.cpp…) are CUDA 13 builds: an
+    # older driver sees the GPU but every model fails to load.
+    if [ "${DRIVER_VERSION%%.*}" -lt 580 ] 2>/dev/null; then
+        warn "Driver ${DRIVER_VERSION} is older than R580 (CUDA 13). oCabra will start, but the"
+        warn "inference backends will not run on the GPU until you update the driver."
+    fi
 
-# index, MiB, name — NVML order, the one oCabra uses.
-GPU_ROWS="$($NVIDIA_SMI --query-gpu=index,memory.total,name --format=csv,noheader,nounits)"
-GPU_COUNT="$(printf '%s\n' "$GPU_ROWS" | grep -c .)"
-BIGGEST_GPU="$(printf '%s\n' "$GPU_ROWS" | sort -t, -k2 -n -r | head -1 | cut -d, -f1 | tr -d ' ')"
-TOTAL_VRAM_MB="$(printf '%s\n' "$GPU_ROWS" | awk -F, '{s+=$2} END {print s+0}')"
+    # Test the capability instead of looking for Linux-specific toolkit files.
+    GPU_TEST_IMAGE="${OCABRA_GPU_TEST_IMAGE:-nvidia/cuda:12.4.1-base-ubuntu22.04}"
+    info "Checking CUDA access from a Linux container..."
+    if ! docker run --rm --gpus all "$GPU_TEST_IMAGE" nvidia-smi >/dev/null 2>&1; then
+        if $IS_WSL; then
+            fatal "Docker cannot access the GPU. Update WSL and the Windows NVIDIA driver, then enable Docker Desktop's WSL2 backend."
+        fi
+        fatal "Docker cannot access the GPU. Install the NVIDIA Container Toolkit, then:
+             sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker"
+    fi
+    ok "CUDA is available inside Docker"
+
+    # index, MiB, name — NVML order, the one oCabra uses.
+    GPU_ROWS="$($NVIDIA_SMI --query-gpu=index,memory.total,name --format=csv,noheader,nounits)"
+    GPU_COUNT="$(printf '%s\n' "$GPU_ROWS" | grep -c .)"
+    BIGGEST_GPU="$(printf '%s\n' "$GPU_ROWS" | sort -t, -k2 -n -r | head -1 | cut -d, -f1 | tr -d ' ')"
+    TOTAL_VRAM_MB="$(printf '%s\n' "$GPU_ROWS" | awk -F, '{s+=$2} END {print s+0}')"
+fi
 RAM_MB="$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
 info "Detected hardware:"
-printf '%s\n' "$GPU_ROWS" | while IFS=, read -r idx mem name; do
+[ -z "$GPU_ROWS" ] || printf '%s\n' "$GPU_ROWS" | while IFS=, read -r idx mem name; do
     printf '      GPU %s: %s (%s GB)\n' "$(echo "$idx" | tr -d ' ')" "$(echo "$name" | sed 's/^ *//')" "$(( ${mem// /} / 1024 ))"
 done
 echo "      RAM: $(( RAM_MB / 1024 )) GB"
@@ -293,10 +303,23 @@ set_env_value DATABASE_URL \
 # GPU defaults point at GPU 1 (the 3090 of the reference host). On another
 # machine that GPU may not exist (one GPU = only index 0): use the one with
 # the most VRAM, only for keys .env does not set yet.
-for key in DEFAULT_GPU_INDEX ACESTEP_PREFERRED_GPU UNSLOTH_PREFERRED_GPU \
-           COMFYUI_PREFERRED_GPU A1111_PREFERRED_GPU TRELLIS2_PREFERRED_GPU; do
-    [ -n "$(env_value "$key")" ] || set_env_value "$key" "$BIGGEST_GPU"
-done
+if [ -n "$BIGGEST_GPU" ]; then
+    for key in DEFAULT_GPU_INDEX ACESTEP_PREFERRED_GPU UNSLOTH_PREFERRED_GPU \
+               COMFYUI_PREFERRED_GPU A1111_PREFERRED_GPU TRELLIS2_PREFERRED_GPU; do
+        [ -n "$(env_value "$key")" ] || set_env_value "$key" "$BIGGEST_GPU"
+    done
+fi
+# Without a GPU: compose drops the GPU requests (docker-compose.cpu.yml, read
+# by every `docker compose` here through COMPOSE_FILE) and hw-monitor does not
+# try power limits or thermal caps.
+if $CPU_ONLY; then
+    set_env_value COMPOSE_FILE "docker-compose.yml:docker-compose.cpu.yml"
+    set_env_value THERMAL_CAP_ENABLED false
+    set_env_value GPU_THROTTLE_ENABLED false
+elif [ "$(env_value COMPOSE_FILE)" = "docker-compose.yml:docker-compose.cpu.yml" ]; then
+    fatal "This install was set up without a GPU (COMPOSE_FILE in .env). Re-run with --cpu,
+         or remove that line from .env to use the GPU."
+fi
 
 AI_MODELS_ROOT="$(env_value AI_MODELS_ROOT)"; AI_MODELS_ROOT="${AI_MODELS_ROOT:-/docker/ai-models}"
 ACESTEP_ROOT="$(env_value ACESTEP_ROOT)"; ACESTEP_ROOT="${ACESTEP_ROOT:-/docker/ACE-Step-1.5}"
@@ -360,6 +383,11 @@ if [ "$MODE" = images ] && [ -z "$(env_value OCABRA_API_IMAGE)" ]; then
     set_env_value OCABRA_API_IMAGE "${IMAGE_REPO}/ocabra-api:${APP_VERSION}"
     set_env_value OCABRA_FRONTEND_IMAGE "${IMAGE_REPO}/ocabra-frontend:${APP_VERSION}"
 fi
+# hw-monitor is published from 0.162.0 on; older releases still build it.
+if [ "$MODE" = images ] && [ -z "$(env_value OCABRA_HW_MONITOR_IMAGE)" ] \
+   && ghcr_has_tag ocabra-hw-monitor "$APP_VERSION"; then
+    set_env_value OCABRA_HW_MONITOR_IMAGE "${IMAGE_REPO}/ocabra-hw-monitor:${APP_VERSION}"
+fi
 if [ "$MODE" = images ]; then
     info "Using published images: $(env_value OCABRA_API_IMAGE)"
 else
@@ -370,13 +398,17 @@ fi
 
 CORE_SERVICES=(api docker-agent frontend postgres redis hw-monitor ollama caddy)
 # ollama is the official image as is (no build:); `up -d` pulls it.
-# hw-monitor is small and not published: always built here.
-BUILD_SERVICES=(hw-monitor)
+BUILD_SERVICES=()
 PULL_SERVICES=(postgres redis ollama caddy)
 if [ "$MODE" = images ]; then
     PULL_SERVICES+=(api docker-agent frontend)
 else
     BUILD_SERVICES+=(api frontend)
+fi
+if [ -n "$(env_value OCABRA_HW_MONITOR_IMAGE)" ]; then
+    PULL_SERVICES+=(hw-monitor)
+else
+    BUILD_SERVICES+=(hw-monitor)
 fi
 START_SERVICES=("${CORE_SERVICES[@]}")
 
@@ -395,9 +427,11 @@ if port_in_use "$HTTP_PORT" && [ -z "$("${COMPOSE[@]}" ps -q caddy 2>/dev/null)"
 fi
 
 info "Pulling images: ${PULL_SERVICES[*]}"
-"${COMPOSE[@]}" pull "${PULL_SERVICES[@]}"
-info "Building images: ${BUILD_SERVICES[*]}"
-"${COMPOSE[@]}" build "${BUILD_SERVICES[@]}"
+"${COMPOSE[@]}" pull --policy missing "${PULL_SERVICES[@]}"
+if [ "${#BUILD_SERVICES[@]}" -gt 0 ]; then
+    info "Building images: ${BUILD_SERVICES[*]}"
+    "${COMPOSE[@]}" build "${BUILD_SERVICES[@]}"
+fi
 ok "Docker images ready"
 
 # The published api image owns /data/backends as uid 1000; the volume copies
@@ -446,7 +480,11 @@ elif [ -n "$(env_value OCABRA_ADMIN_USER)" ]; then
     echo -e "  Login:      ${BOLD}$(env_value OCABRA_ADMIN_USER)${NC} (password: OCABRA_ADMIN_PASS in .env)\n"
 fi
 echo -e "  ${BOLD}Next steps${NC}"
-echo -e "   1. Log in, open ${BOLD}Backends${NC} and install ${BOLD}llama.cpp${NC} (a pre-built download, a few minutes)."
+if $CPU_ONLY; then
+    echo -e "   1. Log in, open ${BOLD}Backends${NC} and install ${BOLD}llama.cpp${NC}: without a GPU it is compiled for CPU (10–30 min)."
+else
+    echo -e "   1. Log in, open ${BOLD}Backends${NC} and install ${BOLD}llama.cpp${NC} (a pre-built download, a few minutes)."
+fi
 echo -e "   2. ${BOLD}Models → Get models${NC}: search a model; each result shows whether it fits this machine"
 echo -e "      ($(( TOTAL_VRAM_MB / 1024 )) GB of VRAM on ${GPU_COUNT} GPU(s), $(( RAM_MB / 1024 )) GB of RAM)."
 echo -e "   3. ${BOLD}API Keys${NC}: create a key and call ${URL}/v1/chat/completions.\n"

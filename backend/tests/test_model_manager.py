@@ -2354,6 +2354,42 @@ async def test_bitnet_cpu_only_skips_gpu_assignment_but_keeps_port():
     scheduler.find_gpu_for_model.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_llama_cpp_on_a_node_without_nvidia_driver_skips_gpu_admission(monkeypatch):
+    """setup.sh --cpu: no libcuda, so llama.cpp runs in RAM whatever its
+    gpu_layers say; GPU admission refused every load (no VRAM anywhere)."""
+    from ocabra.core import backend_installer
+
+    monkeypatch.setattr(backend_installer, "cuda_driver_available", lambda: False)
+    wp = WorkerPool()
+    backend = _BitnetPortBackend()
+    wp.register_backend("llama_cpp", backend)
+    scheduler = AsyncMock()
+    scheduler.find_gpu_for_model = AsyncMock(return_value=[0])
+    mm = ModelManager(wp, gpu_scheduler=scheduler)
+
+    with (
+        patch("ocabra.core.model_manager.publish", new=AsyncMock()),
+        patch("ocabra.core.model_manager.set_key", new=AsyncMock()),
+    ):
+        from ocabra.core.model_manager import ModelState
+
+        mm._states["llama_cpp/tiny"] = ModelState(
+            model_id="llama_cpp/tiny",
+            display_name="tiny",
+            backend_type="llama_cpp",
+            load_policy=LoadPolicy.ON_DEMAND,
+            extra_config={"llama_cpp": {"gpu_layers": 99}},
+        )
+        mm._load_locks["llama_cpp/tiny"] = asyncio.Lock()
+
+        state = await mm.load("llama_cpp/tiny")
+
+    assert state.status == ModelStatus.LOADED
+    assert state.current_gpu == []
+    scheduler.find_gpu_for_model.assert_not_called()
+
+
 class _PiperStyleBackend(BackendInterface):
     """Mimics PiperBackend: a local HTTP server (needs a port) that is
     unconditionally CPU-only, regardless of the gpu_indices it's called

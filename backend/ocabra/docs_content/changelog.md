@@ -16,6 +16,22 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.162.0 — 2026-11-30
+
+- **Instalación sin GPU NVIDIA** (`bash setup.sh --cpu`): los modelos corren
+  en RAM. llama.cpp se compila para CPU al instalarlo desde Backends (la
+  build publicada necesita CUDA), los presets de CPU se aceptan sin
+  planificarlos contra GPUs y las cargas ya no fallan con
+  `insufficient_vram` («Need N MB VRAM; total free 0 MB»).
+- Un preset con todas las capas en RAM (`gpu_layers: 0`) ya no sale como
+  «no cabe» (`context_length_exceeded: profile has no enabled runtime preset
+  that fits`) por no caber en ninguna GPU.
+- Sin `llama-fit-params`, la preconfiguración tras una descarga calcula los
+  peldaños con la estimación propia de oCabra (con un aviso en
+  `setup_warnings`) en vez de no crear ninguno.
+- `GET /ocabra/config/overrides`: `fallbackSource: "env"` significa «del
+  entorno del contenedor» (`.env` o `docker-compose.yml`).
+
 ## 0.161.0 — 2026-11-30
 
 - **Nuevo** `GET /ocabra/config/overrides` y `DELETE /ocabra/config/overrides/{key}`
