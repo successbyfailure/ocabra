@@ -82,6 +82,12 @@ def test_props_endpoint_is_opt_in():
     assert "--props" in build_command(_args("--props"))
 
 
+def test_embedding_uses_plural_llama_server_flag():
+    cmd = build_command(_args("--embedding"))
+    assert "--embeddings" in cmd
+    assert "--embedding" not in cmd
+
+
 def test_reasoning_controls_are_forwarded():
     cmd = build_command(
         _args(

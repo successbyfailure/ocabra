@@ -112,7 +112,11 @@ def build_command(args: argparse.Namespace) -> list[str]:
         # accepted the bare form; "on" is understood by both.
         cmd.extend(["--flash-attn", "on"])
     if args.embedding:
-        cmd.append("--embedding")
+        # Newer llama-server builds advertise only the plural spelling in the
+        # error returned by /v1/embeddings. Current upstream and the MKS fork
+        # both accept it; some fork revisions no longer honour the singular
+        # alias even though older builds did.
+        cmd.append("--embeddings")
     # --- Sprint 17.1 (Tier 1) flags ---
     # Current llama-server dropped the separate --mlock/--no-mmap boolean
     # flags in favour of a single --load-mode {auto,none,mmap,mlock,
