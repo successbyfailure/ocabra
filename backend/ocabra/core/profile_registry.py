@@ -776,6 +776,31 @@ class ProfileRegistry:
         "acestep": "music",
     }
 
+    async def fix_auto_categories(self, session: AsyncSession) -> list[str]:
+        """Correct «llm» on profiles whose model is an embedding or rerank one.
+
+        Auto-created profiles took their category from the backend alone, so
+        every llama.cpp/vLLM embedding or reranker said «llm» in /v1/models
+        (qwen3-reranker, nemotron-3-embed on the hub; every new node too).
+        Only «llm» profiles change, and only to what the name says.
+        """
+        fixed: list[str] = []
+        for profile in list(self._profiles.values()):
+            if profile.category != "llm" or not profile.base_model_id:
+                continue
+            category = infer_profile_category(
+                profile.base_model_id.split("/", 1)[0],
+                profile.base_model_id,
+                profile.display_name,
+            )
+            if category == "llm":
+                continue
+            await self.update(session, profile.profile_id, {"category": category})
+            fixed.append(profile.profile_id)
+        if fixed:
+            logger.info("profile_categories_fixed", profiles=fixed)
+        return fixed
+
     async def ensure_default_profiles(self, session: AsyncSession) -> int:
         """Create a default profile for every model_config that has no profiles.
 
@@ -788,6 +813,10 @@ class ProfileRegistry:
         for model in all_models:
             if await self._ensure_default_profile_for(session, model) is not None:
                 created += 1
+        try:
+            await self.fix_auto_categories(session)
+        except Exception as exc:  # noqa: BLE001 — informative field only
+            logger.warning("profile_categories_fix_failed", error=str(exc))
         return created
 
     async def _ensure_default_profile_for(
@@ -871,7 +900,9 @@ class ProfileRegistry:
             if slug in self._profiles or slug in self._aliases:
                 return None
 
-        category = self._BACKEND_CATEGORY.get(model.backend_type or "", "llm")
+        category = infer_profile_category(
+            model.backend_type or "", model.model_id, model.display_name or raw_name
+        )
         try:
             await self.create(
                 session,
@@ -1053,3 +1084,35 @@ class ProfileRegistry:
         )
         for p in result.scalars().all():
             self._profiles[p.profile_id] = p
+
+
+_EMBEDDING_NAME_TOKENS = (
+    "embed",
+    "bge-m3",
+    "bge-small",
+    "bge-base",
+    "bge-large",
+    "multilingual-e5",
+    "e5-large",
+    "e5-base",
+    "e5-small",
+    "gte-",
+    "nomic-embed",
+    "mxbai-embed",
+    "arctic-embed",
+)
+
+
+def infer_profile_category(backend_type: str, model_id: str, display_name: str | None) -> str:
+    """Category of a new profile: the backend's (whisper → stt…), and for LLM
+    engines the model's own kind by its name, the same rule llama.cpp uses for
+    its capabilities (``embed``…, ``rerank``)."""
+    category = ProfileRegistry._BACKEND_CATEGORY.get(backend_type or "", "llm")
+    if category != "llm":
+        return category
+    name = f"{model_id} {display_name or ''}".lower()
+    if "rerank" in name:
+        return "rerank"
+    if any(token in name for token in _EMBEDDING_NAME_TOKENS):
+        return "embedding"
+    return "llm"

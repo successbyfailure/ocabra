@@ -16,6 +16,20 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.164.2 — 2026-11-30
+
+- `GET /ocabra/registry/ollama/{model}/variants` añade `model_size_gb` (solo
+  los pesos) y `projector_size_gb` (el proyector de visión), leídos del
+  manifiesto; `size_gb` sigue siendo la cifra de ollama.com (los dos juntos).
+  El diálogo de instalación juzga el encaje con los pesos: un 9B de 2,4 GB
+  aparecía como 3,2 GB y «no cabía» en una GPU de 6 GB donde corre con 84k de
+  contexto.
+- El encaje que calcula el diálogo antes de descargar ya no bloquea: es una
+  estimación y avisa; los peldaños reales se calculan tras la descarga.
+- Los perfiles creados automáticamente para modelos de embeddings y rerank
+  tienen la categoría `embedding`/`rerank` (antes `llm`) en `/v1/models` y en
+  `family` de la API de Ollama; los existentes se corrigen al arrancar.
+
 ## 0.164.0 — 2026-11-30
 
 - **Ollama es opcional.** oCabra descarga y actualiza los modelos de la

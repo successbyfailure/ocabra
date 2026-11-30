@@ -15,8 +15,12 @@ export type PlacementVerdict =
 export interface PlacementAssessment {
   verdict: PlacementVerdict
   message: string
-  /** False when the download should not start (it can't run where chosen). */
+  /** False only when no device is chosen. The rest is a size-based guess
+   *  (the real plan comes from llama.cpp after the download), so it warns
+   *  and lets the download start: it blocked a 2.4 GB model on a 6 GB card. */
   canInstall: boolean
+  /** The guess says it may not fit (shown as a warning, not a block). */
+  warning?: boolean
 }
 
 type GpuLike = Pick<GPUState, "index" | "name" | "totalVramMb">
@@ -63,8 +67,9 @@ export function assessPlacement(
     if (sizeGb && ram !== null && neededMb(sizeGb) > ram) {
       return {
         verdict: "too_big",
-        message: `No cabe en la RAM libre (${gb(ram)} GB): elige una variante más pequeña.`,
-        canInstall: false,
+        message: `Según la estimación no cabe en la RAM libre (${gb(ram)} GB): puede que no cargue. Mejor una variante más pequeña.`,
+        canInstall: true,
+        warning: true,
       }
     }
     return {
@@ -104,15 +109,18 @@ export function assessPlacement(
   if (ram !== null && needMb > sum + ram) {
     return {
       verdict: "too_big",
-      message: `No cabe ni usando la RAM: necesita ~${gb(needMb)} GB y hay ${gb(sum)} GB de VRAM + ${gb(ram)} GB de RAM libres. Elige una variante más pequeña.`,
-      canInstall: false,
+      message: `Según la estimación no cabe ni usando la RAM (~${gb(needMb)} GB para ${gb(sum)} GB de VRAM + ${gb(ram)} GB de RAM libres): puede que no cargue. Mejor una variante más pequeña.`,
+      canInstall: true,
+      warning: true,
     }
   }
   if (!cpu) {
     return {
       verdict: "needs_cpu",
-      message: "No cabe en las GPU elegidas: marca también la CPU para dejar parte en RAM.",
-      canInstall: false,
+      message:
+        "Según la estimación puede que no quepa en la GPU (o solo con poco contexto). Tras la descarga se calcula con lo que ocupa de verdad; marca la CPU si quieres que pueda usar RAM.",
+      canInstall: true,
+      warning: true,
     }
   }
   return {
@@ -222,12 +230,11 @@ export function DevicePlacementPicker({ gpus, budget, selected, cpu, onChange, a
       selected: on ? [...selected, index].sort((a, b) => a - b) : selected.filter((g) => g !== index),
       cpu,
     })
-  const tone =
-    assessment.canInstall
-      ? assessment.verdict === "needs_cpu" || assessment.verdict === "cpu_only"
-        ? "text-amber-500"
-        : "text-muted-foreground"
-      : "text-destructive"
+  const tone = !assessment.canInstall
+    ? "text-destructive"
+    : assessment.warning || assessment.verdict === "needs_cpu" || assessment.verdict === "cpu_only"
+      ? "text-amber-500"
+      : "text-muted-foreground"
   return (
     <fieldset className="block text-sm text-muted-foreground" data-testid="device-placement">
       <legend className="mb-1">Dónde correrá</legend>

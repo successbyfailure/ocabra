@@ -163,6 +163,10 @@ export interface OllamaModelVariant {
   modality: string | null;
   updatedHint: string | null;
   compatibleBackends?: CompatibleBackend[];
+  /** From the manifest: weights alone, and the vision projector (loaded only
+   *  for images by llama.cpp Makespace). `sizeGb` is both together. */
+  modelSizeGb?: number | null;
+  projectorSizeGb?: number | null;
 }
 
 export interface LocalModel {

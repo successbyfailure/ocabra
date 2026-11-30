@@ -554,6 +554,18 @@ class DownloadManager:
             backend = await self._app.state.worker_pool.get_backend(state.backend_type)
             if not callable(getattr(backend, "project_memory", None)):
                 return []
+            # Embedding and rerank requests never go through presets: a rung
+            # would only be noise in the editor (qwen3-embedding:4b on Mapache).
+            owner = next(
+                (
+                    p
+                    for p in await registry.list_by_model(model_id)
+                    if getattr(p, "is_default", False)
+                ),
+                None,
+            )
+            if getattr(owner, "category", None) in {"embedding", "rerank"}:
+                return []
             plan = await plan_setup(
                 mm,
                 backend,

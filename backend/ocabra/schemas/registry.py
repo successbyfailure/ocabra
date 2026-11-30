@@ -160,6 +160,11 @@ class OllamaModelVariant(BaseModel):
     # Backends que pueden servir este fichero/repo, preferido primero:
     # ``[{backend, status, installed, reason}]`` (ocabra.core.compatibility).
     compatible_backends: list[dict[str, Any]] = Field(default_factory=list)
+    # From the tag's manifest: the weights alone and the vision projector.
+    # ``size_gb`` (ollama.com's figure) adds both, but llama.cpp (Makespace)
+    # loads the projector only for an image, so fit is judged on the weights.
+    model_size_gb: float | None = None
+    projector_size_gb: float | None = None
 
 
 class LocalModel(BaseModel):

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import re
@@ -199,7 +200,58 @@ class OllamaRegistry:
             size = v.size_gb if v.size_gb is not None else 9999.0
             return (generic, size, v.name)
 
-        return sorted(variants.values(), key=_sort_key)
+        ordered = sorted(variants.values(), key=_sort_key)
+        await self._add_layer_sizes(model_name, ordered)
+        return ordered
+
+    async def _add_layer_sizes(
+        self,
+        model_name: str,
+        variants: list[OllamaModelVariant],
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        """Weights and projector sizes from each tag's manifest (best effort).
+
+        The tags page gives one figure, weights + vision projector: a 9B whose
+        weights take 2.6 GB showed as 3.2 GB, and on a 6 GB card the install
+        dialog said it did not fit (Mapache, 2026-11-30).
+        """
+        from ocabra.core.artifacts import ollama_manifest_relpath
+
+        accept = (
+            "application/vnd.docker.distribution.manifest.v2+json, "
+            "application/vnd.oci.image.manifest.v1+json"
+        )
+        sem = asyncio.Semaphore(6)
+
+        async def one(client: httpx.AsyncClient, variant: OllamaModelVariant) -> None:
+            relpath = ollama_manifest_relpath(variant.name)
+            host, _, rest = relpath.partition("/")
+            repo, _, tag = rest.rpartition("/")
+            async with sem:
+                try:
+                    resp = await client.get(
+                        f"https://{host}/v2/{repo}/manifests/{tag}", headers={"Accept": accept}
+                    )
+                    if resp.status_code != 200:
+                        return
+                    layers = resp.json().get("layers") or []
+                except Exception:  # noqa: BLE001 — the page's figure stays
+                    return
+            sizes: dict[str, int] = {}
+            for layer in layers:
+                kind = str(layer.get("mediaType") or "").rsplit(".", 1)[-1]
+                sizes[kind] = sizes.get(kind, 0) + int(layer.get("size") or 0)
+            if sizes.get("model"):
+                variant.model_size_gb = round(sizes["model"] / 1024**3, 3)
+                variant.projector_size_gb = (
+                    round(sizes["projector"] / 1024**3, 3) if sizes.get("projector") else None
+                )
+
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(8.0), follow_redirects=True, transport=transport
+        ) as client:
+            await asyncio.gather(*(one(client, v) for v in variants[:40]))
 
     def _extract_size_gb(self, text: str) -> float | None:
         m = self._SIZE_RE.search(text)

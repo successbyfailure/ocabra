@@ -20,12 +20,20 @@ describe("assessPlacement", () => {
     expect(assessPlacement(30, RTX, [0, 1], false).verdict).toBe("split")
   })
 
-  it("no cabe sin la CPU: bloquea hasta marcarla", () => {
+  it("no cabe sin la CPU: avisa pero deja descargar (es una estimación)", () => {
     const sin = assessPlacement(17, M1660, [0], false)
     expect(sin.verdict).toBe("needs_cpu")
-    expect(sin.canInstall).toBe(false)
+    expect(sin.canInstall).toBe(true)
+    expect(sin.warning).toBe(true)
     const con = assessPlacement(17, M1660, [0], true)
     expect(con.canInstall).toBe(true)
+  })
+
+  it("Bonsai 9B (2,4 GB de pesos) cabe en el presupuesto de una 1660 de 6 GB", () => {
+    const budget = { gpus: [{ index: 0, name: "GTX 1660", totalMb: 6144, budgetMb: 4265 }], ramTotalMb: 32010, ramAvailableMb: 19467 }
+    expect(assessPlacement(2.381, M1660, [0], false, budget).verdict).toBe("fits_one")
+    // Con el tamaño de la página (pesos + proyector de visión) salía «needs_cpu».
+    expect(assessPlacement(3.2, M1660, [0], false, budget).verdict).toBe("needs_cpu")
   })
 
   it("sin dispositivos no deja instalar", () => {

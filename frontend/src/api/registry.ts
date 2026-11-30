@@ -307,6 +307,14 @@ export function toOllamaVariant(raw: unknown): OllamaModelVariant {
     contextWindow: (data.context_window ?? data.contextWindow ?? null) as
       string | null,
     modality: (data.modality ?? null) as string | null,
+    modelSizeGb:
+      (data.model_size_gb ?? data.modelSizeGb) == null
+        ? null
+        : Number(data.model_size_gb ?? data.modelSizeGb),
+    projectorSizeGb:
+      (data.projector_size_gb ?? data.projectorSizeGb) == null
+        ? null
+        : Number(data.projector_size_gb ?? data.projectorSizeGb),
     updatedHint: (data.updated_hint ?? data.updatedHint ?? null) as
       string | null,
     compatibleBackends: toCompatibleBackends(

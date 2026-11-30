@@ -161,3 +161,31 @@ def test_busqueda_de_ollama_lee_capacidades_tamanos_y_descargas() -> None:
     assert first.capabilities == ["tools", "thinking"] and first.sizes == ["0.6b", "30b"]
     assert first.description == "Qwen3 is the latest & greatest."
     assert second.name == "nomic-embed-text" and second.capabilities == ["embedding"]
+
+
+async def test_variants_split_weights_and_vision_projector():
+    """Bonsai 2 9B: 3.2 GB on the tags page, but 2.38 GiB of weights + a
+    0.58 GiB projector that llama.cpp (Makespace) loads only for images."""
+    from ocabra.schemas.registry import OllamaModelVariant
+
+    gib = 1024**3
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/manifests/9b"):
+            return httpx.Response(200, json={"layers": [
+                {"mediaType": "application/vnd.ollama.image.model", "size": int(2.381 * gib)},
+                {"mediaType": "application/vnd.ollama.image.projector", "size": int(0.581 * gib)},
+                {"mediaType": "application/vnd.ollama.image.license", "size": 100},
+            ]})
+        return httpx.Response(404)
+
+    v9 = OllamaModelVariant(name="bonsai-2:9b", tag="9b", size_gb=3.2, parameter_size="9b",
+                            quantization=None, context_window=None, modality=None, updated_hint=None)
+    gone = OllamaModelVariant(name="bonsai-2:x", tag="x", size_gb=1.0, parameter_size=None,
+                              quantization=None, context_window=None, modality=None, updated_hint=None)
+    await OllamaRegistry("http://x")._add_layer_sizes(
+        "bonsai-2", [v9, gone], transport=httpx.MockTransport(handler)
+    )
+    assert v9.model_size_gb == pytest.approx(2.381, abs=0.002)
+    assert v9.projector_size_gb == pytest.approx(0.581, abs=0.002)
+    assert gone.model_size_gb is None  # no manifest: the page's figure stays

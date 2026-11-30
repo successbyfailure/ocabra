@@ -227,6 +227,15 @@ type SourceFilter = "all" | "huggingface" | "ollama"
 const LLAMA_FAMILY: BackendType[] = ["llamacpp_mks", "llama_cpp"]
 const SUGGESTIONS = ["qwen3", "gemma", "llama", "mistral", "gpt-oss", "bge", "whisper", "flux"]
 
+/** What an Ollama tag needs in memory to run: its weights (the manifest's
+ *  model layer). The page's figure adds the vision projector, which llama.cpp
+ *  (Makespace) loads only for images: Bonsai 9B read as 3.2 GB instead of
+ *  2.4 and «did not fit» a 6 GB card (2026-11-30). */
+function ollamaWeightsGb(variant: OllamaModelVariant | null | undefined): number | null {
+  if (!variant) return null
+  return variant.modelSizeGb ?? variant.sizeGb ?? null
+}
+
 /** Ollama tags that are a size of the family ("8b", "latest"), not one of its
  *  quantizations ("8b-q8_0", "8b-fp16"): what the dialog chooses among. */
 function isPlainOllamaTag(tag: string): boolean {
@@ -384,7 +393,7 @@ export function GetModels() {
   const placementApplies = placementBackend === "llamacpp_mks" || placementBackend === "llama_cpp"
   const selectedPlaceGpus = placeGpus ?? fitGpus.map((g) => g.index)
   const placementAssessment = assessPlacement(
-    selectedOllamaVariant?.sizeGb ?? selectedFileVariant?.sizeGb ?? null,
+    ollamaWeightsGb(selectedOllamaVariant) ?? selectedFileVariant?.sizeGb ?? null,
     fitGpus,
     selectedPlaceGpus,
     placeCpu,
@@ -632,7 +641,7 @@ export function GetModels() {
             .filter((v) => isPlainOllamaTag(v.tag))
             .map((v) => ({
               id: v.name,
-              sizeGb: v.sizeGb,
+              sizeGb: ollamaWeightsGb(v),
               quantization: v.quantization,
               isDefault: v.tag === "latest",
             })),
@@ -960,9 +969,15 @@ export function GetModels() {
                       ollamaVariants.map((variant) => (
                         <option key={variant.name} value={variant.name}>
                           {variant.name}
-                          {variant.sizeGb ? ` · ${variant.sizeGb.toFixed(1)} GB` : ""}
+                          {variant.modelSizeGb
+                            ? ` · ${variant.modelSizeGb.toFixed(1)} GB${
+                                variant.projectorSizeGb ? ` + ${variant.projectorSizeGb.toFixed(1)} visión` : ""
+                              }`
+                            : variant.sizeGb
+                              ? ` · ${variant.sizeGb.toFixed(1)} GB`
+                              : ""}
                           {variant.quantization ? ` · ${variant.quantization}` : ""}
-                          {fitLabel(variant.sizeGb)}
+                          {fitLabel(ollamaWeightsGb(variant))}
                         </option>
                       ))
                     )}
