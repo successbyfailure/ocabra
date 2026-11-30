@@ -47,6 +47,8 @@ services:
     environment:
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # CUDA numbers GPUs like NVML (PCI order), the indices oCabra uses.
+      CUDA_DEVICE_ORDER: ${CUDA_DEVICE_ORDER:-PCI_BUS_ID}
       MODELS_DIR: /data/models
       HF_CACHE_DIR: /data/hf_cache
       VLLM_GPU_MEMORY_UTILIZATION: ${VLLM_GPU_MEMORY_UTILIZATION:-0.90}

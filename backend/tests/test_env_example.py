@@ -153,3 +153,16 @@ def test_config_md_esta_al_dia():
     assert (REPO / "docs" / "CONFIG.md").read_text(encoding="utf-8") == rendered, (
         "docs/CONFIG.md desactualizado: cd backend && python scripts/gen_config_docs.py"
     )
+
+
+def test_la_api_siempre_numera_las_gpus_como_nvml():
+    """Los workers que no fijan CUDA_DEVICE_ORDER (whisper, diffusers, TTS…) la
+    heredan: sin ella CUDA ordena «la más rápida primero» y en el hub la GPU 0
+    de oCabra (la 3060) era la 1 de CUDA (2026-11-30)."""
+    import yaml
+
+    compose = yaml.safe_load((REPO / "docker-compose.yml").read_text(encoding="utf-8"))
+    env = compose["services"]["api"]["environment"]
+    assert env["CUDA_DEVICE_ORDER"] == "${CUDA_DEVICE_ORDER:-PCI_BUS_ID}"
+    bootstrap = (REPO / "backend" / "ocabra" / "bootstrap.py").read_text(encoding="utf-8")
+    assert 'os.environ["CUDA_DEVICE_ORDER"]' in bootstrap

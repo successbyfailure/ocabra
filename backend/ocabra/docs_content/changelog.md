@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.162.1 — 2026-11-30
+
+- En máquinas con varias GPUs distintas, los modelos de whisper, Diffusers y
+  TTS podían cargarse en otra GPU que la asignada (CUDA las numeraba «la más
+  rápida primero» y oCabra por orden PCI): se quedaba sin memoria la tarjeta
+  equivocada y otros modelos no cabían. La api fija ahora
+  `CUDA_DEVICE_ORDER=PCI_BUS_ID` para todos sus workers; antes dependía de que
+  `.env` lo trajera, y el `.env.example` lo dejaba comentado.
+
 ## 0.162.0 — 2026-11-30
 
 - **Instalación sin GPU NVIDIA** (`bash setup.sh --cpu`): los modelos corren

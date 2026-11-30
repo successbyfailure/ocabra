@@ -256,6 +256,14 @@ async def _startup(app: FastAPI, teardown: _Teardown) -> None:
     from ocabra.core.scheduler import GPUScheduler
 
     gpu_manager = GPUManager()
+    # Every worker (whisper, diffusers, TTS… start without setting it) inherits
+    # this: CUDA's default order is "fastest first", so on a 3060 + 3090 host
+    # CUDA device 0 was the 3090 while oCabra's GPU 0 (NVML, PCI order) is the
+    # 3060, and a model placed on one card loaded on the other (2026-11-30,
+    # after the hub's .env lost the line that used to supply it).
+    import os
+
+    os.environ["CUDA_DEVICE_ORDER"] = settings.cuda_device_order or "PCI_BUS_ID"
     await gpu_manager.start()
     gpu_manager.fix_default_gpu_index()
     teardown.push("gpu_manager", gpu_manager.stop)
