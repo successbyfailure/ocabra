@@ -264,7 +264,20 @@ export function BackendCard({
 
       {/* Action buttons */}
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        {status === "not_installed" && (
+        {status === "not_installed" && backend.installSource === "built-in" && (
+          // Runs in its own container (Ollama): «installing» starts it; there
+          // is nothing to download into the api or build.
+          <button
+            type="button"
+            onClick={() => onInstall(backend.backendType, "auto")}
+            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+          >
+            <Download size={14} />
+            Instalar
+          </button>
+        )}
+
+        {status === "not_installed" && backend.installSource !== "built-in" && (
           <DropdownMenu.Root open={installMenuOpen} onOpenChange={setInstallMenuOpen}>
             <DropdownMenu.Trigger asChild>
               <button

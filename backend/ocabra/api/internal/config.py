@@ -895,7 +895,12 @@ def _privacy_temp_status() -> dict:
 
 # Reset here would leave something outside the settings object stale (the
 # Ollama daemon's env file, the federation manager): change those on their page.
-_NOT_RESETTABLE = {"ollama_num_parallel", "ollama_max_context", "federation_enabled"}
+_NOT_RESETTABLE = {
+    "ollama_num_parallel",
+    "ollama_max_context",
+    "ollama_enabled",
+    "federation_enabled",
+}
 _GPU_MANAGER_ATTRS = {
     "max_temperature_c",
     "gpu_throttle_enabled",

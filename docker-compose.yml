@@ -51,6 +51,10 @@ services:
       CUDA_DEVICE_ORDER: ${CUDA_DEVICE_ORDER:-PCI_BUS_ID}
       MODELS_DIR: /data/models
       HF_CACHE_DIR: /data/hf_cache
+      OLLAMA_SHARED_MODELS_DIR: /data/ollama_models
+      # Ollama is optional (compose profile «ollama», installed from Backends):
+      # off unless .env says so or it was installed from the panel.
+      OLLAMA_ENABLED: ${OLLAMA_ENABLED:-false}
       # Where the ACE-Step checkout is seen inside the api: the same path as on
       # the host when ACESTEP_ROOT is set (its venv has absolute paths), else
       # /opt/ace-step for the default ./data/ACE-Step-1.5.
@@ -123,11 +127,11 @@ services:
       - backends_data:/data/backends
       # Token the docker agent writes at startup (read-only here).
       - docker_agent_token:/run/ocabra-agent:ro
-      # Read-only mount of Ollama's manifest/blob store so the local scanner
-      # can surface Ollama-pulled GGUFs as llama.cpp candidates without a
-      # second download. Disabled by default (no OLLAMA_SHARED_MODELS_DIR);
-      # set to /data/ollama_models in .env to enable.
-      - ${AI_MODELS_ROOT:-./data/ai-models}/ollama/models:/data/ollama_models:ro
+      # Ollama's model store (manifests + blobs). oCabra downloads and updates
+      # the Ollama library into it itself, in Ollama's own layout, so Ollama
+      # is optional: llama.cpp serves the GGUFs straight from here, and an
+      # Ollama installed later (Backends) lists and serves the same tags.
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ollama/models:/data/ollama_models
       # No Docker socket, no .env, no compose file here (SEG-03 phase 2,
       # 2026-11-17): every Docker operation goes to docker-agent, which holds
       # them. With the socket, whoever controlled the api was root on the host.
@@ -181,6 +185,9 @@ services:
     image: ${OCABRA_API_IMAGE:-ocabra-api:slim}
     entrypoint: ["python", "-m", "ocabra.docker_agent"]
     env_file: .env
+    environment:
+      # Its compose calls target this project, not «ocabra» (see ops._compose).
+      OCABRA_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - docker_agent_token:/run/ocabra-agent
@@ -334,6 +341,13 @@ services:
     # `compose pull` + recrear (Ajustes > Ollama) y compara con la última
     # release; con una etiqueta fija ese botón no haría nada. Corre la 0.40.16.
     image: ollama/ollama:latest
+    # Optional since 2026-11-30: not started by default. Backends → Ollama →
+    # «Instalar» starts it (docker-agent), or COMPOSE_PROFILES=ollama in .env
+    # (setup.sh --with-ollama).
+    profiles: ["ollama"]
+    # Same uid as the api: both write the shared store (oCabra downloads the
+    # Ollama library itself), so neither ends up with files it cannot touch.
+    user: "${OCABRA_UID:-1000}:${OCABRA_GID:-1000}"
     gpus: all
     environment:
       NVIDIA_VISIBLE_DEVICES: all
@@ -347,6 +361,9 @@ services:
       # cuantización del KV en llama.cpp REQUIERE flash attention activado.
       OLLAMA_FLASH_ATTENTION: "1"
       OLLAMA_KV_CACHE_TYPE: "q8_0"
+      # Not root: no /root. Its key and the store live in the mounted folder.
+      HOME: /ollama
+      OLLAMA_MODELS: /ollama/models
     # Paralelismo y contexto máximo (OLLAMA_NUM_PARALLEL y
     # OLLAMA_CONTEXT_LENGTH): ajustes globales de oCabra (Ajustes > Ollama),
     # que escribe este fichero y recrea el servicio. Un único daemon para
@@ -355,7 +372,7 @@ services:
       - path: ./data/ollama/ollama.env
         required: false
     volumes:
-      - ${AI_MODELS_ROOT:-./data/ai-models}/ollama:/root/.ollama
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ollama:/ollama
     # Solo desde el propio host. oCabra habla con Ollama por la red de compose
     # (http://ollama:11434) y lo protege con claves, grupos y estadísticas;
     # publicado en todas las interfaces, cualquiera de la red usaba, descargaba

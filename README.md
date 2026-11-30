@@ -35,7 +35,9 @@ bash setup.sh
 
 Then open **http://localhost:8484**:
 
-1. **Backends** → install **llama.cpp** (pre-built, a few minutes).
+1. **llama.cpp** installs itself in the background on the first start (pre-built;
+   compiled for CPU without a GPU). **Backends** shows the progress; Ollama
+   and the other engines are optional and installed from there.
 2. **Models → Get models** → search Hugging Face and Ollama, filtered by type,
    size, format and backend. Each result says whether it fits your GPUs (or
    needs RAM); the install dialog preselects the file that fits best, and

@@ -425,18 +425,28 @@ class OllamaRegistry:
         model_ref: str,
         progress_callback: Callable[[float, float | None], None],
     ) -> Path:
+        """Download (or update) an Ollama tag into the shared Ollama store.
+
+        oCabra fetches it from the registry itself (``pull_from_registry``):
+        Ollama does not have to be installed or running to download from its
+        library, and the store keeps Ollama's own layout, so a daemon started
+        later lists and serves the same tags. The daemon is only a fallback
+        when the direct download fails and it is enabled and running.
+        """
         try:
-            return await self._pull_via_daemon(model_ref, progress_callback)
-        except httpx.ConnectError as exc:
-            # No Ollama daemon here (the ocabra-node image on a rented GPU has
-            # none): fetch the tag from the registry ourselves, into the same
-            # store layout, so everything that reads Ollama tags still works.
-            logger.warning(
-                "ollama daemon unreachable (%s); pulling %s straight from the registry",
-                exc,
-                model_ref,
-            )
             return await self.pull_from_registry(model_ref, progress_callback)
+        except Exception as exc:
+            if not settings.ollama_enabled:
+                raise
+            logger.warning(
+                "direct registry pull of %s failed (%s); trying the Ollama daemon",
+                model_ref,
+                exc,
+            )
+            try:
+                return await self._pull_via_daemon(model_ref, progress_callback)
+            except httpx.ConnectError:
+                raise exc from None
 
     async def pull_from_registry(
         self,

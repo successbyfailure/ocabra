@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -400,10 +401,17 @@ async def test_install_unknown_backend_raises(installer: BackendInstaller) -> No
 
 
 @pytest.mark.asyncio
-async def test_install_builtin_rejected(installer: BackendInstaller) -> None:
-    await installer.start()
+async def test_install_builtin_rejected(worker_pool: WorkerPool, backends_dir: Path) -> None:
+    # Ollama is the one built-in that «installs» (starts its container); any
+    # other always-available backend still refuses.
+    inst = BackendInstaller(
+        backends_dir=backends_dir,
+        worker_pool=worker_pool,
+        backend_registry={"external": _AlwaysAvailableMockBackend()},
+    )
+    await inst.start()
     with pytest.raises(ValueError):
-        async for _ in installer.install("ollama", method="source"):
+        async for _ in inst.install("external", method="source"):
             pass
 
 
@@ -1304,3 +1312,138 @@ async def test_post_install_script_gets_enable_cuda_off_without_driver(
         src_dir=None, bin_dir=tmp_path,
     )
     assert seen["ENABLE_CUDA"] == "OFF"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_ollama_shows_installed_only_when_enabled(
+    worker_pool: WorkerPool, backends_dir: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    from ocabra.config import settings
+
+    monkeypatch.setattr(settings, "ollama_enabled", enabled)
+    inst = BackendInstaller(
+        backends_dir=backends_dir,
+        worker_pool=worker_pool,
+        backend_registry={"ollama": _AlwaysAvailableMockBackend()},
+    )
+    await inst.start()
+    state = inst._states["ollama"]
+    assert state.install_source == "built-in"
+    assert state.install_status == (
+        BackendInstallStatus.INSTALLED if enabled else BackendInstallStatus.NOT_INSTALLED
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [0, 1])
+async def test_installing_ollama_starts_its_container_and_enables_it(
+    worker_pool: WorkerPool, backends_dir: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from ocabra.config import settings
+    from ocabra.core import docker_ops
+
+    monkeypatch.setattr(settings, "ollama_enabled", False)
+    calls: list[str] = []
+
+    async def fake_call(op, **args):  # noqa: ANN001
+        calls.append(op)
+        return {"code": code, "stdout": "", "stderr": "" if code == 0 else "boom"}
+
+    saved: dict = {}
+
+    async def fake_save(session, key, value):  # noqa: ANN001
+        saved[key] = value
+
+    @asynccontextmanager
+    async def fake_session():
+        yield SimpleNamespace(commit=AsyncMock())
+
+    monkeypatch.setattr(docker_ops, "call", fake_call)
+    monkeypatch.setattr("ocabra.db.server_config.save_override", fake_save)
+    monkeypatch.setattr("ocabra.database.AsyncSessionLocal", fake_session)
+    inst = BackendInstaller(
+        backends_dir=backends_dir,
+        worker_pool=worker_pool,
+        backend_registry={"ollama": _AlwaysAvailableMockBackend()},
+    )
+    await inst.start()
+    states = await _collect_states(inst.install("ollama"))
+    assert calls == ["ollama.recreate"]
+    if code == 0:
+        assert states[-1].install_status == BackendInstallStatus.INSTALLED
+        assert settings.ollama_enabled is True and saved == {"ollama_enabled": True}
+    else:
+        assert states[-1].install_status == BackendInstallStatus.ERROR
+        assert settings.ollama_enabled is False and saved == {}
+
+
+def _fake_db(monkeypatch, saved: dict):
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def fake_session():
+        yield SimpleNamespace(commit=AsyncMock())
+
+    async def fake_load(session):  # noqa: ANN001
+        return dict(saved)
+
+    async def fake_save(session, key, value):  # noqa: ANN001
+        saved[key] = value
+
+    monkeypatch.setattr("ocabra.database.AsyncSessionLocal", fake_session)
+    monkeypatch.setattr("ocabra.db.server_config.load_overrides", fake_load)
+    monkeypatch.setattr("ocabra.db.server_config.save_override", fake_save)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "expected", "flag"),
+    [
+        ("fresh", ["llamacpp_mks"], True),
+        ("has_backends", [], True),  # the hub: left alone
+        ("already_done", [], True),  # uninstalled later: not reinstalled
+        ("fails", [], False),  # retried at the next start
+    ],
+)
+async def test_first_start_installs_llamacpp_mks(
+    worker_pool: WorkerPool,
+    backends_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+    expected: list[str],
+    flag: bool,
+) -> None:
+    from ocabra.core import backend_installer as bi
+
+    saved: dict = {"initial_backends_done": "true"} if scenario == "already_done" else {}
+    _fake_db(monkeypatch, saved)
+    inst = BackendInstaller(
+        backends_dir=backends_dir,
+        worker_pool=worker_pool,
+        backend_registry={
+            "llamacpp_mks": _InstallableMockBackend(),
+            "mock": _InstallableMockBackend(),
+        },
+        assume_fat_image=False,
+    )
+    await inst.start()
+    if scenario == "has_backends":
+        inst._states["mock"].install_status = BackendInstallStatus.INSTALLED
+    asked: list[str] = []
+
+    async def fake_install(self, backend_type, method="auto"):  # noqa: ANN001
+        asked.append(backend_type)
+        state = self._states[backend_type]
+        state.install_status = (
+            BackendInstallStatus.ERROR if scenario == "fails" else BackendInstallStatus.INSTALLED
+        )
+        yield state
+
+    monkeypatch.setattr(BackendInstaller, "install", fake_install)
+    out = await bi.install_initial_backends(inst, ["llamacpp_mks"])
+    assert out == expected
+    assert asked == (["llamacpp_mks"] if scenario in ("fresh", "fails") else [])
+    assert ("initial_backends_done" in saved) is flag

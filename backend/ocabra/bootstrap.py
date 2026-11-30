@@ -377,6 +377,20 @@ async def _startup(app: FastAPI, teardown: _Teardown) -> None:
     app.state.backend_installer = backend_installer
     logger.info("backend_installer_ready")
 
+    # A fresh install gets llama.cpp (Makespace fork) without a trip to
+    # Backends: prebuilt with a GPU, compiled for CPU without one. Background,
+    # so the panel is up meanwhile; the Backends page shows the progress.
+    if settings.initial_backends:
+        from ocabra.core.backend_installer import install_initial_backends
+
+        async def _initial_backends() -> None:
+            try:
+                await install_initial_backends(backend_installer, list(settings.initial_backends))
+            except Exception as exc:  # noqa: BLE001 — it can still be installed by hand
+                logger.warning("initial_backends_failed", error=str(exc))
+
+        teardown.cancel_on_exit(asyncio.create_task(_initial_backends(), name="initial-backends"))
+
     # ── Everything ModelManager's background loops use is wired BEFORE
     # model_manager.start() (BUG-26). They used to be injected afterwards,
     # up to the end of startup, and it only worked because the PIN autoload

@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 383 variables, pero una instalación solo necesita las de la
+oCabra lee 385 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -22,7 +22,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 
 ## De la instalación (`.env`, opcionales)
 
-`HF_TOKEN`, `OCABRA_HTTP_PORT`, `PUBLIC_URL`, `USE_HTTPS`, `AUTH_COOKIE_DOMAIN`, `CADDY_TRUSTED_PROXIES`, `OLLAMA_BIND`, `SERVICES_PORTAL_PORT`, `ACESTEP_ROOT`, `OCABRA_API_IMAGE`, `OCABRA_FRONTEND_IMAGE`, `OCABRA_HW_MONITOR_IMAGE`, `BACKEND_OCI_TOKEN`, `THERMAL_CAP_ENABLED`, `COMPOSE_FILE`, `OLLAMA_SHARED_MODELS_DIR`
+`HF_TOKEN`, `OCABRA_HTTP_PORT`, `PUBLIC_URL`, `USE_HTTPS`, `AUTH_COOKIE_DOMAIN`, `CADDY_TRUSTED_PROXIES`, `OLLAMA_BIND`, `SERVICES_PORTAL_PORT`, `ACESTEP_ROOT`, `OCABRA_API_IMAGE`, `OCABRA_FRONTEND_IMAGE`, `OCABRA_HW_MONITOR_IMAGE`, `BACKEND_OCI_TOKEN`, `THERMAL_CAP_ENABLED`, `COMPOSE_FILE`, `COMPOSE_PROFILES`
 
 ## Se cambian en el panel
 
@@ -31,7 +31,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 - **Ajustes → Almacenamiento**: `DOWNLOAD_DIR`
 - **Ajustes → Generación**: `GENERATION_GPU_UTIL_THRESHOLD_PCT`, `COMFYUI_IDLE_UNLOAD_SECONDS`, `COMFYUI_GENERATION_GRACE_PERIOD_S`, `COMFYUI_PREFERRED_GPU`, `A1111_IDLE_UNLOAD_SECONDS`, `A1111_GENERATION_GRACE_PERIOD_S`, `A1111_PREFERRED_GPU`, `TRELLIS2_IDLE_UNLOAD_SECONDS`, `TRELLIS2_GENERATION_GRACE_PERIOD_S`, `TRELLIS2_PREFERRED_GPU`, `ACESTEP_IDLE_UNLOAD_SECONDS`, `ACESTEP_GENERATION_GRACE_PERIOD_S`, `ACESTEP_PREFERRED_GPU`, `UNSLOTH_IDLE_UNLOAD_SECONDS`, `UNSLOTH_GENERATION_GRACE_PERIOD_S`, `UNSLOTH_PREFERRED_GPU`
 - **Ajustes → Routing & Sessions**: `ROUTING_ENABLED`, `ROUTER_CONFIDENCE_FLOOR`, `MAX_DRAIN_TIMEOUT_S`, `SESSION_PAUSE_THRESHOLD_S`, `SESSION_MAX_IDLE_S`, `BATCH_PRIORITY_ENABLED`, `BATCH_PREEMPT_MODE`, `BATCH_PREEMPT_MIN_ELAPSED_S`, `BATCH_PREEMPT_GRACE_S`, `BATCH_FREE_SLOTS_PCT`, `BATCH_RESUME_COOLDOWN_SLOTS_S`, `BATCH_RESUME_COOLDOWN_EVICTION_S`, `BATCH_INTER_JOB_COOLDOWN_S`
-- **Backends (tarjeta del backend)**: `VLLM_GPU_MEMORY_UTILIZATION`, `VLLM_MAX_NUM_SEQS`, `VLLM_MAX_NUM_BATCHED_TOKENS`, `VLLM_ENABLE_PREFIX_CACHING`, `VLLM_ENFORCE_EAGER`, `SGLANG_MEM_FRACTION_STATIC`, `SGLANG_CONTEXT_LENGTH`, `SGLANG_DISABLE_RADIX_CACHE`, `LLAMA_CPP_GPU_LAYERS`, `LLAMA_CPP_CTX_SIZE`, `LLAMA_CPP_FLASH_ATTN`, `BITNET_GPU_LAYERS`, `BITNET_CTX_SIZE`, `BITNET_FLASH_ATTN`, `DIFFUSERS_TORCH_DTYPE`, `DIFFUSERS_OFFLOAD_MODE`, `DIFFUSERS_ENABLE_TORCH_COMPILE`, `DIFFUSERS_ENABLE_XFORMERS`, `DIFFUSERS_ALLOW_TF32`, `TENSORRT_LLM_ENABLED`, `TENSORRT_LLM_MAX_BATCH_SIZE`, `TENSORRT_LLM_CONTEXT_LENGTH`, `WHISPER_STARTUP_TIMEOUT_S`, `OPENAI_AUDIO_MAX_PART_SIZE_MB`, `OLLAMA_NUM_PARALLEL`, `OLLAMA_MAX_CONTEXT`
+- **Backends (tarjeta del backend)**: `VLLM_GPU_MEMORY_UTILIZATION`, `VLLM_MAX_NUM_SEQS`, `VLLM_MAX_NUM_BATCHED_TOKENS`, `VLLM_ENABLE_PREFIX_CACHING`, `VLLM_ENFORCE_EAGER`, `SGLANG_MEM_FRACTION_STATIC`, `SGLANG_CONTEXT_LENGTH`, `SGLANG_DISABLE_RADIX_CACHE`, `LLAMA_CPP_GPU_LAYERS`, `LLAMA_CPP_CTX_SIZE`, `LLAMA_CPP_FLASH_ATTN`, `BITNET_GPU_LAYERS`, `BITNET_CTX_SIZE`, `BITNET_FLASH_ATTN`, `DIFFUSERS_TORCH_DTYPE`, `DIFFUSERS_OFFLOAD_MODE`, `DIFFUSERS_ENABLE_TORCH_COMPILE`, `DIFFUSERS_ENABLE_XFORMERS`, `DIFFUSERS_ALLOW_TF32`, `TENSORRT_LLM_ENABLED`, `TENSORRT_LLM_MAX_BATCH_SIZE`, `TENSORRT_LLM_CONTEXT_LENGTH`, `WHISPER_STARTUP_TIMEOUT_S`, `OPENAI_AUDIO_MAX_PART_SIZE_MB`, `OLLAMA_NUM_PARALLEL`, `OLLAMA_MAX_CONTEXT`, `OLLAMA_ENABLED`
 - **Federación**: `FEDERATION_ENABLED`, `FEDERATION_NODE_NAME`, `FEDERATION_ACCEPT_JOIN_REQUESTS`
 - **PATCH /ocabra/config (sin control en el panel)**: `INFERENCE_REQUEST_TIMEOUT_SECONDS`, `VLLM_LIMIT_MM_PER_PROMPT_IMAGE`
 
@@ -94,6 +94,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 |---|---|---|---|
 | `BACKENDS_DIR` | `/data/backends` | .env (avanzado; casi nunca hace falta) | Cada backend se instala aparte (Ajustes → Backends) en un subdirectorio de BACKENDS_DIR (volumen backends_data): descargándolo ya construido del registro OCI o compilándolo desde el código fuente. |
 | `BACKEND_OCI_REPOSITORY` | `ghcr.io/successbyfailure/ocabra-backends` | .env (avanzado; casi nunca hace falta) | Repositorio OCI con un tag por backend. Vacío = solo instalación desde fuente. |
+| `INITIAL_BACKENDS` | `["llamacpp_mks"]` | .env (avanzado; casi nunca hace falta) | Backends que se instalan solos en el primer arranque de una instalación nueva (ninguno instalado aún), en segundo plano. [] = ninguno. |
 | `BACKEND_OCI_TOKEN` | — | .env (de la instalación) | Token de lectura si ese repositorio es privado (un token de GitHub con read:packages). Vacío = repositorio público; si es privado y falta, la instalación en modo auto cae a compilar desde fuente. |
 | `BACKENDS_FAT_IMAGE` | `true` | .env (avanzado; casi nunca hace falta) | true en la imagen "fat" (todo preinstalado): los backends sin metadata.json cuentan como integrados. La imagen slim (la de por defecto) ya lo fija a false en su Dockerfile. |
 
@@ -258,8 +259,8 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 
 | Variable | Por defecto | Dónde | Descripción |
 |---|---|---|---|
-| `OLLAMA_ENABLED` | `true` | .env (avanzado; casi nunca hace falta) | false en hosts sin daemon Ollama (imagen ocabra-node). |
-| `OLLAMA_BASE_URL` | `http://ollama:11434` | .env (avanzado; casi nunca hace falta) | false en hosts sin daemon Ollama (imagen ocabra-node). |
+| `OLLAMA_ENABLED` | `false` | Backends (tarjeta del backend) | Ollama es opcional: oCabra descarga y actualiza su biblioteca sin él (al almacén con su formato) y llama.cpp sirve esos GGUF. true = hay daemon (perfil «ollama» de compose); lo activa también Backends → Ollama → Instalar. |
+| `OLLAMA_BASE_URL` | `http://ollama:11434` | .env (avanzado; casi nunca hace falta) | Ollama es opcional: oCabra descarga y actualiza su biblioteca sin él (al almacén con su formato) y llama.cpp sirve esos GGUF. true = hay daemon (perfil «ollama» de compose); lo activa también Backends → Ollama → Instalar. |
 | `OLLAMA_NODE_AUTOSTART` | `false` | .env (avanzado; casi nunca hace falta) | Imagen ocabra-node (pods): sin contenedor de Ollama, baja y arranca uno propio la primera vez que un modelo de Ollama lo necesita. El hub fija la versión (la de su Ollama) al lanzar el pod. |
 | `OLLAMA_NODE_VERSION` | — | .env (avanzado; casi nunca hace falta) | Imagen ocabra-node (pods): sin contenedor de Ollama, baja y arranca uno propio la primera vez que un modelo de Ollama lo necesita. El hub fija la versión (la de su Ollama) al lanzar el pod. |
 | `OLLAMA_NUM_PARALLEL` | `2` | Backends (tarjeta del backend) | Valores iniciales; se cambian en Ajustes → Ollama, que reescribe data/ollama/ollama.env y recrea el servicio. |
@@ -270,7 +271,8 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `OLLAMA_RELOAD_SPILLED` | `true` | .env (avanzado; casi nunca hace falta) | Recargar un modelo WARM/PIN que se ha derramado a CPU cuando vuelve a caber entero en GPU (margen y enfriamiento por modelo). |
 | `OLLAMA_RELOAD_SPILLED_MARGIN_MB` | `512` | .env (avanzado; casi nunca hace falta) | Recargar un modelo WARM/PIN que se ha derramado a CPU cuando vuelve a caber entero en GPU (margen y enfriamiento por modelo). |
 | `OLLAMA_RELOAD_SPILLED_COOLDOWN_SECONDS` | `300` | .env (avanzado; casi nunca hace falta) | Recargar un modelo WARM/PIN que se ha derramado a CPU cuando vuelve a caber entero en GPU (margen y enfriamiento por modelo). |
-| `OLLAMA_SHARED_MODELS_DIR` | `/data/ollama_models` | .env (de la instalación) | Expone como modelos llama.cpp los GGUF que Ollama ya tiene bajados. Debe coincidir con el montaje de solo lectura de compose; vacío = desactivado. |
+| `OLLAMA_SHARED_MODELS_DIR` | — | .env (avanzado; casi nunca hace falta) | Almacén de modelos de Ollama dentro de la api (manifiestos + blobs): ahí descarga oCabra la biblioteca de Ollama. docker-compose.yml lo fija. |
+| `COMPOSE_PROFILES` | — | .env (de la instalación) | Perfiles de compose activos: «ollama» arranca el daemon con el stack (setup.sh --with-ollama). Sin él, Ollama se instala desde Backends. |
 
 ### llama.cpp (llama_cpp / llamacpp_mks)
 

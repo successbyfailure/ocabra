@@ -95,21 +95,49 @@ async def test_corrupt_blob_is_rejected(tmp_path):
     assert not (tmp_path / "manifests").exists()
 
 
-async def test_pull_falls_back_to_registry_without_daemon(monkeypatch, tmp_path):
+async def test_pull_goes_to_the_registry_even_with_a_daemon(monkeypatch, tmp_path):
+    """oCabra downloads Ollama tags itself: Ollama need not be installed."""
     reg = OllamaRegistry("http://ollama:11434")
-    called = {}
+    called = []
 
-    async def no_daemon(model_ref, cb):
-        raise httpx.ConnectError("Name or service not known")
-
-    async def from_registry(model_ref, cb, **kw):
-        called["ref"] = model_ref
+    async def daemon(model_ref, cb):
+        called.append("daemon")
         return tmp_path
 
-    monkeypatch.setattr(reg, "_pull_via_daemon", no_daemon)
+    async def from_registry(model_ref, cb, **kw):
+        called.append("registry")
+        return tmp_path
+
+    monkeypatch.setattr(reg, "_pull_via_daemon", daemon)
     monkeypatch.setattr(reg, "pull_from_registry", from_registry)
     await reg.pull("gemma4:26b", lambda *a: None)
-    assert called == {"ref": "gemma4:26b"}
+    assert called == ["registry"]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_daemon_is_only_a_fallback_when_enabled(monkeypatch, tmp_path, enabled):
+    from ocabra.registry import ollama_registry as mod
+
+    reg = OllamaRegistry("http://ollama:11434")
+    called = []
+
+    async def daemon(model_ref, cb):
+        called.append("daemon")
+        return tmp_path
+
+    async def broken_registry(model_ref, cb, **kw):
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(mod.settings, "ollama_enabled", enabled)
+    monkeypatch.setattr(reg, "_pull_via_daemon", daemon)
+    monkeypatch.setattr(reg, "pull_from_registry", broken_registry)
+    if enabled:
+        await reg.pull("gemma4:26b", lambda *a: None)
+        assert called == ["daemon"]
+    else:
+        with pytest.raises(RuntimeError, match="registry down"):
+            await reg.pull("gemma4:26b", lambda *a: None)
+        assert called == []
 
 
 def test_busqueda_de_ollama_lee_capacidades_tamanos_y_descargas() -> None:

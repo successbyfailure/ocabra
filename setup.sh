@@ -6,6 +6,7 @@
 #   bash setup.sh --build          # always build the images from this checkout
 #   bash setup.sh --with-services  # also the optional UI/model services
 #   bash setup.sh --cpu            # no NVIDIA GPU: models run in RAM (slow)
+#   bash setup.sh --with-ollama    # also start an Ollama daemon (optional)
 #   bash setup.sh --yes            # no questions (defaults; generated admin password)
 #
 # Environment overrides for unattended installs (only used when .env is new):
@@ -34,15 +35,17 @@ MODE=auto
 WITH_SERVICES=false
 ASSUME_YES=false
 CPU_ONLY=false
+WITH_OLLAMA=false
 for arg in "$@"; do
     case "$arg" in
         --with-services) WITH_SERVICES=true ;;
         --cpu) CPU_ONLY=true ;;
+        --with-ollama) WITH_OLLAMA=true ;;
         --images) MODE=images ;;
         --build) MODE=build ;;
         -y|--yes|--non-interactive) ASSUME_YES=true ;;
         -h|--help)
-            sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) fatal "Unknown option: $arg (see bash setup.sh --help)" ;;
@@ -251,7 +254,7 @@ elif [ -z "$(env_value AI_MODELS_ROOT)" ]; then
     fi
 fi
 if [ -z "$(env_value ACESTEP_ROOT)" ]; then
-    if [ -d "$LEGACY_ACESTEP_ROOT/checkpoints" ] && [ -n "$(ls -A "$LEGACY_ACESTEP_ROOT/checkpoints" 2>/dev/null)" ]; then
+    if ! $ENV_CREATED && [ -d "$LEGACY_ACESTEP_ROOT/checkpoints" ] && [ -n "$(ls -A "$LEGACY_ACESTEP_ROOT/checkpoints" 2>/dev/null)" ]; then
         set_env_value ACESTEP_ROOT "$LEGACY_ACESTEP_ROOT"
     else
         set_env_value ACESTEP_ROOT "${SCRIPT_DIR}/data/ACE-Step-1.5"
@@ -347,7 +350,7 @@ for directory in "${dirs[@]}"; do
 done
 foreign=()
 for directory in "${dirs[@]}"; do
-    case "$directory" in ./data/postgres_data|./caddy/*|"$AI_MODELS_ROOT/ollama"*) continue ;; esac
+    case "$directory" in ./data/postgres_data|./caddy/*) continue ;; esac
     [ "$(stat -c %u "$directory")" = "$OCABRA_UID" ] || foreign+=("$directory")
 done
 if [ "${#foreign[@]}" -gt 0 ]; then
@@ -395,10 +398,22 @@ fi
 
 "${COMPOSE[@]}" config -q || fatal "docker-compose.yml is not valid with the current .env."
 
-CORE_SERVICES=(api docker-agent frontend postgres redis hw-monitor ollama caddy)
+# Ollama is optional (compose profile «ollama»): oCabra downloads the Ollama
+# library itself and llama.cpp serves it. --with-ollama, or an install whose
+# .env already enables it, starts the daemon too; otherwise it can be
+# installed later from Backends.
+if $WITH_OLLAMA; then
+    set_env_value COMPOSE_PROFILES ollama
+    set_env_value OLLAMA_ENABLED true
+fi
+CORE_SERVICES=(api docker-agent frontend postgres redis hw-monitor caddy)
+if [ "$(env_value OLLAMA_ENABLED)" = "true" ] || [[ "$(env_value COMPOSE_PROFILES)" == *ollama* ]]; then
+    CORE_SERVICES+=(ollama)
+fi
 # ollama is the official image as is (no build:); `up -d` pulls it.
 BUILD_SERVICES=()
-PULL_SERVICES=(postgres redis ollama caddy)
+PULL_SERVICES=(postgres redis caddy)
+[[ " ${CORE_SERVICES[*]} " == *" ollama "* ]] && PULL_SERVICES+=(ollama)
 if [ "$MODE" = images ]; then
     PULL_SERVICES+=(api docker-agent frontend)
 else
@@ -480,9 +495,9 @@ elif [ -n "$(env_value OCABRA_ADMIN_USER)" ]; then
 fi
 echo -e "  ${BOLD}Next steps${NC}"
 if $CPU_ONLY; then
-    echo -e "   1. Log in, open ${BOLD}Backends${NC} and install ${BOLD}llama.cpp${NC}: without a GPU it is compiled for CPU (10–30 min)."
+    echo -e "   1. ${BOLD}llama.cpp${NC} is being installed in the background, compiled for CPU (10–30 min; progress in ${BOLD}Backends${NC})."
 else
-    echo -e "   1. Log in, open ${BOLD}Backends${NC} and install ${BOLD}llama.cpp${NC} (a pre-built download, a few minutes)."
+    echo -e "   1. ${BOLD}llama.cpp${NC} is being installed in the background (a pre-built download; progress in ${BOLD}Backends${NC})."
 fi
 echo -e "   2. ${BOLD}Models → Get models${NC}: search a model; each result shows whether it fits this machine"
 echo -e "      ($(( TOTAL_VRAM_MB / 1024 )) GB of VRAM on ${GPU_COUNT} GPU(s), $(( RAM_MB / 1024 )) GB of RAM)."

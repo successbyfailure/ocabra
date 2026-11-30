@@ -63,6 +63,12 @@ INSTALL_LOG_MAX_LINES = 500
 CUDA_PREBUILT = frozenset({"llama_cpp", "llamacpp_mks"})
 
 
+def _ollama_enabled() -> bool:
+    from ocabra.config import settings
+
+    return bool(settings.ollama_enabled)
+
+
 def cuda_driver_available() -> bool:
     """True when the NVIDIA driver library is loadable here (``libcuda.so.1``,
     mounted by the NVIDIA container runtime). False on a CPU-only install."""
@@ -266,14 +272,22 @@ class BackendInstaller:
             meta = await self._load_metadata(backend_type)
 
             if spec is None:
-                # Backend is always available (e.g. ollama) — mark as built-in.
+                # Backend that runs outside the api (ollama): "installed" is
+                # whether it is enabled here. Ollama is optional since
+                # 2026-11-30 (its own container, compose profile «ollama»);
+                # oCabra downloads its library without it.
                 builtin = _BUILTIN_INFO.get(backend_type, {})
+                enabled = backend_type != "ollama" or _ollama_enabled()
                 self._states[backend_type] = BackendModuleState(
                     backend_type=backend_type,
                     display_name=builtin.get("display_name", backend_type),
                     description=builtin.get("description", "External or always-available backend."),
                     tags=list(builtin.get("tags", [])),
-                    install_status=BackendInstallStatus.INSTALLED,
+                    install_status=(
+                        BackendInstallStatus.INSTALLED
+                        if enabled
+                        else BackendInstallStatus.NOT_INSTALLED
+                    ),
                     install_source="built-in",
                     installed_at=None,
                 )
@@ -420,6 +434,11 @@ class BackendInstaller:
         if backend_type not in self._backends:
             raise KeyError(f"Backend '{backend_type}' is not registered")
 
+        if backend_type == "ollama" and self._backends[backend_type].install_spec is None:
+            async for state in self._enable_ollama():
+                yield state
+            return
+
         existing_task = self._install_tasks.get(backend_type)
         if existing_task is not None and not existing_task.done():
             raise BackendAlreadyInstallingError(
@@ -523,6 +542,60 @@ class BackendInstaller:
         ):
             return f"Cannot reinstall '{backend_type}' while models use it: unload them first"
         return None
+
+    async def _enable_ollama(self) -> AsyncIterator[BackendModuleState]:
+        """«Install» Ollama: start its container (docker-agent) and enable it.
+
+        The models it serves are already in its store when oCabra downloaded
+        them (same layout as ``ollama pull``), so it lists them at once.
+        """
+        from ocabra.config import settings
+        from ocabra.core import docker_ops
+        from ocabra.database import AsyncSessionLocal
+        from ocabra.db.server_config import save_override
+
+        state = self._states.get("ollama") or BackendModuleState(
+            backend_type="ollama",
+            display_name="Ollama",
+            description="",
+            tags=[],
+            install_status=BackendInstallStatus.NOT_INSTALLED,
+        )
+        self._states["ollama"] = state
+        self._install_logs["ollama"] = []
+        state.install_status = BackendInstallStatus.INSTALLING
+        state.error = None
+        state.install_progress = 0.2
+        state.install_detail = (
+            "Arrancando el contenedor de Ollama (descarga su imagen la primera vez)"
+        )
+        self._log("ollama", state.install_detail)
+        yield state
+        try:
+            result = await docker_ops.call("ollama.recreate")
+        except Exception as exc:  # noqa: BLE001 — shown on the card
+            result = {"code": 1, "stderr": str(exc)}
+        for line in (
+            str(result.get("stdout") or "") + str(result.get("stderr") or "")
+        ).splitlines():
+            self._log("ollama", line)
+        if int(result.get("code") or 0) != 0:
+            state.install_status = BackendInstallStatus.ERROR
+            state.error = (str(result.get("stderr") or "") or "no se pudo arrancar Ollama")[-500:]
+            state.install_progress = None
+            state.install_detail = None
+            yield state
+            return
+        settings.ollama_enabled = True
+        async with AsyncSessionLocal() as session:
+            await save_override(session, "ollama_enabled", True)
+            await session.commit()
+        state.install_status = BackendInstallStatus.INSTALLED
+        state.install_progress = None
+        state.install_detail = None
+        state.installed_at = datetime.now(UTC)
+        self._log("ollama", "Ollama activo")
+        yield state
 
     async def _oci_available(self, backend_type: str) -> bool:
         try:
@@ -1379,9 +1452,10 @@ _BUILTIN_INFO: dict[str, dict[str, Any]] = {
     "ollama": {
         "display_name": "Ollama",
         "description": (
-            "Servidor Ollama en su propio contenedor: modelos GGUF de su registro, chat y "
-            "embeddings. Un único daemon para todos sus modelos, con paralelismo y contexto "
-            "máximo globales."
+            "Servidor Ollama en su propio contenedor (opcional). oCabra ya descarga y "
+            "actualiza la biblioteca de Ollama sin él y llama.cpp sirve esos modelos; "
+            "instálalo para servirlos también con Ollama. Un único daemon con "
+            "paralelismo y contexto máximo globales."
         ),
         "tags": ["LLM", "GGUF", "CUDA"],
     },
@@ -1650,3 +1724,55 @@ __all__ = [
     "venv_cuda_home",
     "venv_nvidia_ld_library_path",
 ]
+
+
+INITIAL_BACKENDS_DONE_KEY = "initial_backends_done"
+
+
+async def install_initial_backends(installer: BackendInstaller, names: list[str]) -> list[str]:
+    """First start of a fresh install: install ``names`` (llamacpp_mks) so a
+    new user can download and run a model without visiting Backends first.
+
+    Only when no installable backend is installed yet (a node that already
+    has some, like the hub, is left alone) and only once: a flag in
+    ``server_config`` remembers it, so uninstalling them later sticks. A
+    failed install is retried at the next start. Returns what it installed.
+    """
+    from ocabra.database import AsyncSessionLocal
+    from ocabra.db.server_config import load_overrides, save_override
+
+    async with AsyncSessionLocal() as session:
+        if INITIAL_BACKENDS_DONE_KEY in await load_overrides(session):
+            return []
+    states = [s for s in installer.list_states() if s.install_source != "built-in"]
+    already = any(s.install_status == BackendInstallStatus.INSTALLED for s in states)
+    installed: list[str] = []
+    failed = False
+    if not already:
+        for name in names:
+            try:
+                state = installer.get_state(name)
+            except KeyError:
+                logger.warning("initial_backend_unknown", backend_type=name)
+                continue
+            if state.install_status == BackendInstallStatus.INSTALLED:
+                continue
+            logger.info("initial_backend_install_started", backend_type=name)
+            last = None
+            async for state_update in installer.install(name, method="auto"):
+                last = state_update
+            if last is not None and last.install_status == BackendInstallStatus.INSTALLED:
+                installed.append(name)
+                logger.info("initial_backend_installed", backend_type=name)
+            else:
+                failed = True
+                logger.warning(
+                    "initial_backend_install_failed",
+                    backend_type=name,
+                    error=getattr(last, "error", None),
+                )
+    if not failed:
+        async with AsyncSessionLocal() as session:
+            await save_override(session, INITIAL_BACKENDS_DONE_KEY, True)
+            await session.commit()
+    return installed

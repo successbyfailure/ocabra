@@ -138,13 +138,18 @@ async def _ollama_inventory_loop(
 ) -> None:
     from ocabra.registry.ollama_registry import OllamaRegistry
 
-    if not settings.ollama_enabled:
-        logger.info("ollama_inventory_loop_disabled")
-        return
     interval_s = max(5, int(settings.ollama_inventory_sync_interval_seconds))
     registry = OllamaRegistry()
     logger.info("ollama_inventory_loop_started", interval_s=interval_s)
     while not stop_event.is_set():
+        if not settings.ollama_enabled:
+            # Ollama is optional: wait for it to be installed from Backends
+            # (which enables it) instead of needing an api restart.
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=interval_s)
+            except TimeoutError:
+                pass
+            continue
         try:
             # Installed catalog: all configured Ollama pools share the same
             # model storage on this host, so the default pool's view is
@@ -177,9 +182,7 @@ async def _ollama_inventory_loop(
             # own keep_alive. Reproduced live: unloading qwen3-embedding:8b
             # returned "unloaded" from oCabra but `ollama ps` on the 3060
             # pool still showed it resident with UNTIL=Forever.
-            loaded_pool_url = {
-                item["name"]: str(item.get("pool_url") or "") for item in resident
-            }
+            loaded_pool_url = {item["name"]: str(item.get("pool_url") or "") for item in resident}
             loaded_pool_gpus = {
                 item["name"]: [int(index) for index in item.get("pool_gpus", [])]
                 for item in resident
@@ -256,8 +259,11 @@ async def _image_outputs_cleanup_loop(stop_event: asyncio.Event) -> None:
     from ocabra.config import settings as _settings
 
     interval_s = max(60, _settings.image_url_ttl_seconds // 6)
-    logger.info("image_outputs_cleanup_loop_started",
-                ttl_s=_settings.image_url_ttl_seconds, interval_s=interval_s)
+    logger.info(
+        "image_outputs_cleanup_loop_started",
+        ttl_s=_settings.image_url_ttl_seconds,
+        interval_s=interval_s,
+    )
     while not stop_event.is_set():
         try:
             out_dir = Path(_settings.image_outputs_dir)
@@ -272,8 +278,9 @@ async def _image_outputs_cleanup_loop(stop_event: asyncio.Event) -> None:
                             path.unlink(missing_ok=True)
                             removed += 1
                     except OSError as exc:
-                        logger.warning("image_outputs_cleanup_unlink_failed",
-                                       path=str(path), error=str(exc))
+                        logger.warning(
+                            "image_outputs_cleanup_unlink_failed", path=str(path), error=str(exc)
+                        )
                 if removed:
                     logger.info("image_outputs_cleanup_ran", removed=removed)
         except Exception as exc:

@@ -16,6 +16,24 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.164.0 — 2026-11-30
+
+- **Ollama es opcional.** oCabra descarga y actualiza los modelos de la
+  biblioteca de Ollama él mismo (`POST /ocabra/downloads` con
+  `source: "ollama"`), directamente del registro, al almacén con el formato
+  de Ollama; llama.cpp los sirve sin daemon. Antes cada descarga pasaba por
+  el contenedor de Ollama y sin él fallaba. Si después se instala Ollama
+  (Backends → Ollama), lista y sirve esos mismos modelos.
+- En una instalación nueva Ollama no arranca: su backend sale como no
+  instalado (`compatible_backends` con `installed: false` para `ollama`) hasta
+  instalarlo desde Backends o con `setup.sh --with-ollama`.
+- En el primer arranque de una instalación nueva se instala solo
+  `llamacpp_mks` (llama.cpp), en segundo plano: ya no hace falta ir a Backends
+  antes de descargar el primer modelo.
+- Las operaciones de Docker del panel (arrancar servicios, recrear Ollama)
+  actúan sobre el proyecto de compose de la instalación; con la carpeta de
+  instalación con otro nombre que `ocabra` creaban contenedores sueltos.
+
 ## 0.163.0 — 2026-11-30
 
 - **Instalación**: por defecto todo se guarda dentro de la carpeta de

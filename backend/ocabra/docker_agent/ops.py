@@ -86,6 +86,14 @@ def _compose(*, services_profile: bool = False) -> list[str]:
     """``docker compose`` against oCabra's own project files, never caller-given ones."""
     project_dir = settings.compose_project_dir
     argv = ["docker", "compose"]
+    # The real project name: inside the agent the files sit in /opt/ocabra, so
+    # compose would call the project «ocabra» whatever the install folder is.
+    # Another stack on the host named so got its containers recreated (an
+    # isolated test stack's «install Ollama» replaced the hub's Ollama,
+    # 2026-11-30), and an install in another folder got orphan containers.
+    project = os.environ.get("OCABRA_COMPOSE_PROJECT", "").strip()
+    if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project):
+        argv += ["-p", project]
     if services_profile:
         argv += ["--profile", "services"]
     argv += ["-f", f"{project_dir}/docker-compose.yml"]

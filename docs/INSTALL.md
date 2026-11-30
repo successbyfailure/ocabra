@@ -14,12 +14,20 @@ What a default install runs (`docker-compose.yml`):
 | `frontend` | The panel (nginx serving the React build). |
 | `postgres`, `redis` | State. Redis requires `REDIS_PASSWORD` when set. Neither is published on the host. |
 | `hw-monitor` | Privileged sidecar: GPU/CPU sampling, power limits and the thermal cap. |
-| `ollama` | One shared Ollama daemon (official image) for every Ollama model. |
+| `ollama` | Optional (profile `ollama`): one shared Ollama daemon (official image). |
 | `caddy` | Front door on host port **8484**: routes `/v1`, `/api`, `/ocabra`, `/health`, `/ready`, `/version`, `/docs`, `/metrics` to the api and everything else to the panel. |
 
 Optional services (compose profile `services`, started with
 `bash setup.sh --with-services`): `gateway`, `trellis2`, `comfyui`, `a1111`,
 `acestep`, `unsloth-studio`.
+
+**Ollama is optional** (compose profile `ollama`). oCabra downloads and
+updates models from the Ollama library itself, into Ollama's own store
+layout (`AI_MODELS_ROOT/ollama/models`), and llama.cpp serves them; no daemon
+needed. To serve them with Ollama too, install it from **Backends → Ollama**
+(starts its container; it lists the models already downloaded) or use
+`bash setup.sh --with-ollama`. Its container runs as the install's uid, like
+the api, so both can write the shared store.
 
 Inference backends (llama.cpp, vLLM, Whisper, Diffusers, …) are **not** in the
 image: each one is installed separately into `/data/backends` from the panel's
@@ -102,6 +110,7 @@ script prints it at the end). The API is at `http://localhost:8484/v1`
 | `--build` | Always build `api` and `frontend` from the checkout. |
 | `--with-services` | Also the optional services whose sources exist. |
 | `--cpu` | No NVIDIA GPU: see [Without a GPU](#without-an-nvidia-gpu). |
+| `--with-ollama` | Also start an Ollama daemon (optional: Ollama models are downloaded and served without it). |
 | `--yes` | No questions: defaults, and a generated admin password. |
 
 What `setup.sh` does, in order:
@@ -359,9 +368,12 @@ offers the GGUFs Ollama already downloaded as llama.cpp models.
 ## First steps after install
 
 1. Log in at `http://localhost:8484` with the admin credentials.
-2. **Backends** (Settings): install the backends you need. **llama.cpp** is
-   the usual first one: it runs GGUF files (Hugging Face and Ollama models)
-   on GPU, on several GPUs, or partly in RAM.
+2. **Backends**: llama.cpp (the Makespace build, `llamacpp_mks`) installs
+   itself in the background on the first start of a fresh install —
+   pre-built with a GPU, compiled for CPU without one (`INITIAL_BACKENDS`).
+   It runs GGUF files (Hugging Face and the Ollama library) on GPU, on
+   several GPUs, or partly in RAM. Install other engines (vLLM, Whisper,
+   Diffusers…) from here when you need them.
 3. **Get models** (under Models): search Hugging Face and the Ollama library,
    filter by type (LLM, embeddings, rerank, image, audio, video), backend,
    size and quantization. Each file is marked against this machine: fits a

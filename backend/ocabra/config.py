@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.163.0"
+APP_VERSION = "0.164.0"
 
 
 class Settings(BaseSettings):
@@ -91,6 +91,9 @@ class Settings(BaseSettings):
     ollama_node_autostart: bool = False
     ollama_node_version: str = ""
     ollama_enabled: bool = True
+    # Backends installed in the background at the first start of a fresh
+    # install (none installed yet); "[]" turns it off.
+    initial_backends: list[str] = ["llamacpp_mks"]
     # One shared Ollama daemon (the per-GPU pools were retired 2026-11-12).
     # Its global parallelism and context live in ``ollama_env_file``, which the
     # ``ollama`` compose service reads; changing them from the UI rewrites the

@@ -80,6 +80,18 @@ async def test_compose_runs_only_on_ocabras_own_project_files(argvs):
 
 
 @pytest.mark.asyncio
+async def test_compose_targets_the_stacks_own_project(argvs, monkeypatch):
+    """Inside the agent the files are in /opt/ocabra: without -p every install
+    was project «ocabra», and a second stack recreated the hub's Ollama."""
+    monkeypatch.setenv("OCABRA_COMPOSE_PROJECT", "mi-stack")
+    await ops.run("ollama.recreate", {})
+    assert argvs[0][argvs[0].index("-p") + 1] == "mi-stack"
+    monkeypatch.setenv("OCABRA_COMPOSE_PROJECT", "x; rm -rf /")
+    await ops.run("ollama.recreate", {})
+    assert "-p" not in argvs[1]
+
+
+@pytest.mark.asyncio
 async def test_cpu_only_install_recreates_ollama_with_the_cpu_override(argvs, monkeypatch):
     monkeypatch.setenv("COMPOSE_FILE", "docker-compose.yml:docker-compose.cpu.yml")
     await ops.run("ollama.recreate", {})

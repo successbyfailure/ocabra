@@ -52,7 +52,7 @@ ENV_INSTALL: tuple[str, ...] = (
     "BACKEND_OCI_TOKEN",
     "THERMAL_CAP_ENABLED",
     "COMPOSE_FILE",
-    "OLLAMA_SHARED_MODELS_DIR",
+    "COMPOSE_PROFILES",
 )
 
 _GENERAL = "Ajustes → General"
@@ -147,6 +147,7 @@ PANEL_LOCATIONS: dict[str, str] = {
     "openai_audio_max_part_size_mb": _BACKENDS,
     "ollama_num_parallel": _BACKENDS,
     "ollama_max_context": _BACKENDS,
+    "ollama_enabled": _BACKENDS,
     # Federation
     "federation_enabled": _FEDERATION,
     "federation_node_name": _FEDERATION,
