@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { Check, Link2, Loader2, Network, Plus, Ticket } from "lucide-react"
+import { Link2, Loader2, Network, Plus, Ticket } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { NodeRulesCard, PeerRulesDialog } from "@/components/federation/RulesEditor"
@@ -11,6 +11,7 @@ import {
   ManualPeerDialog,
 } from "@/components/federation/FederationDialogs"
 import { OutgoingCard, PeerCard, RequestCard } from "@/components/federation/FederationCards"
+import { NodeNameField } from "@/components/federation/NodeNameField"
 import { btnCls, errMsg, primaryBtnCls, Toggle } from "@/components/federation/shared"
 import type {
   FederationInvite,
@@ -43,8 +44,6 @@ export function Federation() {
   const [requests, setRequests] = useState<FederationJoinRequest[]>([])
   const [invites, setInvites] = useState<FederationInvite[]>([])
   const [loading, setLoading] = useState(true)
-  const [nodeName, setNodeName] = useState("")
-  const [savingName, setSavingName] = useState(false)
   const [joinOpen, setJoinOpen] = useState(false)
   const [rulesPeer, setRulesPeer] = useState<FederationPeer | null>(null)
   const [inviteOpen, setInviteOpen] = useState(false)
@@ -81,10 +80,6 @@ export function Federation() {
     const id = window.setInterval(() => void load(), POLL_MS)
     return () => window.clearInterval(id)
   }, [load])
-
-  useEffect(() => {
-    if (node?.node_name != null) setNodeName(node.node_name)
-  }, [node?.node_name])
 
   const patchConfig = async (patch: Record<string, unknown>) => {
     try {
@@ -141,29 +136,19 @@ export function Federation() {
             />
             <span className="text-sm font-medium">{enabled ? "Federación activada" : "Federación desactivada"}</span>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">Nombre de este nodo</span>
-            <input
-              className="w-44 rounded-md border border-border bg-background px-2 py-1 text-sm"
-              value={nodeName}
-              onChange={(e) => setNodeName(e.target.value)}
-              placeholder="mi-ocabra"
-            />
-            {nodeName !== (node?.node_name ?? "") && (
-              <button
-                type="button"
-                className={btnCls}
-                disabled={savingName}
-                onClick={async () => {
-                  setSavingName(true)
-                  await patchConfig({ federationNodeName: nodeName.trim() })
-                  setSavingName(false)
-                }}
-              >
-                <Check size={12} /> Guardar
-              </button>
-            )}
-          </div>
+          <NodeNameField
+            savedName={node?.node_name ?? ""}
+            onSave={async (name) => {
+              try {
+                await api.config.patch({ federationNodeName: name })
+                await load()
+                return true
+              } catch (err) {
+                toast.error(errMsg(err))
+                return false
+              }
+            }}
+          />
           {enabled && (
             <div className="flex items-center gap-2">
               <Toggle
