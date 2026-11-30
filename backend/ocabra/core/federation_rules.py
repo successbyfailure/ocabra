@@ -35,6 +35,7 @@ import structlog
 
 logger = structlog.get_logger(__name__)
 
+
 @dataclass
 class PeerRules:
     local_first: bool = False
@@ -48,7 +49,13 @@ class PeerRules:
     """Energy spent serving this peer this calendar month."""
     allow_downloads: bool = True
     allow_admin: bool = True
-    """False: the remote panel is read-only for this peer."""
+    """Legacy catch-all (before the three below): True allows every change."""
+    allow_remote_models: bool = True
+    """Configure models from its panel: download, edit, presets, profiles, delete."""
+    allow_remote_system: bool = True
+    """Configure the system: settings, backends, updates, GPUs, services."""
+    allow_remote_diagnostics: bool = True
+    """See state, GPUs, stats and backend logs, and run smoke tests."""
     offered_models: list[str] | None = None
     """None = every model; otherwise only these (model ids or public names)."""
     hours: list[int] | None = None
@@ -79,7 +86,14 @@ RULES_MODE_BASE: dict[str, Any] = {
     "allow_evict": False,
     "allow_downloads": False,
     "allow_admin": False,
+    "allow_remote_models": False,
+    "allow_remote_system": False,
+    "allow_remote_diagnostics": False,
 }
+
+#: Permissions a swarm (or manual) peer can still be narrowed by: everything
+#: else is a co-owner's, but these three are what its panel may do here.
+REMOTE_PERMISSIONS = ("allow_remote_models", "allow_remote_system", "allow_remote_diagnostics")
 
 DEFAULTS_KEY = "federation_default_rules"
 # This node's defaults, kept here by FederationManager (load/set) so code
@@ -88,9 +102,19 @@ NODE_DEFAULTS: dict[str, Any] = {}
 
 
 def effective_rules(peer: Any, node_defaults: dict[str, Any] | None = None) -> PeerRules:
-    """The rules *peer* is served under: everything in swarm (and manual) mode."""
+    """The rules *peer* is served under: everything in swarm (and manual) mode,
+    except the remote-panel permissions its own rules turn off."""
     if getattr(peer, "mode", None) != "rules":
-        return ALL_ALLOWED
+        own = getattr(peer, "rules", None) or {}
+        narrowed = {k: bool(own[k]) for k in REMOTE_PERMISSIONS if k in own}
+        if not narrowed:
+            return ALL_ALLOWED
+        # The legacy catch-alls would undo the narrowing.
+        return PeerRules(
+            allow_admin=False,
+            allow_downloads=narrowed.get("allow_remote_models", True),
+            **narrowed,
+        )
     defaults = NODE_DEFAULTS if node_defaults is None else node_defaults
     merged = {**RULES_MODE_BASE, **defaults, **(getattr(peer, "rules", None) or {})}
     return PeerRules.from_dict(merged)
@@ -204,6 +228,73 @@ def _requested_model(body: bytes) -> str | None:
 
 
 _DOWNLOAD_PATHS = ("/ocabra/downloads", "/ocabra/registry")
+# What a remote panel changes, by permission (non-GET requests under /ocabra).
+_MODEL_PATHS = (
+    "/ocabra/models",
+    "/ocabra/downloads",
+    "/ocabra/registry",
+    "/ocabra/profiles",
+    "/ocabra/routers",
+    "/ocabra/logical-models",
+)
+_SYSTEM_PATHS = (
+    "/ocabra/config",
+    "/ocabra/backends",
+    "/ocabra/system",
+    "/ocabra/gpus",
+    "/ocabra/services",
+    "/ocabra/ollama",
+    "/ocabra/agents",
+    "/ocabra/mcp-servers",
+    "/ocabra/openai-",
+    "/ocabra/engines",
+    "/ocabra/trtllm",
+)
+
+
+def _prefixed(path: str, prefixes: tuple[str, ...]) -> bool:
+    return any(path == p or path.startswith(p if p.endswith("-") else p + "/") for p in prefixes)
+
+
+def remote_change_allowed(rules: PeerRules, method: str, path: str) -> tuple[bool, str]:
+    """Whether a peer's panel may make this change here: ``(ok, code)``.
+
+    The three permissions split what ``allow_admin`` did as a single switch;
+    ``allow_admin`` still allows everything, ``allow_downloads`` downloads.
+    """
+    if rules.allow_admin:
+        return True, ""
+    if method == "POST" and path.startswith("/ocabra/models/") and path.endswith("/smoke-test"):
+        ok = rules.allow_remote_diagnostics or rules.allow_remote_models
+        return ok, "diagnostics_not_allowed"
+    is_download = path.startswith(_DOWNLOAD_PATHS) or (
+        path.startswith("/ocabra/backends/") and path.endswith("/install")
+    )
+    if _prefixed(path, _MODEL_PATHS):
+        ok = rules.allow_remote_models or (is_download and rules.allow_downloads)
+        return ok, "models_not_allowed"
+    if _prefixed(path, _SYSTEM_PATHS):
+        ok = rules.allow_remote_system or (is_download and rules.allow_downloads)
+        return ok, "system_not_allowed"
+    return False, "read_only"
+
+
+def remote_view_allowed(rules: PeerRules) -> bool:
+    """Whether the peer's panel may look at this node at all (GETs)."""
+    return bool(
+        rules.allow_admin
+        or rules.allow_remote_models
+        or rules.allow_remote_system
+        or rules.allow_remote_diagnostics
+    )
+
+
+_REFUSAL_TEXT = {
+    "models_not_allowed": "This node does not let you configure its models",
+    "system_not_allowed": "This node does not let you change its system settings",
+    "diagnostics_not_allowed": "This node does not let you run diagnostics",
+    "read_only": "This node's settings are read-only for you",
+}
 
 
 async def gate(
@@ -220,14 +311,14 @@ async def gate(
         return _refuse(
             503, "outside_hours", f"This node serves the federation from {start}:00 to {end}:00"
         )
-    if method != "GET" and clean.startswith("/ocabra/"):
-        is_download = clean.startswith(_DOWNLOAD_PATHS) or (
-            clean.startswith("/ocabra/backends/") and clean.endswith("/install")
-        )
-        if is_download and not rules.allow_downloads:
-            return _refuse(403, "downloads_not_allowed", "This node does not take downloads from you")
-        if not is_download and not rules.allow_admin:
-            return _refuse(403, "read_only", "This node's settings are read-only for you")
+    if clean.startswith("/ocabra/") and clean != "/ocabra/federation/heartbeat":
+        if method == "GET":
+            if not remote_view_allowed(rules):
+                return _refuse(403, "panel_not_allowed", "This node does not open its panel to you")
+        else:
+            ok, code = remote_change_allowed(rules, method, clean)
+            if not ok:
+                return _refuse(403, code, _REFUSAL_TEXT[code])
     if not (clean.startswith("/v1/") or clean.startswith("/api/")):
         return None
 

@@ -11,6 +11,7 @@ import {
   Inbox,
   Loader2,
   MonitorSmartphone,
+  Stethoscope,
   Network,
   RefreshCw,
   Send,
@@ -26,6 +27,7 @@ import { api } from "@/api/client"
 import { rulesSummary } from "@/components/federation/RulesEditor"
 import { btnCls, errMsg, inputCls, Pill, primaryBtnCls, timeAgo } from "@/components/federation/shared"
 import { enterRemoteNode } from "@/lib/remoteNode"
+import { PeerDiagnosticsDialog } from "@/components/federation/PeerDiagnostics"
 import type { FederationJoinRequest, FederationPeer } from "@/types"
 
 function connectionLabel(peer: FederationPeer): { icon: React.ReactNode; text: string } {
@@ -73,6 +75,14 @@ export function PeerCard({
   onEditRules: (peer: FederationPeer) => void
 }) {
   const [busy, setBusy] = useState<string | null>(null)
+  const [diagnosing, setDiagnosing] = useState(false)
+  // What that node lets our panel do (its rules); older hubs: our access level.
+  const access = peer.panel_access ?? {
+    view: peer.access_level === "full",
+    models: peer.access_level === "full",
+    system: peer.access_level === "full",
+    diagnostics: peer.access_level === "full",
+  }
   const [editing, setEditing] = useState(false)
   const [notes, setNotes] = useState(peer.notes ?? "")
   const conn = connectionLabel(peer)
@@ -242,20 +252,42 @@ export function PeerCard({
         >
           {peer.enabled ? "Desactivar" : "Activar"}
         </button>
-        {peer.access_level === "full" && peer.online && (
+        {access.view && peer.online && (
           <button
             type="button"
             className={btnCls}
-            title="Ver y gestionar ese nodo desde aquí"
-            onClick={() => enterRemoteNode({ id: peer.peer_id, name: peer.name })}
+            title={
+              access.models || access.system
+                ? "Ver y gestionar ese nodo desde aquí"
+                : "Ver ese nodo desde aquí (solo lectura: no te deja cambiar nada)"
+            }
+            onClick={() =>
+              enterRemoteNode({
+                id: peer.peer_id,
+                name: peer.name,
+                access: { models: access.models, system: access.system, diagnostics: access.diagnostics },
+              })
+            }
           >
             <MonitorSmartphone size={12} /> Abrir panel
+            {!access.models && !access.system && <span className="text-muted-foreground">(lectura)</span>}
+          </button>
+        )}
+        {access.diagnostics && peer.online && (
+          <button
+            type="button"
+            className={btnCls}
+            title="Estado, GPUs, backends y últimos errores de ese nodo"
+            onClick={() => setDiagnosing(true)}
+          >
+            <Stethoscope size={12} /> Diagnóstico
           </button>
         )}
         <button type="button" className={`${btnCls} text-red-600 dark:text-red-300`} disabled={busy !== null} onClick={remove}>
           <Trash2 size={12} /> Quitar
         </button>
       </div>
+      <PeerDiagnosticsDialog peer={diagnosing ? peer : null} onOpenChange={(open) => setDiagnosing(open)} />
     </div>
   )
 }

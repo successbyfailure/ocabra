@@ -232,4 +232,22 @@ describe("Settings", () => {
       sessionStorage.removeItem("ocabra.remoteNode")
     }
   })
+
+  it("a remote node that grants system settings shows all of them", async () => {
+    useAuthStore.setState({ hasRole: () => true } as never)
+    sessionStorage.setItem(
+      "ocabra.remoteNode",
+      JSON.stringify({ id: "n1", name: "Mapache", access: { models: true, system: true, diagnostics: true } }),
+    )
+    try {
+      render(
+        <MemoryRouter initialEntries={["/settings"]}>
+          <Settings />
+        </MemoryRouter>,
+      )
+      expect(await screen.findByRole("tab", { name: /General/ }, { timeout: 3000 })).toBeTruthy()
+    } finally {
+      sessionStorage.removeItem("ocabra.remoteNode")
+    }
+  })
 })

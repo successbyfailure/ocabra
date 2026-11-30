@@ -65,6 +65,8 @@ export interface FederationPeer {
   effective_rules?: FederationRules | null;
   /** What it applies to us (its heartbeat). */
   their_rules?: FederationRules | null;
+  /** What our panel may do on this peer, as the peer grants it. */
+  panel_access?: PanelAccess | null;
   dial_state: string | null;
   last_error: string | null;
   tunnel_connected: boolean;
@@ -373,6 +375,10 @@ export interface FederationRules {
   max_wh_per_month: number | null;
   allow_downloads: boolean;
   allow_admin: boolean;
+  /** Remote panel permissions (0.165): configure models / the system, and diagnose. */
+  allow_remote_models?: boolean;
+  allow_remote_system?: boolean;
+  allow_remote_diagnostics?: boolean;
   offered_models: string[] | null;
   hours: [number, number] | null;
 }
@@ -395,4 +401,12 @@ export interface FederationTestResult {
   latency_ms: number | null;
   error?: string;
   node_info?: Record<string, unknown>;
+}
+
+/** Remote-panel permissions a node grants another (federation rules). */
+export interface PanelAccess {
+  view: boolean;
+  models: boolean;
+  system: boolean;
+  diagnostics: boolean;
 }

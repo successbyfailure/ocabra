@@ -966,10 +966,22 @@ class FederationManager:
         async def _gate(method: str, path: str, body: bytes):
             return await federation_rules.gate(self, peer, method, path, body)
 
+        def _access_level() -> str:
+            # A «rules» peer joins with inference access; granting it a
+            # remote-panel permission opens our API to it (the gate then
+            # checks each request against that permission).
+            level = peer.local_access_level or "inference"
+            if level != "full" and peer.mode == "rules":
+                from ocabra.core.federation_rules import remote_view_allowed
+
+                if remote_view_allowed(self.rules_for(peer)):
+                    return "full"
+            return level
+
         return LocalServer(
             client=self._local_client,
             api_key=lambda: peer.local_api_key if peer.enabled else None,
-            access_level=lambda: peer.local_access_level or "inference",
+            access_level=_access_level,
             node_id=self._node_id,
             gate=_gate,
         )

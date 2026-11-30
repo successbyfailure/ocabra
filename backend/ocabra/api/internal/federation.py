@@ -52,6 +52,29 @@ logger = structlog.get_logger(__name__)
 router = APIRouter(tags=["federation"])
 
 
+def panel_access(p: PeerState) -> dict[str, bool]:
+    """What our admins may do on *p* from the remote panel: what *it* grants us.
+
+    ``their_rules`` comes from its heartbeat (None = no rules: swarm or manual,
+    where our own ``access_level`` decides). Older nodes don't send the three
+    permissions: their single ``allow_admin`` stands for all of them.
+    """
+    theirs = p.their_rules if isinstance(p.their_rules, dict) else None
+    if theirs is None:
+        full = p.access_level == "full"
+        return {"view": full, "models": full, "system": full, "diagnostics": full}
+    admin = bool(theirs.get("allow_admin"))
+    grants = {
+        key: bool(theirs.get(f"allow_remote_{key}", admin))
+        for key in ("models", "system", "diagnostics")
+    }
+    view = admin or any(grants.values())
+    if not view and p.access_level == "full":
+        # Pre-0.165 rules nodes: GETs were always open, changes needed allow_admin.
+        view = "allow_remote_models" not in theirs
+    return {"view": view, **{k: v or admin for k, v in grants.items()}}
+
+
 def _effective_rules_out(p: PeerState) -> dict | None:
     from ocabra.core.federation_rules import ALL_ALLOWED, effective_rules
 
@@ -95,6 +118,7 @@ def _peer_out(p: PeerState, cls: type[PeerOut] = PeerOut, **extra) -> PeerOut:
         rules=p.rules,
         effective_rules=_effective_rules_out(p),
         their_rules=p.their_rules,
+        panel_access=panel_access(p),
         dial_state=dialer.state if dialer is not None else None,
         last_error=dialer.last_error if dialer is not None else None,
         requests_proxied=p.requests_proxied,
@@ -528,7 +552,7 @@ async def _get_full_access_peer(peer_id: str, request: Request) -> PeerState:
     peer = next((p for p in peers if p.peer_id == peer_id), None)
     if peer is None:
         raise HTTPException(status_code=404, detail=f"Peer '{peer_id}' not found")
-    if peer.access_level != "full":
+    if peer.access_level != "full" and not panel_access(peer)["view"]:
         raise HTTPException(
             status_code=403,
             detail=f"Peer '{peer.name}' does not have 'full' access level",

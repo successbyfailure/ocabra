@@ -15,6 +15,9 @@ const KEY = "ocabra.remoteNode"
 export interface RemoteNode {
   id: string
   name: string
+  /** What that node lets this panel do (its federation rules). Missing =
+   *  everything (older entries). */
+  access?: { models: boolean; system: boolean; diagnostics: boolean }
 }
 
 export function getRemoteNode(): RemoteNode | null {
@@ -29,7 +32,10 @@ export function getRemoteNode(): RemoteNode | null {
 }
 
 export function enterRemoteNode(node: RemoteNode, to = "/dashboard"): void {
-  sessionStorage.setItem(KEY, JSON.stringify({ id: node.id, name: node.name }))
+  sessionStorage.setItem(
+    KEY,
+    JSON.stringify({ id: node.id, name: node.name, ...(node.access ? { access: node.access } : {}) }),
+  )
   window.location.assign(to)
 }
 

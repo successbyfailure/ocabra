@@ -188,7 +188,11 @@ function RemoteSettings() {
 }
 
 export function Settings() {
-  return getRemoteNode() ? <RemoteSettings /> : <LocalSettings />
+  const remote = getRemoteNode()
+  // A node that lets us configure its system shows all its settings; any
+  // other, only what is managed per model (agents, MCP, OpenAI pins).
+  if (remote && !remote.access?.system) return <RemoteSettings />
+  return <LocalSettings />
 }
 
 function LocalSettings() {

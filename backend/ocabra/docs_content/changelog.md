@@ -16,6 +16,24 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.165.0 — 2026-11-30
+
+- **Federación: permisos del panel remoto por nodo.** Las reglas de un peer
+  (`PATCH /ocabra/federation/peers/{id}` → `rules`, y las del nodo en
+  `PUT /ocabra/federation/rules`) ganan `allow_remote_models`,
+  `allow_remote_system` y `allow_remote_diagnostics`. Cada uno abre su parte
+  (configurar modelos; ajustes, backends, actualizaciones y GPUs; ver estado,
+  estadísticas y logs y lanzar pruebas de humo) y cualquiera abre el panel;
+  `allow_admin` sigue permitiéndolo todo. Los peers en enjambre los tienen
+  todos salvo que se recorten; en «reglas», ninguno hasta concederlos.
+- **Acción** (solo peers en modo «reglas» con acceso completo): sin ninguno de
+  los tres permisos, sus `GET /ocabra/*` a este nodo pasan a dar 403
+  `panel_not_allowed` (antes las lecturas siempre pasaban).
+- Con `allow_remote_system`, un peer puede cambiar `/ocabra/config` (antes era
+  solo lectura para cualquier peer).
+- `GET /ocabra/federation/peers` añade `panel_access` (`view`, `models`,
+  `system`, `diagnostics`): lo que cada peer nos deja hacer en su panel.
+
 ## 0.164.3 — 2026-11-30
 
 - La prueba `ocabra/velocidad_embeddings` conserva las muestras válidas si un

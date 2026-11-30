@@ -281,7 +281,9 @@ _FULL_DENY = (
     "/ocabra/ws",
 )
 # The remote panel shows the node's CPU and RAM (``GET /ocabra/host/stats``).
-_FULL_READ_ONLY = ("/ocabra/config", "/ocabra/host")
+# ``/ocabra/config`` is no longer read-only here: the node's rules decide
+# (``allow_remote_system``, federation_rules.gate).
+_FULL_READ_ONLY = ("/ocabra/host",)
 
 
 def _under(path: str, prefix: str) -> bool:

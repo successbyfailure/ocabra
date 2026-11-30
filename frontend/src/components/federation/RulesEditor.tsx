@@ -14,8 +14,61 @@ const SWITCHES: { key: keyof FederationRules; label: string; help: string }[] = 
   { key: "allow_loads", label: "Puede cargar modelos", help: "Si no, solo usa lo que ya está cargado aquí" },
   { key: "allow_evict", label: "Puede expulsar modelos en uso", help: "Si no, sus cargas no echan un modelo que estoy usando" },
   { key: "allow_downloads", label: "Puede descargar modelos", help: "Descargas e instalación de backends en este nodo" },
-  { key: "allow_admin", label: "Puede administrar", help: "Si no, el panel remoto es de solo lectura" },
 ]
+
+/** What its remote panel may do here; any of them opens the panel. */
+export const PERMISSIONS: { key: "allow_remote_models" | "allow_remote_system" | "allow_remote_diagnostics"; label: string; help: string }[] = [
+  {
+    key: "allow_remote_models",
+    label: "Configurar modelos",
+    help: "Descargar, editar, presets, perfiles y borrar modelos de este nodo",
+  },
+  {
+    key: "allow_remote_system",
+    label: "Configurar el sistema",
+    help: "Ajustes, backends, actualizaciones, GPUs y servicios de este nodo",
+  },
+  {
+    key: "allow_remote_diagnostics",
+    label: "Diagnóstico remoto",
+    help: "Ver estado, GPUs, estadísticas y logs de backends, y lanzar pruebas de humo",
+  },
+]
+
+/** The three permissions as one checkbox group. */
+export function PermissionsForm({
+  value,
+  onChange,
+}: {
+  value: Partial<FederationRules>
+  onChange: (patch: Partial<FederationRules>) => void
+}) {
+  return (
+    <fieldset className="space-y-2" data-testid="remote-permissions">
+      <legend className="text-sm font-medium">Su panel remoto en este nodo</legend>
+      <div className="grid gap-2 sm:grid-cols-3">
+        {PERMISSIONS.map((p) => (
+          <label key={p.key} className="flex cursor-pointer items-start gap-2 rounded-md border border-border p-2">
+            <input
+              type="checkbox"
+              className="mt-0.5 accent-primary"
+              aria-label={p.label}
+              checked={value[p.key] !== false}
+              onChange={(e) => onChange({ [p.key]: e.target.checked } as Partial<FederationRules>)}
+            />
+            <span>
+              <span className="font-medium">{p.label}</span>
+              <span className="block text-xs text-muted-foreground">{p.help}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Sin ninguno, su panel no puede ver este nodo; solo con diagnóstico, lo ve sin poder cambiar nada.
+      </p>
+    </fieldset>
+  )
+}
 
 /** ``PeerRules`` defaults on the server (core/federation_rules.py). */
 const PEER_RULES_DEFAULTS: FederationRules = {
@@ -26,6 +79,9 @@ const PEER_RULES_DEFAULTS: FederationRules = {
   max_wh_per_month: null,
   allow_downloads: true,
   allow_admin: true,
+  allow_remote_models: true,
+  allow_remote_system: true,
+  allow_remote_diagnostics: true,
   offered_models: null,
   hours: null,
 }
@@ -38,7 +94,14 @@ export function rulesSummary(r: FederationRules | null | undefined): string {
   if (!r.allow_loads) parts.push("solo lo cargado")
   if (!r.allow_evict) parts.push("sin expulsar")
   if (!r.allow_downloads) parts.push("sin descargas")
-  if (!r.allow_admin) parts.push("solo lectura")
+  if (!r.allow_admin && !PERMISSIONS.some((p) => p.key in r)) {
+    parts.push("solo lectura") // a node from before the three permissions
+  } else if (!r.allow_admin) {
+    const panel = PERMISSIONS.filter((p) => r[p.key] !== false).map((p) =>
+      ({ allow_remote_models: "modelos", allow_remote_system: "sistema", allow_remote_diagnostics: "diagnóstico" })[p.key],
+    )
+    parts.push(panel.length ? `panel: ${panel.join(", ")}` : "sin panel")
+  }
   if (r.max_requests_per_hour) parts.push(`${r.max_requests_per_hour} pet/h`)
   if (r.max_wh_per_month) parts.push(`${r.max_wh_per_month} Wh/mes`)
   if (r.offered_models) parts.push(`${r.offered_models.length} modelos`)
@@ -80,6 +143,23 @@ export function RulesForm({
           </label>
         ))}
       </div>
+      <PermissionsForm value={value} onChange={(patch) => set(patch)} />
+      {value.allow_admin && (
+        <label className="flex items-start gap-2 rounded-md border border-amber-500/40 p-2 text-xs">
+          <input
+            type="checkbox"
+            className="mt-0.5 accent-primary"
+            checked
+            onChange={() => set({ allow_admin: false })}
+          />
+          <span>
+            <span className="font-medium">Administración completa (regla antigua)</span>
+            <span className="block text-muted-foreground">
+              Permite todo y anula los tres permisos de arriba. Desmárcala para usarlos.
+            </span>
+          </span>
+        </label>
+      )}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <label className="flex items-center gap-2">
           Peticiones por hora
@@ -286,6 +366,8 @@ export function PeerRulesDialog({
   const [nodeRules, setNodeRules] = useState<FederationRules | null>(null)
   const [rules, setRules] = useState<FederationRules | null>(null)
   const [usage, setUsage] = useState<FederationRulesUsage | null>(null)
+  // Swarm peers: only the three panel permissions can narrow them.
+  const [swarmPerms, setSwarmPerms] = useState<Partial<FederationRules>>({})
   const [busy, setBusy] = useState(false)
   const models = useModelIds(open)
 
@@ -293,6 +375,11 @@ export function PeerRulesDialog({
     if (!peer) return
     setMode(peer.mode === "rules" ? "rules" : "swarm")
     setRules(null)
+    setSwarmPerms(
+      Object.fromEntries(
+        PERMISSIONS.map((p) => [p.key, peer.mode !== "swarm" || peer.rules?.[p.key] !== false]),
+      ) as Partial<FederationRules>,
+    )
     api.federation
       .getRules()
       .then((r) => {
@@ -309,9 +396,13 @@ export function PeerRulesDialog({
     setBusy(true)
     try {
       const adjustments = !resetRules && rules && nodeRules ? diff(rules, nodeRules) : {}
+      const narrowed = Object.fromEntries(
+        PERMISSIONS.filter((p) => swarmPerms[p.key] === false).map((p) => [p.key, false]),
+      )
       await api.federation.updatePeer(peer.peer_id, {
         mode,
         ...(mode === "rules" && { rules: Object.keys(adjustments).length ? adjustments : null }),
+        ...(mode === "swarm" && { rules: Object.keys(narrowed).length ? narrowed : null }),
       })
       toast.success(
         mode === "swarm"
@@ -342,7 +433,7 @@ export function PeerRulesDialog({
           <div className="mt-4 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Le sirvo como">
             {(
               [
-                ["swarm", "Enjambre", "Puede hacerlo todo: usar, cargar y expulsar modelos, descargar y administrar."],
+                ["swarm", "Enjambre", "Puede usar, cargar y expulsar modelos y descargar; lo que su panel puede hacer aquí, abajo."],
                 ["rules", "Mis reglas", "Se le sirve con las reglas de este nodo, ajustadas para él si quieres."],
               ] as const
             ).map(([value, label, help]) => (
@@ -361,6 +452,12 @@ export function PeerRulesDialog({
               </button>
             ))}
           </div>
+
+          {mode === "swarm" && (
+            <div className="mt-4">
+              <PermissionsForm value={swarmPerms} onChange={(patch) => setSwarmPerms({ ...swarmPerms, ...patch })} />
+            </div>
+          )}
 
           {mode === "rules" && (
             <div className="mt-4 space-y-3">

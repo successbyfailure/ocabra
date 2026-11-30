@@ -224,7 +224,8 @@ def test_frame_too_short():
         ("/ocabra/host/power", "full", "POST", False),
         ("/ocabra/ws", "full", "GET", False),
         ("/ocabra/config", "full", "GET", True),
-        ("/ocabra/config", "full", "PATCH", False),
+        # The node rules decide (allow_remote_system), not the path.
+        ("/ocabra/config", "full", "PATCH", True),
         ("/ocabra/usersx", "full", "GET", True),  # prefix match is per path segment
         ("/v1/../ocabra/users", "full", "GET", False),
         ("/v1//x", "full", "GET", False),

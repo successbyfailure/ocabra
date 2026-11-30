@@ -114,6 +114,13 @@ class PeerOut(BaseModel):
     their_rules: dict[str, Any] | None = Field(
         default=None, description="What this peer applies to us (from its heartbeat)"
     )
+    panel_access: dict[str, bool] | None = Field(
+        default=None,
+        description=(
+            "What our panel may do on this peer, as it grants it: "
+            "{view, models, system, diagnostics}"
+        ),
+    )
     dial_state: str | None = Field(
         default=None,
         description="tunnel_out: connecting | connected | backoff | rejected | stopped",

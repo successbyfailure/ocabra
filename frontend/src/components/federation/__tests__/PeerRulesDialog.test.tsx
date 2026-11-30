@@ -37,7 +37,7 @@ describe("PeerRulesDialog", () => {
     expect(onSaved).toHaveBeenCalled()
   })
 
-  it("back to the swarm sends only the mode", async () => {
+  it("back to the swarm sends the mode and clears any narrowing", async () => {
     vi.spyOn(api.federation, "getRules").mockResolvedValue({ base: NODE, defaults: {}, effective: NODE })
     vi.spyOn(api.federation, "rulesUsage").mockRejectedValue(new Error("x"))
     vi.spyOn(api.models, "list").mockResolvedValue([])
@@ -46,6 +46,20 @@ describe("PeerRulesDialog", () => {
 
     fireEvent.click(screen.getByRole("radio", { name: /Enjambre/ }))
     fireEvent.click(screen.getByRole("button", { name: "Guardar" }))
-    await waitFor(() => expect(update).toHaveBeenCalledWith("p1", { mode: "swarm" }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith("p1", { mode: "swarm", rules: null }))
+  })
+
+  it("a swarm peer can be narrowed: only the permissions turned off are sent", async () => {
+    vi.spyOn(api.federation, "getRules").mockResolvedValue({ base: NODE, defaults: {}, effective: NODE })
+    vi.spyOn(api.federation, "rulesUsage").mockRejectedValue(new Error("x"))
+    vi.spyOn(api.models, "list").mockResolvedValue([])
+    const update = vi.spyOn(api.federation, "updatePeer").mockResolvedValue(peer("swarm"))
+    render(<PeerRulesDialog peer={peer("swarm")} onOpenChange={() => {}} onSaved={() => {}} />)
+
+    fireEvent.click(screen.getByLabelText("Configurar el sistema"))
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }))
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith("p1", { mode: "swarm", rules: { allow_remote_system: false } }),
+    )
   })
 })

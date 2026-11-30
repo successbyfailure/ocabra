@@ -431,6 +431,16 @@ reverse tunnel. Rented GPUs (RunPod, from the cloud section of the **Federation*
 panel — which joins the hub on start with `FEDERATION_JOIN_URL` and
 `FEDERATION_JOIN_INVITE`. Settings: the "Federación" section of `.env.example`.
 
+**What another node may do here** is decided on this node, per peer (Federation →
+the peer → rules): use, load and evict models, quotas, hours, and three
+remote-panel permissions — **configure models** (download, edit, presets,
+delete), **configure the system** (settings, backends, updates, GPUs) and
+**remote diagnostics** (state, GPUs, stats, backend logs, smoke tests). Any of
+them opens this node's panel to that peer; diagnostics alone is read-only.
+Swarm peers get all three unless narrowed; «rules» peers none until granted.
+On the other side, the peer card shows «Abrir panel» and «Diagnóstico» only
+when granted.
+
 ## Troubleshooting
 
 ### Docker cannot access the GPU
