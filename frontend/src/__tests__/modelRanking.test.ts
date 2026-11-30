@@ -88,10 +88,10 @@ describe("global benchmark ranking", () => {
     const ranking = buildModelRanking(runs, balanced)
 
     expect(ranking).toHaveLength(2)
-    expect(ranking[0]).toMatchObject({ model: "qwen", backend: "llama_cpp", coverage: 1, eligible: true })
-    // 0,8 de calidad en las cinco (90 % del peso) + la velocidad (10 %), que es la máxima.
-    expect(ranking[0].score).toBeCloseTo(82)
-    expect(ranking[1]).toMatchObject({ model: "qwen", backend: "ollama", coverage: 0.6, eligible: true })
+    expect(ranking[0]).toMatchObject({ model: "qwen", backend: "llama_cpp", coverage: 5 / 6, eligible: true })
+    // 0,8 en cinco de seis dimensiones (75 % del peso) + la velocidad (10 %).
+    expect(ranking[0].score).toBeCloseTo(70)
+    expect(ranking[1]).toMatchObject({ model: "qwen", backend: "ollama", coverage: 0.5, eligible: true })
     expect(ranking[1].score).toBeLessThan(ranking[0].score)
   })
 
@@ -122,7 +122,7 @@ describe("global benchmark ranking", () => {
       run("bfcl", "core", "covered", 0.6),
     ], balanced)
 
-    expect(ranking.find((row) => row.model === "partial")).toMatchObject({ eligible: false, coverage: 0.4 })
+    expect(ranking.find((row) => row.model === "partial")).toMatchObject({ eligible: false, coverage: 1 / 3 })
     expect(ranking[0].model).toBe("covered")
   })
 
@@ -158,7 +158,7 @@ describe("global benchmark ranking", () => {
       id, model: id, profile: id, backend: "test", score: 0, quality: measuredQuality, measuredQuality,
       speedTokS, speedHardware: null, speed: 0, reliability: 100, coverage: 1, dimensions: ["bfcl", "ifeval", "corrala"],
       cells: {}, eligible: true, versions: [], hardware: [], nodes: [], sources: [],
-      contributions: { corrala: 0, escriba: 0, bfcl: 0, ifeval: 0, fulcrum: 0, speed: 0 },
+      contributions: { corrala: 0, escriba: 0, bfcl: 0, ifeval: 0, fulcrum: 0, mapa: 0, speed: 0 },
     })
     expect([...paretoIds([row("balanced", 80, 80), row("slow", 90, 60), row("dominated", 70, 70)])].sort()).toEqual(["balanced", "slow"])
   })
@@ -222,7 +222,27 @@ it("usa velocidad dedicada, excluye la criba y muestra la recuperación exacta",
   const runs = [speed, docs, sources, short, run("ifeval", "criba", "m", 1), run("escriba", "llm", "m", 0.8)]
   const rows = buildModelRanking(runs, RANKING_PROFILES[0].weights)
   expect(rows[0].speedTokS).toBe(77)
-  expect(capabilityRows(runs, rows)[0].values).toEqual([expect.closeTo(0.8), 2 / 3, undefined, undefined, undefined, 0.5, 1])
+  expect(capabilityRows(runs, rows)[0].values).toEqual([
+    expect.closeTo(0.8), 2 / 3, undefined, undefined, undefined, 0.5, 1,
+    undefined, undefined, undefined, undefined, undefined, undefined,
+  ])
+})
+
+it("integra el mapa complementario en la nota y desglosa sus seis capacidades", () => {
+  const mapped = run("ocabra", "capacidades", "m", 0)
+  mapped.result.m = { benchmark: "capabilities", model: "m", status: "completed", metrics: {
+    overall_accuracy: 0.75,
+    structured_output_accuracy: 1,
+    quantitative_reasoning_accuracy: 2 / 3,
+    long_context_reasoning_accuracy: 1 / 3,
+    conversational_state_accuracy: 1,
+    agentic_security_accuracy: 2 / 3,
+    spanish_robustness_accuracy: 1,
+  } }
+  const rows = buildModelRanking([mapped, run("ifeval", "full", "m", 0.8), run("bfcl", "core", "m", 0.7)], balanced)
+
+  expect(rows[0].cells.mapa).toMatchObject({ quality: 0.75, label: "75 %" })
+  expect(capabilityRows([mapped], rows)[0].values.slice(7)).toEqual([1, 2 / 3, 1 / 3, 1, 2 / 3, 1])
 })
 
 it("compara una suite externa con el hub y conserva la identidad de cada proveedor", () => {

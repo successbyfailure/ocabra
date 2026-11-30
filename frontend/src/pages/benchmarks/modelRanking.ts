@@ -1,7 +1,7 @@
 import type { BenchmarkAttempt, BenchmarkRun } from "@/types"
 import { parseBenchmarkResults, type BenchmarkMetric } from "./resultAdapters"
 
-export type RankingDimension = "ifeval" | "bfcl" | "corrala" | "fulcrum" | "escriba"
+export type RankingDimension = "ifeval" | "bfcl" | "corrala" | "fulcrum" | "escriba" | "mapa"
 export type RankingFactor = RankingDimension | "speed"
 export type RankingProfileId = "balanced" | "agents" | "text" | "speed" | "custom"
 
@@ -100,13 +100,14 @@ interface Observation {
   hardware: string
 }
 
-export const QUALITY_DIMENSIONS: RankingDimension[] = ["ifeval", "bfcl", "corrala", "fulcrum", "escriba"]
+export const QUALITY_DIMENSIONS: RankingDimension[] = ["ifeval", "bfcl", "corrala", "fulcrum", "escriba", "mapa"]
 export const DIMENSION_LABELS: Record<RankingDimension, string> = {
   ifeval: "IFEval",
   bfcl: "BFCL",
   corrala: "Corrala",
   fulcrum: "Fulcrum",
   escriba: "Escriba",
+  mapa: "Mapa",
 }
 export const DIMENSION_HELP: Record<RankingDimension, string> = {
   ifeval: "Cumplimiento de instrucciones verificables (strict, 50 casos: ±4 puntos es ruido).",
@@ -114,6 +115,7 @@ export const DIMENSION_HELP: Record<RankingDimension, string> = {
   corrala: "Tareas reales de agente: enrutado, triaje, bucles (tasa de aprobados).",
   fulcrum: "Orquestar varias sesiones de agentes muchos turnos (5 repeticiones).",
   escriba: "Extraer actas de una transcripción (media de cobertura y precisión).",
+  mapa: "JSON, cálculo, contexto largo real, estado conversacional, seguridad agéntica y robustez en español.",
 }
 /** Minimum tests measured to enter the classification. */
 export const MIN_DIMENSIONS = 3
@@ -124,31 +126,31 @@ export const RANKING_PROFILES: RankingProfile[] = [
   {
     id: "balanced",
     label: "Equilibrado",
-    description: "Las cinco pruebas pesan parecido; la velocidad cuenta un poco.",
-    weights: { ifeval: 18, bfcl: 18, corrala: 18, fulcrum: 18, escriba: 18, speed: 10 },
+    description: "Las seis dimensiones pesan igual; la velocidad cuenta un poco.",
+    weights: { ifeval: 15, bfcl: 15, corrala: 15, fulcrum: 15, escriba: 15, mapa: 15, speed: 10 },
   },
   {
     id: "agents",
     label: "Agentes",
     description: "Orquestación, tareas de agente y llamadas a funciones.",
-    weights: { ifeval: 10, bfcl: 25, corrala: 25, fulcrum: 30, escriba: 5, speed: 5 },
+    weights: { ifeval: 8, bfcl: 22, corrala: 22, fulcrum: 25, escriba: 5, mapa: 13, speed: 5 },
   },
   {
     id: "text",
     label: "Texto e instrucciones",
     description: "Seguir instrucciones y redactar a partir de documentos.",
-    weights: { ifeval: 35, bfcl: 5, corrala: 10, fulcrum: 5, escriba: 35, speed: 10 },
+    weights: { ifeval: 25, bfcl: 5, corrala: 8, fulcrum: 5, escriba: 27, mapa: 20, speed: 10 },
   },
   {
     id: "speed",
     label: "Velocidad",
     description: "Calidad suficiente y, sobre todo, tokens por segundo (depende del hardware donde se midió).",
-    weights: { ifeval: 12, bfcl: 12, corrala: 12, fulcrum: 12, escriba: 12, speed: 40 },
+    weights: { ifeval: 10, bfcl: 10, corrala: 10, fulcrum: 10, escriba: 10, mapa: 10, speed: 40 },
   },
 ]
 
 export const DEFAULT_CUSTOM_WEIGHTS: RankingWeights = {
-  ifeval: 15, bfcl: 15, corrala: 15, fulcrum: 15, escriba: 15, speed: 10,
+  ifeval: 15, bfcl: 15, corrala: 15, fulcrum: 15, escriba: 15, mapa: 15, speed: 10,
 }
 
 function clamp(value: number): number {
@@ -166,6 +168,7 @@ function dimensionFor(run: BenchmarkRun): RankingDimension | null {
   if (run.app === "bfcl") return "bfcl"
   if (run.app === "ifeval") return "ifeval"
   if (run.app === "fulcrum" && run.suite === "orquestacion") return "fulcrum"
+  if (run.app === "ocabra" && run.suite === "capacidades") return "mapa"
   return null
 }
 
@@ -237,6 +240,23 @@ function observationQuality(run: BenchmarkRun, profile: string, dimension: Ranki
   const rows = parseBenchmarkResults({ [profile]: result })
   if (rows.length === 0) return null
   const all = rows.flatMap((row) => row.metrics)
+
+  if (dimension === "mapa") {
+    const found = numericMetric(all, ["overall_accuracy"])
+    if (typeof found?.value !== "number") return null
+    const detailKeys = [
+      "structured_output_accuracy", "quantitative_reasoning_accuracy",
+      "long_context_reasoning_accuracy", "conversational_state_accuracy",
+      "agentic_security_accuracy", "spanish_robustness_accuracy",
+    ]
+    return {
+      quality: clamp(found.value), label: pct(found.value), metric: found.label,
+      detail: detailKeys.flatMap(key => {
+        const item = numericMetric(all, [key])
+        return typeof item?.value === "number" ? [`${item.label} ${pct(item.value)}`] : []
+      }),
+    }
+  }
 
   if (dimension === "corrala") {
     const global = rows.find((row) => row.scope.startsWith("Global")) ?? rows[0]
@@ -428,7 +448,14 @@ export function capabilityRows(runs: BenchmarkRun[], rows: ModelRankingRow[]) {
   const retrieval = deploymentMetrics(runs, "documentos", "retrieval_accuracy", filters)
   const grounded = deploymentMetrics(runs, "fuentes", "grounded_accuracy", filters)
   const abstention = deploymentMetrics(runs, "fuentes", "abstention_accuracy", filters)
-  const profiles = new Map([...retrieval, ...grounded, ...abstention].map(([id, value]) => [id, value.profile]))
+  const mapMetrics = [
+    "structured_output_accuracy", "quantitative_reasoning_accuracy",
+    "long_context_reasoning_accuracy", "conversational_state_accuracy",
+    "agentic_security_accuracy", "spanish_robustness_accuracy",
+  ].map(key => deploymentMetrics(runs, "capacidades", key, filters))
+  const profiles = new Map([
+    ...retrieval, ...grounded, ...abstention, ...mapMetrics.flatMap(values => [...values]),
+  ].map(([id, value]) => [id, value.profile]))
   const ranked = new Map(rows.map(row => [row.id, row]))
   for (const row of rows) profiles.set(row.id, row.profile)
   return [...profiles].map(([id, profile]) => {
@@ -436,6 +463,7 @@ export function capabilityRows(runs: BenchmarkRun[], rows: ModelRankingRow[]) {
     return { id, profile, values: [
       cells?.escriba?.quality, retrieval.get(id)?.value, cells?.ifeval?.quality,
       cells?.fulcrum?.quality, cells?.bfcl?.quality, grounded.get(id)?.value, abstention.get(id)?.value,
+      ...mapMetrics.map(values => values.get(id)?.value),
     ] }
   })
 }

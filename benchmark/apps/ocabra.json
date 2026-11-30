@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "app": "ocabra",
-  "description": "Velocidad del despliegue, recuperación en documentos largos y fidelidad a fuentes.",
+  "description": "Velocidad y capacidades deterministas del modelo servido por el despliegue.",
   "repository": "bundled",
   "default_revision": "v1",
   "dataset_root": ".",
@@ -74,6 +74,26 @@
       "default_args": [
         "--mode",
         "sources"
+      ]
+    },
+    "criba_capacidades": {
+      "description": "Seis casos: JSON, cálculo, contexto, conversación, seguridad y español.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "screen_capabilities"
+      ]
+    },
+    "capacidades": {
+      "description": "Dieciocho casos de salida estructurada, cálculo, contexto real, conversación, seguridad y español.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "capabilities"
       ]
     }
   }

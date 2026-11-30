@@ -35,6 +35,26 @@
         "--mode",
         "documents"
       ]
+    },
+    "fuentes": {
+      "description": "Fidelidad a fuentes: doce casos con respuesta respaldada y abstención.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "sources"
+      ]
+    },
+    "capacidades": {
+      "description": "Dieciocho casos de salida estructurada, cálculo, contexto, conversación, seguridad y español.",
+      "result_glob": "results_deployment/results.json",
+      "models_flag": "--models",
+      "local_runner": "deployment.py",
+      "default_args": [
+        "--mode",
+        "capabilities"
+      ]
     }
   }
 }

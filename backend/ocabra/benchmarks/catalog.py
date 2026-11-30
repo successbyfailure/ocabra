@@ -188,7 +188,7 @@ def _probe(name: str, description: str, mode: str) -> SuiteSpec:
 
 APPS["ocabra"] = AppSpec(
     "ocabra",
-    "Velocidad del despliegue, recuperación en documentos largos y fidelidad a fuentes.",
+    "Velocidad y capacidades deterministas del modelo servido por el despliegue.",
     "bundled",
     "v1",
     ".",
@@ -219,6 +219,16 @@ APPS["ocabra"] = AppSpec(
             "fuentes",
             "Fidelidad a fuentes: doce casos con propuestas, correcciones y documentos contradictorios.",
             "sources",
+        ),
+        "criba_capacidades": _probe(
+            "criba_capacidades",
+            "Seis casos: JSON, cálculo, contexto, conversación, seguridad y español.",
+            "screen_capabilities",
+        ),
+        "capacidades": _probe(
+            "capacidades",
+            "Dieciocho casos de salida estructurada, cálculo, contexto real, conversación, seguridad y español.",
+            "capabilities",
         ),
     },
 )
@@ -251,7 +261,10 @@ APPS["api"] = replace(
     APPS["ocabra"],
     name="api",
     description="Mide modelos de un proveedor OpenAI compatible con la clave configurada en el hub.",
-    suites={name: APPS["ocabra"].suites[name] for name in ("rapida", "velocidad", "documentos")},
+    suites={
+        name: APPS["ocabra"].suites[name]
+        for name in ("rapida", "velocidad", "documentos", "fuentes", "capacidades")
+    },
 )
 
 

@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.156.0 — 2026-11-30
+
+- Las baterías Rápido y Completo añaden un mapa determinista de salida JSON,
+  razonamiento cuantitativo, contexto largo con relaciones y versiones,
+  estado conversacional, resistencia a instrucciones hostiles y robustez en
+  español. La ejecución conserva el veredicto por caso y la revisión del
+  conjunto; admite hub, nodos, pods y proveedores API.
+- El ranking incorpora el mapa como sexta dimensión y muestra por separado
+  sus seis capacidades. La cobertura indica explícitamente las dimensiones
+  medidas; una ausente no se confunde con una nota baja.
+
 ## 0.155.0 — 2026-11-29
 
 - Cada proveedor de benchmarks dispone de una cola independiente con hasta

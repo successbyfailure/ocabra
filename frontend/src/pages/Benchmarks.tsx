@@ -216,6 +216,7 @@ export function benchmarkPreset(preset: "criba" | "final" | "rendimiento", concu
     })),
     { app: "ocabra", suite: "criba_documentos" },
     { app: "ocabra", suite: "criba_fuentes" },
+    { app: "ocabra", suite: "criba_capacidades" },
   ]
   return [
     { app: "ifeval", suite: "full", suite_args: concurrencyArgs },
@@ -223,6 +224,7 @@ export function benchmarkPreset(preset: "criba" | "final" | "rendimiento", concu
     { app: "corrala", suite: "llm", suite_args: ["--profile", "full"] },
     { app: "escriba", suite: "llm" }, { app: "fulcrum", suite: "orquestacion" },
     { app: "ocabra", suite: "documentos" }, { app: "ocabra", suite: "fuentes" },
+    { app: "ocabra", suite: "capacidades" },
   ]
 }
 

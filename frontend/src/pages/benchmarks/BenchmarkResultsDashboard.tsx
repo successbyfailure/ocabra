@@ -157,6 +157,8 @@ export function BenchmarkResultsDashboard({ runs, compareOnly = false, onPrepare
         <table className="w-full text-left text-sm"><thead><tr>{[
           "Modelo", "Manejar textos", "Copiar información fielmente", "Seguir instrucciones",
           "Orquestar procesos", "Usar herramientas", "Fidelidad a fuentes", "Abstención correcta",
+          "Salida estructurada", "Cálculo", "Contexto real", "Conversación",
+          "Seguridad agéntica", "Español robusto",
         ].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead>
           <tbody>{capabilities.map(row => <tr key={row.id} className="border-t"><th className="p-2 font-mono text-xs">{row.profile}</th>{row.values.map((value, i) => <td key={i} className="p-2">{value === undefined ? "—" : `${Math.round(value * 100)} %`}</td>)}</tr>)}</tbody>
         </table>

@@ -571,8 +571,15 @@ exige el valor y el fragmento correctos entre los casos con respuesta.
 sin respuesta y `invalid_format_rate` mide los fallos de formato en todos los casos.
 Los resultados incluyen el veredicto por caso. Ambas suites admiten proveedores API.
 
+Las suites `ocabra/criba_capacidades` y `ocabra/capacidades` incluyen seis y
+dieciocho casos de la revisión `capacidades-v1`. Miden salida estructurada,
+razonamiento cuantitativo, contexto largo con relaciones y versiones, estado
+conversacional, seguridad agéntica y robustez en español. Publican una tasa por
+categoría, `overall_accuracy`, `invalid_format_rate` y el veredicto por caso.
+Admiten hub, nodo, pod y proveedor API.
+
 La batería que incluye `ocabra/criba` usa esa prueba como smoke. Las otras
-suites `criba`, `criba_documentos` y `criba_fuentes` producen puntuaciones de
+suites `criba`, `criba_documentos`, `criba_fuentes` y `criba_capacidades` producen puntuaciones de
 0 a 1. Fidelidad a fuentes aporta la media de acierto y abstención. Para cada
 modelo, las suites restantes esperan a las cortas del mismo `batch_id`.
 Pasan si la media alcanza `--threshold` (por defecto 0,5), y en caso

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from statistics import mean
 
-SHORT_SUITES = ("criba", "criba_mixta", "criba_documentos", "criba_fuentes")
+SHORT_SUITES = ("criba", "criba_mixta", "criba_documentos", "criba_fuentes", "criba_capacidades")
 
 
 def concurrency_limit(snapshot: dict | None, args: list[str]) -> tuple[int, list[str]]:
@@ -42,6 +42,9 @@ def quality(app: str, result: dict) -> float | None:
         if all(isinstance(score, (int, float)) and 0 <= score <= 1 for score in scores):
             return mean(scores)
         return None
+    if app == "ocabra" and result.get("benchmark") == "screen_capabilities":
+        score = metrics.get("overall_accuracy")
+        return score if isinstance(score, (int, float)) and 0 <= score <= 1 else None
     if app == "bfcl" and result.get("primary_metric") == "sample_accuracy":
         return metrics.get("sample_accuracy")
     if app == "corrala":

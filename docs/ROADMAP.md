@@ -241,6 +241,9 @@ Implementado:
   optimización (velocidad en su propia batería, paralelismo, criba + ronda
   final, vista de capacidades y documentos largos) en
   `docs/tasks/benchmark-optimizacion-plan.md`.
+  El mapa complementario añade salida estructurada, razonamiento cuantitativo,
+  contexto real, conversación, seguridad agéntica y robustez en español a las
+  baterías Rápido y Completo, con cobertura explícita en el ranking (v0.156.0).
 
 ---
 

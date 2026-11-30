@@ -134,6 +134,13 @@ const PUBLIC_METRICS: Record<string, [string, MetricFormat, ("higher" | "lower")
   abstention_accuracy: ["Abstención correcta", "percent", "higher"],
   unsupported_answer_rate: ["Respuestas sin respaldo en JSON", "percent", "lower"],
   invalid_format_rate: ["Formato inválido", "percent", "lower"],
+  overall_accuracy: ["Cobertura complementaria", "percent", "higher"],
+  structured_output_accuracy: ["Salida estructurada", "percent", "higher"],
+  quantitative_reasoning_accuracy: ["Razonamiento cuantitativo", "percent", "higher"],
+  long_context_reasoning_accuracy: ["Contexto real", "percent", "higher"],
+  conversational_state_accuracy: ["Conversación y estado", "percent", "higher"],
+  agentic_security_accuracy: ["Seguridad agéntica", "percent", "higher"],
+  spanish_robustness_accuracy: ["Robustez en español", "percent", "higher"],
   prefill_tok_s: ["Prefill efectivo", "rate", "higher"],
   decode_tok_s: ["Generación", "rate", "higher"],
   ttft_s: ["Primer token", "seconds", "lower"],
@@ -180,8 +187,11 @@ function parsePublic(
     return parsed ? [parsed] : []
   })
   const fidelity = result.benchmark === "sources" || result.benchmark === "screen_sources"
+  const capabilities = result.benchmark === "capabilities" || result.benchmark === "screen_capabilities"
   const label = result.benchmark === "screen_sources" ? "Fidelidad a fuentes · corta"
-    : fidelity ? "Fidelidad a fuentes · completa" : result.benchmark
+    : fidelity ? "Fidelidad a fuentes · completa"
+      : result.benchmark === "screen_capabilities" ? "Mapa de capacidades · corto"
+        : capabilities ? "Mapa de capacidades · completo" : result.benchmark
   const summary = {
     model: typeof result.model === "string" ? result.model : outerModel,
     scope: `${label}${typeof result.cases === "number" ? ` · ${result.cases} casos` : ""}`,
@@ -198,6 +208,16 @@ function parsePublic(
         metric("answerable", "Respuesta respaldada disponible", row.answerable, "boolean"),
         metric("valid_format", "Formato válido", row.valid_format, "boolean"),
         metric("unsupported_answer", "Respuesta sin respaldo en JSON", row.unsupported_answer, "boolean"),
+      ]), raw: row }]
+    })]
+  }
+  if (capabilities && Array.isArray(result.samples)) {
+    return [summary, ...result.samples.flatMap(sample => {
+      const row = asRecord(sample)
+      if (!row || typeof row.case_id !== "string") return []
+      return [{ ...summary, scope: row.case_id.replace(/-/g, " "), metrics: present([
+        metric("passed", "Acierto", row.passed, "boolean"),
+        metric("valid_format", "JSON válido", row.valid_format, "boolean"),
       ]), raw: row }]
     })]
   }

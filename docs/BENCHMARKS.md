@@ -35,22 +35,20 @@ escalares, sin ocultar los datos.
 ### Ranking global
 
 La portada de Resultados clasifica la combinación exacta `perfil + backend`,
-no un nombre de modelo ambiguo. El perfil predeterminado **Producción
-equilibrada** reparte 100 puntos así: Corrala 20, Escriba 20, BFCL 20, IFEval
-15, fiabilidad 10, rendimiento 10 y eficiencia GPU 5. También hay perfiles de
-calidad, latencia e infraestructura eficiente, además de pesos personalizados.
+no un nombre de modelo ambiguo. El perfil predeterminado **Equilibrado** asigna
+15 puntos a cada una de las seis dimensiones de calidad (Corrala, Escriba,
+BFCL, IFEval, Fulcrum y Mapa) y 10 a velocidad. También hay perfiles para
+agentes, texto y velocidad, además de pesos personalizados.
 
 La calidad conserva la escala absoluta que devuelve cada scorer. Para Escriba
 se usa la media armónica de cobertura y precisión; Corrala usa su agregado por
 casos; BFCL e IFEval usan respectivamente `non_live_accuracy` (o la métrica de
-la suite disponible) y `strict_prompt_accuracy`. Los errores observados en las
-peticiones reducen la fiabilidad. Rendimiento y eficiencia se normalizan dentro
-de cada ejecución, donde todos los participantes compartieron suite, para no
-comparar directamente latencias de cargas distintas; la eficiencia divide
-además por el número de GPU usadas.
+la suite disponible) y `strict_prompt_accuracy`. Mapa usa `overall_accuracy`
+y conserva el desglose por habilidad. La velocidad se normaliza frente al
+modelo más rápido de la cohorte; la fiabilidad se muestra como diagnóstico.
 
 Una batería ausente aporta cero en vez de redistribuir su peso. El modelo debe
-tener al menos dos de las cuatro dimensiones de calidad para entrar en la
+tener al menos tres de las seis dimensiones de calidad para entrar en la
 clasificación; los resultados parciales siguen visibles, pero sin puesto. La UI
 muestra cobertura, contribución de cada factor, fuentes y frontera de Pareto
 calidad-rendimiento. Los filtros de versión de oCabra y hardware permiten
@@ -316,7 +314,9 @@ completas. Cada botón prepara una batería editable que se encola por separado.
 Puedes lanzar la final directamente con todos los modelos que selecciones.
 La criba mide 12 casos de BFCL y 12 de IFEval, el perfil quick de
 Corrala, una transcripción S de Escriba, una repetición de Fulcrum y tres
-extracciones de documentos. La final usa BFCL core e IFEval full.
+extracciones de documentos. Añade seis casos de fidelidad a fuentes y seis del
+mapa complementario. La final usa BFCL core, IFEval full, nueve extracciones,
+doce casos de fuentes y dieciocho del mapa complementario.
 
 La batería de velocidad mide tres tamaños en serie y una carga mixta a cuatro niveles de concurrencia. El resultado conserva el número real
 de tokens y los tiempos por tamaño. Si el motor no comunica tiempos propios,
@@ -326,6 +326,10 @@ tokens recibidos. La suite rápida hace una sola petición. La vista de
 capacidades muestra porcentajes por modelo y motor. Un guion indica que
 falta una medida. La recuperación exige copiar la clave exacta en documentos
 de 128, 512 y 1024 registros a profundidades del 10 %, 50 % y 90 %.
+El mapa complementario publica tasas separadas para salida estructurada,
+razonamiento cuantitativo, contexto real, estado conversacional, seguridad
+agéntica y robustez en español. Los casos son deterministas, exigen JSON exacto
+y están versionados como `capacidades-v1`.
 
 BFCL e IFEval admiten un máximo configurable de 1 a 32 casos simultáneos
 (4 por defecto en el hub), acotado por los slots del modelo en el destino.
@@ -376,7 +380,8 @@ disponibles como **Proveedor del entorno** mientras estén configuradas.
 
 Selecciona los modelos del catálogo del proveedor o añade IDs manualmente.
 Puedes actualizar el catálogo desde el selector. Elige la suite rápida,
-velocidad, documentos, IFEval, BFCL, Corrala, Fulcrum o Escriba LLM.
+velocidad, documentos, fuentes, mapa de capacidades, IFEval, BFCL, Corrala,
+Fulcrum o Escriba LLM.
 Criba y Final usan las mismas suites en el hub, en pod y en proveedor. En
 Escriba LLM, las llamadas de embeddings siguen en el hub para que el
 evaluador use la misma referencia. BFCL, Corrala y Fulcrum necesitan que

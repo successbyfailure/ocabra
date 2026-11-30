@@ -21,8 +21,9 @@ cómo se ejecutan y puntúan las baterías, en `docs/BENCHMARKS.md`.
 | 3 | Reutilizar resultados con el mismo snapshot | **Descartado** |
 | 4 | Criba + ronda final (nuevas categorías BFCL) | Implementado en 0.148.0 |
 | 5 | Vista de capacidades + suite de documentos largos | Implementado en 0.148.0 |
+| 6 | Mapa complementario de seis habilidades + cobertura global | Implementado en 0.156.0 |
 
-API de proveedores externos implementada para las suites rápida, velocidad y documentos en 0.149.0.
+API de proveedores externos implementada para todas las suites de chat de estas baterías.
 
 ## 1 — Velocidad en su propia batería, con una prueba rápida
 
@@ -96,3 +97,16 @@ Todo lo que capturan las baterías (intercambios + ficheros por intento) es el
 material para construir datasets de QLoRA: casos donde un modelo base falla y
 otro acierta, con el prompt, las tools y la respuesta exactas. La criba (item 4)
 además etiqueta qué modelos/casos merecen entrar en ese material.
+
+## 6 — Mapa complementario y cobertura global
+
+La suite propia `capacidades` cubre los huecos que no representaban las
+baterías externas: salida estructurada, cálculo y unidades, razonamiento sobre
+contexto largo con versiones y contradicciones, estado en conversación,
+seguridad agéntica frente a instrucciones no confiables y robustez en español.
+Usa tres casos deterministas por habilidad; `criba_capacidades` usa uno.
+
+El agregado `overall_accuracy` entra como sexta dimensión del ranking, pero la
+UI conserva las seis tasas individuales. La cobertura es `dimensiones
+medidas / 6`: no se redistribuye el peso de una prueba ausente ni se convierte
+un dato sin medir en un cero observado.

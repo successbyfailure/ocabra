@@ -89,6 +89,42 @@ def test_sources_require_evidence_and_valid_abstention(mode, count, tmp_path, mo
     assert len((output / "runs.jsonl").read_text().splitlines()) == count
 
 
+@pytest.mark.parametrize(
+    ("mode", "count", "per_category"),
+    [("screen_capabilities", 6, 1), ("capabilities", 18, 3)],
+)
+def test_capability_map_scores_six_explicit_categories(
+    mode, count, per_category, tmp_path, monkeypatch
+):
+    answers = iter(
+        json.dumps(case.expected, ensure_ascii=False)
+        for case in (deployment.CAPABILITY_CASES[:count])
+    )
+    monkeypatch.setattr(
+        deployment,
+        "measure_messages",
+        lambda *args, **kwargs: {"response": next(answers), "duration_s": 1},
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["probe", "--source-root", str(tmp_path), "--mode", mode, "--models", "m"]
+    )
+
+    deployment.main()
+
+    result = json.loads((tmp_path / "results_deployment/results.json").read_text())
+    assert result["dataset_revision"] == "capacidades-v1"
+    assert result["cases"] == count
+    assert result["metrics"]["overall_accuracy"] == 1
+    assert result["metrics"]["invalid_format_rate"] == 0
+    categories = [key for key in result["metrics"] if key.endswith("_accuracy")]
+    assert len(categories) == 7
+    assert all(result["metrics"][key] == 1 for key in categories)
+    assert all(
+        sum(sample["category"] == category for sample in result["samples"]) == per_category
+        for category in {sample["category"] for sample in result["samples"]}
+    )
+
+
 @pytest.mark.parametrize(("mode", "count"), [("quick", 1), ("speed", 19), ("documents", 9)])
 def test_streamed_suite_writes_observed_timings_and_exact_retrieval(
     mode, count, tmp_path, monkeypatch

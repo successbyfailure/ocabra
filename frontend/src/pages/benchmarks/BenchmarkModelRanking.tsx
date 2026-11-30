@@ -233,7 +233,7 @@ function MatrixTable({ rows, weights, selectedId, onSelect }: {
             return [
               index === firstIneligible && (
                 <tr key={`${row.id}-sep`} className="border-t border-border bg-muted/10">
-                  <td colSpan={9} className="px-2 py-1.5 text-[11px] text-muted-foreground">
+                  <td colSpan={QUALITY_DIMENSIONS.length + 4} className="px-2 py-1.5 text-[11px] text-muted-foreground">
                     Con menos de {MIN_DIMENSIONS} pruebas medidas: se muestran, pero no entran en la clasificación.
                   </td>
                 </tr>
@@ -276,7 +276,7 @@ function MatrixTable({ rows, weights, selectedId, onSelect }: {
               </tr>,
               selected && (
                 <tr key={`${row.id}-detail`} className="border-t border-border/40">
-                  <td colSpan={9} className="p-0"><RowDetail row={row} weights={weights} /></td>
+                  <td colSpan={QUALITY_DIMENSIONS.length + 4} className="p-0"><RowDetail row={row} weights={weights} /></td>
                 </tr>
               ),
             ]
@@ -301,7 +301,7 @@ function ScatterTooltip({ active, payload }: { active?: boolean; payload?: Array
     <div style={BENCHMARK_TOOLTIP_STYLE} className="space-y-0.5 px-3 py-2 text-xs">
       <p className="font-mono font-medium">{point.model}</p>
       <BackendBadge backend={point.backend} />
-      <p className="pt-1">Calidad media: <b>{point.x.toFixed(1)} %</b> ({point.dimensions.length}/5 pruebas)</p>
+      <p className="pt-1">Calidad media: <b>{point.x.toFixed(1)} %</b> ({point.dimensions.length}/{QUALITY_DIMENSIONS.length} pruebas)</p>
       <p>Velocidad: <b>{Math.round(point.y)} tok/s</b></p>
       {point.speedHardware && <p className="text-muted-foreground">en {point.speedHardware}</p>}
     </div>
@@ -451,7 +451,7 @@ export function BenchmarkModelRanking({ runs }: { runs: BenchmarkRun[] }) {
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border px-4 py-4">
         <div>
           <p className="text-xs font-medium uppercase tracking-wider text-primary">Comparativa global</p>
-          <h2 className="mt-1 flex items-center gap-2 text-lg font-semibold"><Trophy size={18} /> Modelos en las cinco pruebas</h2>
+          <h2 className="mt-1 flex items-center gap-2 text-lg font-semibold"><Trophy size={18} /> Mapa comparativo de modelos</h2>
           <p className="mt-1 max-w-2xl text-xs text-muted-foreground">Un modelo por backend, con su último resultado válido en cada prueba, sea cual sea la máquina donde se midió. Pasa el ratón por una celda para ver de dónde sale.</p>
         </div>
         <div className="flex flex-wrap gap-2">
