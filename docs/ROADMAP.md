@@ -838,6 +838,35 @@ Hecho (2026-11): integración, settings, endpoint, pestaña de Settings y variab
 `litellmAutoSync` (se ignoran, sin 422) y las claves `litellm_*` que queden en la tabla
 `server_config` se saltan al arrancar (no son campos de `Settings`); no hace falta borrarlas.
 
+## 🚧 Bloque 25 — Primera instalación y usuarios nuevos (v0.160.0, 2026-11-30)
+
+Hecho: `install.sh` de una línea; `setup.sh` con imágenes publicadas, carpeta
+de modelos, admin generado sin terminal, GPU por defecto, puerto y proxies
+por variable (probado de punta a punta en un stack aislado, también la
+re-ejecución); página **Get models** (búsqueda unificada HF + Ollama, filtros,
+encaje por hardware, variante preseleccionada, CPU automática, aviso de
+backend sin instalar); `placement-budget`, `setup_warnings`; planificador con
+límite de RAM y peldaño `ram`; Agents/MCP/OpenAI Compat dentro de Settings.
+
+Pendiente:
+
+- **Publicar**: el one-liner clona la última etiqueta; hasta publicar una
+  release con este `setup.sh` (la última, v0.145.17, tiene el viejo, que
+  siempre compila), `install.sh` funciona pero no usa imágenes publicadas.
+  `install.sh` debe estar en `main` de GitHub para la URL de `raw`.
+- `hw-monitor` no se publica en GHCR: se compila siempre en local (~1 min).
+- Sin instalación solo-CPU: `setup.sh` exige NVIDIA (el planificador ya sabe
+  hacer peldaños solo-CPU).
+- Sin `llama-fit-params` el alta avisa pero no crea peldaños; falta un
+  respaldo con la estimación por fórmula (`vram_planner`).
+- La elección de variante es por tamaño: no distingue MoE (rápido con
+  expertos en RAM) de denso; en Ollama elige entre los tags de tamaño.
+- Panel remoto: oculta Settings, y con ello Agents/MCP/OpenAI Compat (antes
+  tenían entrada propia).
+- `/profiles` sigue existiendo por URL aunque ya no está en el menú.
+
+---
+
 ## Orden de ejecución
 
 ```
