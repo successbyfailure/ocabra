@@ -363,6 +363,14 @@ como resultado limpio.
 | GET | `/ocabra/benchmarks/runs` | List benchmark runs | `model_manager` |
 | GET | `/ocabra/benchmarks/runs/{run_id}` | Get one benchmark run | `model_manager` |
 | GET | `/ocabra/benchmarks/runs/{run_id}/log` | Read the current benchmark log | `model_manager` |
+| GET | `/ocabra/benchmarks/speed` | List benchmark speed history by hardware and backend | `model_manager` |
+| GET | `/ocabra/benchmarks/providers` | List saved benchmark API providers | `model_manager` |
+| POST | `/ocabra/benchmarks/providers` | Add a benchmark API provider | `system_admin` |
+| GET | `/ocabra/benchmarks/providers/{provider}/models` | Discover models exposed by a benchmark provider | `model_manager` |
+| PUT | `/ocabra/benchmarks/providers/{provider_id}` | Replace a benchmark API provider configuration | `system_admin` |
+| DELETE | `/ocabra/benchmarks/providers/{provider_id}` | Delete an unused benchmark API provider | `system_admin` |
+| GET | `/ocabra/benchmarks/inference/{run_id}/health` | Internal health endpoint for an active provider run | token interno del runner |
+| POST | `/ocabra/benchmarks/inference/{run_id}/v1/{endpoint:path}` | Internal proxy for an active provider run | token interno del runner |
 | POST | `/ocabra/benchmarks/runs/{run_id}/retry` | Retry a failed benchmark from its current model | `model_manager` |
 | POST | `/ocabra/benchmarks/runs/{run_id}/baseline` | Set the suite comparison baseline | `model_manager` |
 | POST | `/ocabra/benchmarks/runs/{run_id}/pause` | Pause a benchmark run | `model_manager` |
@@ -373,6 +381,10 @@ como resultado limpio.
 | PUT | `/ocabra/benchmarks/schedules/{schedule_id}` | Replace a benchmark plan | `model_manager` |
 | DELETE | `/ocabra/benchmarks/schedules/{schedule_id}` | Delete a benchmark plan | `model_manager` |
 | POST | `/ocabra/benchmarks/schedules/{schedule_id}/run` | Run a benchmark plan now | `model_manager` |
+| GET | `/ocabra/benchmarks/captures/summary` | Summarize stored benchmark exchanges and artifacts | `model_manager` |
+| GET | `/ocabra/benchmarks/runs/{run_id}/captures/export` | Export a run's captured exchanges as compressed JSONL | `model_manager` |
+| GET | `/ocabra/benchmarks/attempts/{attempt_id}/artifacts` | Download the files produced by one attempt | `model_manager` |
+| DELETE | `/ocabra/benchmarks/captures` | Delete stored benchmark captures and artifacts | `model_manager` |
 | POST | `/ocabra/benchmarks/attempts/{attempt_id}/diagnoses` | Diagnose why a benchmark attempt's cases failed | `model_manager` |
 | GET | `/ocabra/benchmarks/diagnoses` | List benchmark failure diagnoses | `model_manager` |
 | GET | `/ocabra/benchmarks/diagnoses/{diagnosis_id}` | Read a benchmark failure diagnosis | `model_manager` |
