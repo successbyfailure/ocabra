@@ -16,6 +16,20 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.157.0 — 2026-11-30
+
+- Benchmarks reorganiza la interfaz en Resumen, Calidad, Rendimiento,
+  Ejecuciones y Nueva prueba. La calidad separa explícitamente la criba rápida
+  de la evaluación completa; los detalles y resultados brutos quedan
+  disponibles bajo demanda sin duplicar la vista principal.
+- El ranking avisa cuando combina hardware o versiones distintas, Rendimiento
+  separa la prueba controlada de las tasas observadas en Corrala y Escriba, y
+  las ejecuciones muestran nombres funcionales de las pruebas en vez de IDs
+  internos.
+- Nueva prueba guía destino, objetivo, modelos compatibles y revisión de la
+  batería. Los presets explican su propósito y un backend pendiente indica
+  claramente que se instalará.
+
 ## 0.156.0 — 2026-11-30
 
 - Las baterías Rápido y Completo añaden un mapa determinista de salida JSON,

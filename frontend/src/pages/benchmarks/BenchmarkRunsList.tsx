@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Clock3, Cloud, Server } from "lucide-react"
 import type { BenchmarkRun, BenchmarkRunStatus } from "@/types"
 import { formatMetric, parseBenchmarkResults } from "./resultAdapters"
 import { preferredMetric } from "./BenchmarkResultsDashboard"
+import { benchmarkSuiteLabel } from "./benchmarkLabels"
 
 const ACTIVE: BenchmarkRunStatus[] = ["queued", "running", "pausing", "paused", "cancelling"]
 
@@ -154,7 +155,7 @@ export function BenchmarkRunsList({ runs, renderRun }: { runs: BenchmarkRun[]; r
               className={`grid w-full grid-cols-[18px_minmax(0,1fr)] gap-3 px-3 py-2.5 text-left text-xs hover:bg-muted/30 lg:grid-cols-[18px_110px_minmax(150px,0.9fr)_minmax(260px,2fr)_minmax(160px,1fr)_80px] ${group.active ? "bg-sky-500/5" : ""}`}
             >
               <span className="pt-0.5 text-muted-foreground">{isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
-              <span className="text-muted-foreground">{new Date(group.createdAt).toLocaleString(undefined, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+              <span className="text-muted-foreground">{new Date(group.createdAt).toLocaleString("es-ES", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
               <span className="min-w-0">
                 <span className="flex items-center gap-1 truncate font-mono" title={where.label}>{where.pod ? <Cloud size={11} /> : <Server size={11} />}{where.label}</span>
                 {where.cloud && <span className="block truncate text-[11px] text-muted-foreground" title={where.cloud}>{where.cloud}</span>}
@@ -165,7 +166,7 @@ export function BenchmarkRunsList({ runs, renderRun }: { runs: BenchmarkRun[]; r
                   return (
                     <span key={run.id} className="inline-flex items-center gap-1.5 rounded border border-border bg-background px-1.5 py-0.5" title={`${run.app} · ${run.suite} · ${STATUS_TEXT[run.status] ?? run.status}${run.error ? `\n${run.error}` : ""}`}>
                       <span className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT[run.status] ?? "bg-muted-foreground"}`} />
-                      <span>{run.app}</span>
+                      <span>{benchmarkSuiteLabel(run.app, run.suite)}</span>
                       {value && <span className="font-mono text-muted-foreground">{value}</span>}
                       {!value && run.status !== "completed" && <span className="text-muted-foreground">{STATUS_TEXT[run.status] ?? run.status}</span>}
                     </span>

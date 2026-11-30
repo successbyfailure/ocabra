@@ -244,6 +244,9 @@ Implementado:
   El mapa complementario añade salida estructurada, razonamiento cuantitativo,
   contexto real, conversación, seguridad agéntica y robustez en español a las
   baterías Rápido y Completo, con cobertura explícita en el ranking (v0.156.0).
+  La interfaz separa Resumen, Calidad, Rendimiento, Ejecuciones y lanzamiento
+  guiado; hace visible cuándo una cohorte mezcla hardware/versiones y mantiene
+  aparte el rendimiento dedicado de las observaciones históricas (v0.157.0).
 
 ---
 

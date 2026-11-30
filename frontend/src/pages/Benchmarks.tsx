@@ -19,9 +19,11 @@ import { BenchmarkDiagnoses } from "./benchmarks/BenchmarkDiagnosis"
 import { BenchmarkSpeed } from "./benchmarks/BenchmarkSpeed"
 import { BenchmarkResults } from "./benchmarks/BenchmarkResults"
 import { BenchmarkResultsDashboard } from "./benchmarks/BenchmarkResultsDashboard"
+import { BenchmarkModelRanking } from "./benchmarks/BenchmarkModelRanking"
 import { BenchmarkRunsList } from "./benchmarks/BenchmarkRunsList"
 import { CaptureStrip, RunCaptures, useCaptureSummary } from "./benchmarks/BenchmarkCaptures"
 import { BenchmarkTimeEstimate } from "./benchmarks/BenchmarkTimeEstimate"
+import { benchmarkSuiteLabel } from "./benchmarks/benchmarkLabels"
 import {
   estimateBenchmarkRemaining, estimateBenchmarkTime, formatEstimatedDuration, matchesBenchmarkDestination,
 } from "./benchmarks/benchmarkEstimate"
@@ -243,8 +245,8 @@ const API_DESTINATION = "__external_api__"
 const ENVIRONMENT_PROVIDER_ID = "00000000-0000-0000-0000-000000000001"
 
 export function Benchmarks() {
-  const [view, setView] = useState<"results" | "quick" | "speed" | "runs" | "launch">("results")
-  const [showHistory, setShowHistory] = useState(false)
+  const [view, setView] = useState<"overview" | "quality" | "speed" | "runs" | "launch">("overview")
+  const [qualityMode, setQualityMode] = useState<"quick" | "full">("quick")
   const [speedRefresh, setSpeedRefresh] = useState(0)
   const captures = useCaptureSummary()
   const [catalog, setCatalog] = useState<BenchmarkAppCatalog[]>([])
@@ -631,11 +633,11 @@ export function Benchmarks() {
 
       <nav className="flex w-full gap-1 overflow-x-auto rounded-xl border border-border bg-card p-1" aria-label="Secciones de benchmarks">
         {([
-          ["results", "Completo", <BarChart3 size={15} />, 0],
-          ["quick", "Rápido", <ListChecks size={15} />, 0],
+          ["overview", "Resumen", <BarChart3 size={15} />, 0],
+          ["quality", "Calidad", <ListChecks size={15} />, 0],
           ["speed", "Rendimiento", <Gauge size={15} />, 0],
           ["runs", "Ejecuciones", <ListChecks size={15} />, summary.active],
-          ["launch", "Lanzar pruebas", <Plus size={15} />, schedules.filter((schedule) => schedule.enabled).length],
+          ["launch", "Nueva prueba", <Plus size={15} />, schedules.filter((schedule) => schedule.enabled).length],
         ] as const).map(([key, label, icon, count]) => (
           <button key={key} type="button" onClick={() => setView(key)} className={`inline-flex min-w-max flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium transition-colors ${view === key ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}>
             {icon}{label}{count > 0 && <span className={`rounded-full px-1.5 py-0.5 text-[10px] ${view === key ? "bg-primary-foreground/15" : "bg-muted"}`}>{count}</span>}
@@ -643,11 +645,23 @@ export function Benchmarks() {
         ))}
       </nav>
 
-      {view === "results" && <>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showHistory} onChange={event => setShowHistory(event.target.checked)} />Ver histórico de todas las suites y ranking global</label>
-        <BenchmarkResultsDashboard runs={showHistory ? runs : runs.filter(referenceSuite)} compareOnly={!showHistory} />
+      {view === "overview" && <>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <SummaryCard icon={<CheckCircle2 size={16} />} label="Ejecuciones con resultado" value={runs.filter(run => run.status === "completed" && Object.keys(run.result).length > 0).length} tone="emerald" />
+          <SummaryCard icon={<Cpu size={16} />} label="Modelos medidos" value={new Set(runs.flatMap(run => run.models)).size} tone="sky" />
+          <SummaryCard icon={<Gauge size={16} />} label="Entornos observados" value={new Set(runs.flatMap(run => run.attempts.map(attempt => attempt.environment.hardware?.gpus?.map(gpu => gpu.name).filter(Boolean).join(" + ") || attempt.environment.provider?.name || run.node || "hub"))).size} tone="amber" />
+        </div>
+        <BenchmarkModelRanking runs={runs} />
       </>}
-      {view === "quick" && <BenchmarkResultsDashboard runs={runs.filter(run => run.suite.startsWith("criba") || (run.app === "ocabra" && run.suite === "rapida"))} compareOnly onPrepareFull={run => {
+      {view === "quality" && <>
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3">
+          <div><h2 className="text-sm font-medium">Profundidad de evaluación</h2><p className="text-xs text-muted-foreground">La criba orienta rápido; el completo confirma con baterías más largas.</p></div>
+          <div className="inline-flex rounded-lg border border-border bg-background p-1" role="tablist" aria-label="Profundidad de evaluación">
+            <button type="button" role="tab" aria-selected={qualityMode === "quick"} onClick={() => setQualityMode("quick")} className={`rounded-md px-3 py-1.5 text-xs ${qualityMode === "quick" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>Criba rápida</button>
+            <button type="button" role="tab" aria-selected={qualityMode === "full"} onClick={() => setQualityMode("full")} className={`rounded-md px-3 py-1.5 text-xs ${qualityMode === "full" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>Evaluación completa</button>
+          </div>
+        </section>
+        <BenchmarkResultsDashboard runs={qualityMode === "quick" ? runs.filter(run => run.suite.startsWith("criba") || (run.app === "ocabra" && run.suite === "rapida")) : runs.filter(referenceSuite)} compareOnly onPrepareFull={qualityMode === "quick" ? run => {
         const items = benchmarkPreset("final", concurrency)
         setBattery(items)
         setAppName(items[0].app)
@@ -663,7 +677,8 @@ export function Benchmarks() {
         setSampling(run.sampling ?? "benchmark")
         setAutoPause(run.autoPause)
         setView("launch")
-      }} />}
+      } : undefined} />
+      </>}
       {view === "speed" && <BenchmarkSpeed key={speedRefresh} />}
 
       {view === "runs" && <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -685,7 +700,7 @@ export function Benchmarks() {
 
         <div className="space-y-5 p-4">
           <div className="space-y-1.5" data-testid="benchmark-node">
-            <label className="text-sm font-medium" htmlFor="benchmark-node-select">Dónde ejecutar</label>
+            <label className="flex items-center gap-2 text-sm font-medium" htmlFor="benchmark-node-select"><span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary text-[11px] text-primary-foreground">1</span>Dónde ejecutar</label>
             <select
               id="benchmark-node-select"
               value={node}
@@ -711,21 +726,26 @@ export function Benchmarks() {
               </p>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="text-sm font-medium">Tipo de prueba</span>
-            {(["criba", "final", "rendimiento"] as const).map(preset => (
-              <button key={preset} type="button" className={ACTION_BUTTON} onClick={() => {
+          <div className="space-y-2">
+            <span className="flex items-center gap-2 text-sm font-medium"><span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary text-[11px] text-primary-foreground">2</span>Qué quieres medir</span>
+            <div className="grid gap-2 sm:grid-cols-3">
+            {(["criba", "final", "rendimiento"] as const).map(preset => {
+              const presetItems = benchmarkPreset(preset, concurrency)
+              const selected = battery.length === presetItems.length && battery.every((item, index) => sameItem(item, presetItems[index]))
+              const descriptions = { criba: "Orientación rápida de calidad y capacidades.", final: "Evaluación profunda para confirmar una decisión.", rendimiento: "Velocidad, latencia y concurrencia ×1–×4." }
+              return <button key={preset} type="button" className={`rounded-lg border p-3 text-left transition-colors ${selected ? "border-primary bg-primary/10" : "border-border hover:bg-muted/50"}`} onClick={() => {
                 const items = benchmarkPreset(preset, concurrency)
                 setBattery(items)
                 setRevision("")
                 setAppName(items[0].app)
                 setSuiteName(items[0].suite)
                 if (!externalBattery) setModels(current => current.filter(id => modelOptions.some(option => option.profileId === id && option.category === "llm")))
-              }}>{preset === "criba" ? "Rápido" : preset === "final" ? "Completo" : "Rendimiento"}</button>
-            ))}
+              }}><span className="block text-sm font-medium">{preset === "criba" ? "Criba rápida" : preset === "final" ? "Evaluación completa" : "Rendimiento"}</span><span className="mt-1 block text-xs text-muted-foreground">{descriptions[preset]}</span></button>
+            })}
+            </div>
           </div>
           <details className="rounded-lg border border-border p-3">
-            <summary className="mb-2 cursor-pointer text-sm font-medium">Elegir una prueba por aplicación</summary>
+            <summary className="mb-2 cursor-pointer text-sm font-medium">Configuración personalizada · elegir una prueba concreta</summary>
             <div className="grid gap-2 md:grid-cols-2">
               {catalog.filter(item => item.app !== "api" && (!externalBattery || item.suites.some(suite => suite.supportsApi))).map((item) => (
                 <button
@@ -748,7 +768,7 @@ export function Benchmarks() {
                 setProvider(id)
               }} onSaved={refreshProviders} />}
               <div className="flex items-center justify-between gap-2">
-                <label className="text-sm font-medium">Modelos</label>
+                <label className="flex items-center gap-2 text-sm font-medium"><span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary text-[11px] text-primary-foreground">3</span>Modelos compatibles</label>
                 {!externalBattery && <div className="flex gap-2 text-xs">
                   <button type="button" onClick={() => setModels((current) => Array.from(new Set([...current, ...visibleProfileIds])))} className="text-primary hover:underline">Seleccionar visibles</button>
                   <button type="button" onClick={() => setModels([])} className="text-muted-foreground hover:underline">Limpiar</button>
@@ -774,7 +794,7 @@ export function Benchmarks() {
                         const backend = profileBackend(item)
                         const sameBackend = group.options.filter((candidate) => profileBackend(candidate) === backend).length > 1
                         const selected = models.includes(item.profileId)
-                        return <button key={item.profileId} type="button" onClick={() => toggleModel(item.profileId)} title={item.pending ? `${item.profileId} · sin desplegar: ${node === CLOUD_NODE ? "el pod lo monta con este backend" : "se despliega aquí al medir"}` : `${item.profileId} · ${item.baseModelId ?? ""}`} className={`rounded-full border px-2 py-1 text-[11px] transition-colors ${selected ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-muted-foreground hover:border-primary/60 hover:text-foreground"}`}>{backend}{sameBackend ? ` · ${item.profileId}` : ""}{item.pending ? " +" : ""}</button>
+                        return <button key={item.profileId} type="button" onClick={() => toggleModel(item.profileId)} title={item.pending ? `${item.profileId} · sin desplegar: ${node === CLOUD_NODE ? "el pod lo monta con este backend" : "se despliega aquí al medir"}` : `${item.profileId} · ${item.baseModelId ?? ""}`} className={`rounded-full border px-2 py-1 text-[11px] transition-colors ${selected ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-muted-foreground hover:border-primary/60 hover:text-foreground"}`}>{backend}{sameBackend ? ` · ${item.profileId}` : ""}{item.pending ? " · se instalará" : ""}</button>
                       })}
                     </div>
                   </div>
@@ -797,7 +817,7 @@ export function Benchmarks() {
               <label className="block space-y-1 text-sm">
                 <span className="font-medium">Suite</span>
                 <select value={suiteName} onChange={(event) => { setSuiteName(event.target.value); if (!externalBattery) setModels([]) }} className="w-full rounded-md border border-border bg-background px-3 py-2">
-                  {selectedApp?.suites.filter(item => !externalBattery || item.supportsApi).map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+                  {selectedApp?.suites.filter(item => !externalBattery || item.supportsApi).map((item) => <option key={item.name} value={item.name}>{benchmarkSuiteLabel(appName, item.name)}</option>)}
                 </select>
                 <span className="block text-xs text-muted-foreground">{selectedSuite?.description} {selectedSuite?.resumable ? "Admite reanudación." : ""}</span>
               </label>
@@ -829,7 +849,7 @@ export function Benchmarks() {
               {orders.length === 1 ? <BenchmarkTimeEstimate estimate={estimates[0]} needsPreparation={selectedSuite?.needsPreparation ?? false} autoPause={!externalBattery && autoPause} /> : models.length > 0 && (
                 <details className="rounded-lg border border-border p-3 text-sm">
                   <summary className="cursor-pointer">Tiempo estimado de la batería{externalBattery && models.length > 1 ? " en serie" : ""} · {formatEstimatedDuration(estimates.reduce((sum, item) => sum + (item?.lowerSeconds ?? 0), 0))}–{formatEstimatedDuration(estimates.reduce((sum, item) => sum + (item?.upperSeconds ?? 0), 0))}</summary>
-                  {orders.map((item, i) => <p key={i} className="mt-2 text-xs">{item.app}/{item.suite} · {formatEstimatedDuration(estimates[i]?.seconds ?? 0)} · {estimates[i]?.historicalModels ?? 0}/{models.length} modelos con histórico</p>)}
+                  {orders.map((item, i) => <p key={i} className="mt-2 text-xs">{benchmarkSuiteLabel(item.app, item.suite)} · {formatEstimatedDuration(estimates[i]?.seconds ?? 0)} · {estimates[i]?.historicalModels ?? 0}/{models.length} modelos con histórico</p>)}
                 </details>
               )}
 
@@ -861,21 +881,21 @@ export function Benchmarks() {
 
               <div className="rounded-lg border border-border p-3 text-sm" data-testid="benchmark-battery">
                 <div className="flex items-center justify-between gap-2">
-                  <span><span className="font-medium">Batería</span><span className="block text-xs text-muted-foreground">Varias pruebas con los mismos modelos{node === CLOUD_NODE ? " y el mismo pod (se apaga al terminar la última)" : ""}.</span></span>
+                  <span><span className="flex items-center gap-2 font-medium"><span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary text-[11px] text-primary-foreground">4</span>Revisar batería</span><span className="mt-1 block text-xs text-muted-foreground">Varias pruebas con los mismos modelos{node === CLOUD_NODE ? " y el mismo pod (se apaga al terminar la última)" : ""}.</span></span>
                   <button
                     type="button"
                     disabled={!appName || !suiteName || battery.some((item) => sameItem(item, currentItem()))}
                     onClick={() => setBattery((current) => [...current, currentItem()])}
                     className={ACTION_BUTTON}
                   >
-                    <Plus size={13} /> Añadir {appName}/{suiteName}
+                    <Plus size={13} /> Añadir {benchmarkSuiteLabel(appName, suiteName)}
                   </button>
                 </div>
                 {battery.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">
                     {battery.map((item, index) => (
                       <span key={`${item.app}/${item.suite}/${index}`} className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 font-mono text-xs text-primary">
-                        {index + 1}. {item.app}/{item.suite}{item.suite_args?.length ? ` ${item.suite_args.join(" ")}` : ""}
+                        {index + 1}. {benchmarkSuiteLabel(item.app, item.suite)}{item.suite_args?.length ? ` ${item.suite_args.join(" ")}` : ""}
                         <button type="button" aria-label={`Quitar ${item.app}/${item.suite}`} onClick={() => setBattery((current) => current.filter((_, i) => i !== index))} className="text-primary/70 hover:text-primary">×</button>
                       </span>
                     ))}
@@ -896,7 +916,7 @@ export function Benchmarks() {
         <div className="flex items-center gap-2 border-b border-border px-4 py-3"><CalendarDays size={16} className="text-primary" /><div><h2 className="font-medium">Planes y horarios</h2><p className="text-xs text-muted-foreground">Las plantillas desactivadas se conservan sin lanzarse solas.</p></div></div>
         {schedules.length === 0 ? <p className="p-6 text-center text-sm text-muted-foreground">Todavía no hay planes guardados.</p> : <div className="grid gap-3 p-4 lg:grid-cols-2">{schedules.map((schedule) => (
           <article key={schedule.id} className="rounded-lg border border-border bg-background p-3">
-            <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">{schedule.name}</h3><p className="font-mono text-xs text-muted-foreground">{schedule.app}/{schedule.suite} · {schedule.models.length} modelo{schedule.models.length === 1 ? "" : "s"}{schedule.cloud ? " · en pod propio" : schedule.node ? ` · en ${schedule.node}` : ""}</p></div><button type="button" disabled={busyId === schedule.id} onClick={() => void updateSchedule(schedule, { enabled: !schedule.enabled })} className={`rounded-full border px-2 py-1 text-xs ${schedule.enabled ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400" : "border-border text-muted-foreground"}`}>{schedule.enabled ? "Activo" : "Plantilla"}</button></div>
+            <div className="flex items-start justify-between gap-3"><div><h3 className="font-medium">{schedule.name}</h3><p className="text-xs text-muted-foreground">{benchmarkSuiteLabel(schedule.app, schedule.suite)} · {schedule.models.length} modelo{schedule.models.length === 1 ? "" : "s"}{schedule.cloud ? " · en pod propio" : schedule.node ? ` · en ${schedule.node}` : ""}</p></div><button type="button" disabled={busyId === schedule.id} onClick={() => void updateSchedule(schedule, { enabled: !schedule.enabled })} className={`rounded-full border px-2 py-1 text-xs ${schedule.enabled ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400" : "border-border text-muted-foreground"}`}>{schedule.enabled ? "Activo" : "Plantilla"}</button></div>
             <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-muted-foreground"><div><span className="block">Próxima</span><strong className="font-normal text-foreground">{schedule.nextRunAt ? formatDate(schedule.nextRunAt) : "No programada"}</strong></div><div><span className="block">Última</span><strong className="font-normal text-foreground">{formatDate(schedule.lastRunAt)}</strong></div><div><span className="block">Horario</span><strong className="font-normal text-foreground">{schedule.weekdays.map((day) => WEEKDAYS[day]).join(" ")} · {schedule.timeOfDay}</strong></div><div><span className="block">Zona</span><strong className="font-normal text-foreground">{schedule.timezone}</strong></div></div>
             <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => void runSchedule(schedule)} disabled={busyId === schedule.id} className={ACTION_BUTTON}><Play size={12} /> Ejecutar ahora</button><button type="button" onClick={() => editSchedule(schedule)} className={ACTION_BUTTON}>Editar</button><button type="button" onClick={() => void removeSchedule(schedule)} disabled={busyId === schedule.id} className={`${ACTION_BUTTON} text-destructive`}><Trash2 size={12} /> Eliminar</button></div>
           </article>

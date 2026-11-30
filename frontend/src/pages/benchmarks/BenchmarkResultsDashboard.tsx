@@ -27,6 +27,7 @@ import {
   type BenchmarkMetric,
   type BenchmarkResultRow,
 } from "./resultAdapters"
+import { benchmarkSuiteKeyLabel } from "./benchmarkLabels"
 
 const PRIMARY_METRICS = [
   "non_live_accuracy",
@@ -152,8 +153,9 @@ export function BenchmarkResultsDashboard({ runs, compareOnly = false, onPrepare
   return (
     <div className="space-y-6">
       {!compareOnly && <BenchmarkModelRanking runs={completed} />}
-      {!compareOnly && capabilities.length > 0 && <section className="overflow-x-auto rounded-xl border border-border bg-card p-4">
-        <h2 className="mb-3 font-medium">Capacidades por modelo</h2>
+      {!compareOnly && capabilities.length > 0 && <details className="overflow-x-auto rounded-xl border border-border bg-card p-4">
+        <summary className="cursor-pointer font-medium">Mapa detallado de capacidades <span className="font-normal text-muted-foreground">· {capabilities.length} modelos</span></summary>
+        <p className="mb-3 mt-1 text-xs text-muted-foreground">Abre esta matriz para auditar cada capacidad. El resumen superior usa las dimensiones comparables.</p>
         <table className="w-full text-left text-sm"><thead><tr>{[
           "Modelo", "Manejar textos", "Copiar información fielmente", "Seguir instrucciones",
           "Orquestar procesos", "Usar herramientas", "Fidelidad a fuentes", "Abstención correcta",
@@ -162,7 +164,7 @@ export function BenchmarkResultsDashboard({ runs, compareOnly = false, onPrepare
         ].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead>
           <tbody>{capabilities.map(row => <tr key={row.id} className="border-t"><th className="p-2 font-mono text-xs">{row.profile}</th>{row.values.map((value, i) => <td key={i} className="p-2">{value === undefined ? "—" : `${Math.round(value * 100)} %`}</td>)}</tr>)}</tbody>
         </table>
-      </section>}
+      </details>}
       <section className="overflow-hidden rounded-xl border border-border bg-card">
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border px-4 py-4">
           <div>
@@ -174,13 +176,13 @@ export function BenchmarkResultsDashboard({ runs, compareOnly = false, onPrepare
             <label className="space-y-1 text-xs text-muted-foreground">
               <span className="block">Batería</span>
               <select value={effectiveSuite} onChange={(event) => setSuiteKey(event.target.value)} className="min-w-44 rounded-md border border-border bg-background px-2.5 py-2 text-sm text-foreground">
-                {suiteKeys.map((key) => <option key={key} value={key}>{key}</option>)}
+                {suiteKeys.map((key) => <option key={key} value={key}>{benchmarkSuiteKeyLabel(key)}</option>)}
               </select>
             </label>
             <label className="space-y-1 text-xs text-muted-foreground">
               <span className="block">Ejecución</span>
               <select value={run?.id ?? ""} onChange={(event) => setRunId(event.target.value)} className="min-w-60 rounded-md border border-border bg-background px-2.5 py-2 text-sm text-foreground">
-                {eligible.map((candidate) => <option key={candidate.id} value={candidate.id}>{new Date(candidate.createdAt).toLocaleString()} · {candidate.models.length} modelos</option>)}
+                {eligible.map((candidate) => <option key={candidate.id} value={candidate.id}>{new Date(candidate.createdAt).toLocaleString("es-ES")} · {candidate.models.length} modelos</option>)}
               </select>
             </label>
           </div>
@@ -221,7 +223,11 @@ export function BenchmarkResultsDashboard({ runs, compareOnly = false, onPrepare
       </section>
 
       {run && onPrepareFull && <button type="button" onClick={() => onPrepareFull(run)} className="rounded-md border border-primary px-3 py-2 text-sm text-primary">Preparar Completo con estos modelos</button>}
-      {run && <BenchmarkResults run={run} />}
+      {run && <details className="rounded-xl border border-border bg-card p-4">
+        <summary className="cursor-pointer text-sm font-medium">Tabla completa y datos de auditoría</summary>
+        <p className="mt-1 text-xs text-muted-foreground">Métricas secundarias, estados por caso y descarga del resultado bruto.</p>
+        <BenchmarkResults run={run} />
+      </details>}
       {!compareOnly && <BenchmarkHistory runs={completed} />}
     </div>
   )

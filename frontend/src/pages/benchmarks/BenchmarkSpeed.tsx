@@ -36,6 +36,11 @@ export function BenchmarkSpeed() {
   const [filters, setFilters] = useState({ model: "", host: "", hardware: "", backend: "", suite: "" })
   const [metric, setMetric] = useState<BatchMetric>("batch_elapsed_s")
   const [history, setHistory] = useState(false)
+  const [source, setSource] = useState<"dedicated" | "observed">("dedicated")
+  const chooseSource = (value: "dedicated" | "observed") => {
+    setSource(value)
+    setFilters({ model: "", host: "", hardware: "", backend: "", suite: "" })
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -52,31 +57,39 @@ export function BenchmarkSpeed() {
   }, [offset, retry])
 
   const measurements = useMemo(() => speedObservations(runs), [runs])
-  const matched = measurements.filter(row => FILTERS.every(([key]) => !filters[key] || row[key] === filters[key]))
+  const sourceRows = measurements.filter(row => source === "dedicated" ? row.suite === "Velocidad" : row.suite !== "Velocidad")
+  const matched = sourceRows.filter(row => FILTERS.every(([key]) => !filters[key] || row[key] === filters[key]))
   const rows = history ? matched : latestSpeedRows(matched)
   const selectedMetric = BATCH_METRICS[metric]
   return (
     <section className="overflow-hidden rounded-xl border border-border bg-card">
       <div className="space-y-3 border-b border-border p-4">
-        <h2 className="font-medium">Velocidad por hardware y backend</h2>
+        <div>
+          <h2 className="font-medium">Velocidad por hardware y backend</h2>
+          <p className="mt-1 text-xs text-muted-foreground">Compara primero mediciones hechas con el mismo protocolo. Las observaciones de otras pruebas se mantienen separadas como contexto.</p>
+        </div>
+        <div className="inline-flex rounded-lg border border-border bg-background p-1" role="tablist" aria-label="Origen de la medición">
+          <button type="button" role="tab" aria-selected={source === "dedicated"} onClick={() => chooseSource("dedicated")} className={`rounded-md px-3 py-1.5 text-xs ${source === "dedicated" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>Prueba dedicada</button>
+          <button type="button" role="tab" aria-selected={source === "observed"} onClick={() => chooseSource("observed")} className={`rounded-md px-3 py-1.5 text-xs ${source === "observed" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>Observado en otras pruebas</button>
+        </div>
         <div className="flex flex-wrap items-end gap-3">
           {FILTERS.map(([key, label, placeholder]) => (
             <label key={key} className="space-y-1 text-xs text-muted-foreground">
               <span>{label}</span>
               <select className={FIELD} value={filters[key]} onChange={event => setFilters({ ...filters, [key]: event.target.value })}>
                 <option value="">{placeholder}</option>
-                {Array.from(new Set(measurements.map(row => row[key]))).sort((a, b) => a.localeCompare(b)).map(value => (
+                {Array.from(new Set(sourceRows.map(row => row[key]))).sort((a, b) => a.localeCompare(b)).map(value => (
                   <option key={value} value={value}>{value}</option>
                 ))}
               </select>
             </label>
           ))}
-          <label className="space-y-1 text-xs text-muted-foreground">
+          {source === "dedicated" && <label className="space-y-1 text-xs text-muted-foreground">
             <span>Métrica del lote</span>
             <select className={FIELD} value={metric} onChange={event => setMetric(event.target.value as BatchMetric)}>
               {Object.entries(BATCH_METRICS).map(([key, value]) => <option key={key} value={key}>{value.label}</option>)}
             </select>
-          </label>
+          </label>}
           <label className="inline-flex items-center gap-2 py-1.5 text-xs text-muted-foreground">
             <input type="checkbox" checked={history} onChange={event => setHistory(event.target.checked)} /> Ver todos los intentos
           </label>
@@ -93,7 +106,7 @@ export function BenchmarkSpeed() {
               <th scope="col" className="p-3">Host</th>
               <th scope="col" className="p-3">Prueba</th>
               <th scope="col" className="p-3 text-right">Generación</th>
-              {CONCURRENCIES.map(n => <th key={n} scope="col" className="p-3 text-right" title={selectedMetric.label}>×{n}</th>)}
+              {source === "dedicated" && CONCURRENCIES.map(n => <th key={n} scope="col" className="p-3 text-right" title={selectedMetric.label}>×{n}</th>)}
             </tr>
           </thead>
           <tbody>{rows.map(row => {
@@ -120,14 +133,14 @@ export function BenchmarkSpeed() {
                 <td className="p-3">{row.host}</td>
                 <td className="p-3">{row.suite}</td>
                 <td className="p-3 text-right tabular-nums">{format(row.generation, "tok/s")}</td>
-                {CONCURRENCIES.map(n => <td key={n} className="p-3 text-right tabular-nums">{format(row.batches[n]?.[metric], selectedMetric.unit)}</td>)}
+                {source === "dedicated" && CONCURRENCIES.map(n => <td key={n} className="p-3 text-right tabular-nums">{format(row.batches[n]?.[metric], selectedMetric.unit)}</td>)}
               </tr>
             )
           })}</tbody>
         </table>
       </div>}
       {!!measurements.length && <p className="border-t border-border px-4 py-3 text-xs text-muted-foreground">
-        Las filas históricas de Corrala y Escriba muestran sus propias tasas de generación. Las columnas ×1–×4 corresponden a la suite de Velocidad.
+        {source === "dedicated" ? "×1–×4 mide tiempo total y rendimiento del lote con concurrencia controlada." : "Estas tasas se recogieron durante Corrala o Escriba: sirven como referencia, pero no son directamente equivalentes a la prueba dedicada."}
       </p>}
 
       {(loading || error || !rows.length || more) && <div className="space-y-2 border-t border-border p-4 text-sm text-muted-foreground">

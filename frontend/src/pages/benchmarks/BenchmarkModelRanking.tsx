@@ -78,7 +78,7 @@ export function scatterPointRows(rows: ModelRankingRow[]) {
 }
 
 function dateLabel(value: string): string {
-  return new Date(value).toLocaleDateString(undefined, { day: "2-digit", month: "2-digit" })
+  return new Date(value).toLocaleDateString("es-ES", { day: "2-digit", month: "2-digit" })
 }
 
 function cellTitle(cell: RankingCell): string {
@@ -463,6 +463,12 @@ export function BenchmarkModelRanking({ runs }: { runs: BenchmarkRun[] }) {
       </div>
 
       <div className="space-y-4 p-4">
+        {((!hardware && options.hardware.length > 1) || (!ocabraVersion && options.versions.length > 1)) && (
+          <div className="flex gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-100">
+            <Info size={15} className="mt-0.5 shrink-0" />
+            <p><span className="font-medium">Cohorte mixta.</span> {!hardware && "Se combinan resultados medidos en hardware distinto. "}{!ocabraVersion && "También pueden proceder de versiones diferentes de oCabra. "}Filtra arriba cuando necesites una comparación estrictamente homogénea; abre una fila para auditar la procedencia.</p>
+          </div>
+        )}
         <div className="grid gap-2 sm:grid-cols-3 xl:grid-cols-7">
           <div className="rounded-lg border border-primary/40 bg-primary/5 p-3 xl:col-span-2">
             <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><Trophy size={13} /> Mejor puntuación · {activeProfile?.label ?? "personalizado"}</p>
