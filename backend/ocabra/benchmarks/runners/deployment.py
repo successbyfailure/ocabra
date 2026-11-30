@@ -574,18 +574,29 @@ def measure_embeddings(model: str, inputs: list[str]) -> dict:
 
 def embedding_speed(model: str) -> tuple[list[dict], list[dict], list[dict]]:
     """Measure native batching separately from simultaneous HTTP requests."""
-    warmup = [measure_embeddings(model, embedding_inputs(4, "warmup"))]
+    try:
+        warmup = [measure_embeddings(model, embedding_inputs(4, "warmup"))]
+    except Exception as exc:
+        warmup = [{"case_id": "warmup", "status": "error", "error": str(exc)}]
     samples = []
     for batch_size in (1, 8, 32):
         for repetition in range(3):
-            samples.append(
-                {
-                    **measure_embeddings(
-                        model, embedding_inputs(batch_size, f"batch-{batch_size}-{repetition}")
-                    ),
-                    "case_id": f"batch-{batch_size}-{repetition}",
-                }
-            )
+            case_id = f"batch-{batch_size}-{repetition}"
+            try:
+                sample = measure_embeddings(
+                    model, embedding_inputs(batch_size, case_id)
+                )
+            except Exception as exc:
+                samples.append(
+                    {
+                        "case_id": case_id,
+                        "batch_size": batch_size,
+                        "status": "error",
+                        "error": str(exc),
+                    }
+                )
+            else:
+                samples.append({**sample, "case_id": case_id})
 
     batches = []
     for workers in (1, 2, 3, 4):
@@ -726,8 +737,12 @@ def main() -> None:
         warmup, rows, batches = embedding_speed(args.models)
         batch_eight = [
             row for row in rows
-            if row["batch_size"] == 8 and str(row["case_id"]).startswith("batch-")
+            if row["batch_size"] == 8
+            and str(row["case_id"]).startswith("batch-")
+            and row.get("status") != "error"
         ]
+        if not batch_eight:
+            raise RuntimeError("No se completó ninguna muestra del lote nativo de 8 embeddings")
         token_rates = [row["tokens_s"] for row in batch_eight if row["tokens_s"] is not None]
         metrics = {
             "embedding_items_s": statistics.median(row["items_s"] for row in batch_eight),
@@ -778,6 +793,9 @@ def main() -> None:
         parallel_rows, batches = parallel_batches(args.models)
         rows.extend(parallel_rows)
     all_requests = warmup + rows
+    successful_requests = [
+        row for row in all_requests if isinstance(row.get("duration_s"), (int, float))
+    ]
     (output / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     result = {
         "benchmark": args.mode,
@@ -786,16 +804,17 @@ def main() -> None:
         "metrics": metrics,
         "parallel_batches": batches,
         "usage": {
-            "count": len(all_requests),
+            "count": len(successful_requests),
+            "errors": len(all_requests) - len(successful_requests),
             "tokenCoverage": sum(
                 1
-                for row in all_requests
+                for row in successful_requests
                 if row.get("prompt_tokens") is not None and row.get("completion_tokens") is not None
             ),
-            "inputTokens": total(all_requests, "prompt_tokens"),
-            "outputTokens": total(all_requests, "completion_tokens"),
-            "requestTimeMs": sum(row["duration_s"] for row in all_requests) * 1000,
-            "computeTimeMs": total(all_requests, "compute_ms"),
+            "inputTokens": total(successful_requests, "prompt_tokens"),
+            "outputTokens": total(successful_requests, "completion_tokens"),
+            "requestTimeMs": sum(row["duration_s"] for row in successful_requests) * 1000,
+            "computeTimeMs": total(successful_requests, "compute_ms"),
         },
         "status": "completed",
         "threshold": args.threshold,

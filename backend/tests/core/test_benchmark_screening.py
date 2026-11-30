@@ -311,6 +311,7 @@ def test_embedding_speed_measures_native_batches_and_http_concurrency(tmp_path, 
     assert [batch["concurrency"] for batch in result["parallel_batches"]] == [1, 2, 3, 4]
     assert all(batch["requests"] == 4 for batch in result["parallel_batches"])
     assert result["usage"]["count"] == 26
+    assert result["usage"]["errors"] == 0
     assert result["usage"]["inputTokens"] == sum(len(call[2]["input"]) * 10 for call in calls)
 
 
@@ -348,6 +349,44 @@ def test_embedding_speed_keeps_partial_parallel_results(monkeypatch):
     ]
     assert batches[0]["completed_requests"] == 3
     assert batches[0]["errors"] == 1
+
+
+def test_embedding_speed_keeps_partial_native_batch_results(tmp_path, monkeypatch):
+    calls = 0
+
+    def measure(_model, inputs):
+        nonlocal calls
+        calls += 1
+        if len(inputs) == 32:
+            raise RuntimeError("worker disconnected")
+        return {
+            "batch_size": len(inputs),
+            "duration_s": 0.1,
+            "items": len(inputs),
+            "input_tokens": len(inputs) * 10,
+            "prompt_tokens": len(inputs) * 10,
+            "completion_tokens": 0,
+            "compute_ms": None,
+            "dimension": 4,
+            "items_s": len(inputs) * 10,
+            "tokens_s": len(inputs) * 100,
+        }
+
+    monkeypatch.setattr(deployment, "measure_embeddings", measure)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["probe", "--source-root", str(tmp_path), "--mode", "embeddings_speed", "--models", "embed"],
+    )
+
+    deployment.main()
+
+    result = json.loads((tmp_path / "results_deployment/results.json").read_text())
+    failed = [sample for sample in result["samples"] if sample.get("status") == "error"]
+    assert [sample["case_id"] for sample in failed] == ["batch-32-0", "batch-32-1", "batch-32-2"]
+    assert result["metrics"]["embedding_dimension"] == 4
+    assert result["usage"]["count"] == 23
+    assert result["usage"]["errors"] == 3
 
 
 def test_external_catalog_and_battery_require_configured_provider(monkeypatch):

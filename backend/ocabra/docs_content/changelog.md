@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.164.3 — 2026-11-30
+
+- La prueba `ocabra/velocidad_embeddings` conserva las muestras válidas si un
+  worker cae en un lote nativo o en una de las peticiones concurrentes. El
+  resultado indica cuántas peticiones terminaron y cuántas fallaron; antes una
+  caída tardía descartaba toda la medición del modelo.
+
 ## 0.164.2 — 2026-11-30
 
 - `GET /ocabra/registry/ollama/{model}/variants` añade `model_size_gb` (solo
