@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.162.1"
+APP_VERSION = "0.163.0"
 
 
 class Settings(BaseSettings):
@@ -445,9 +445,9 @@ class Settings(BaseSettings):
     tensorrt_llm_docker_bin: str = "/usr/bin/docker"
     tensorrt_llm_docker_image: str = "nvcr.io/nvidia/tensorrt-llm/release:latest"
     tensorrt_llm_host_helper_image: str = "ocabra-api:slim"
-    tensorrt_llm_docker_models_mount_host: str = "/docker/ai-models/ocabra/models"
+    tensorrt_llm_docker_models_mount_host: str = ""
     tensorrt_llm_docker_models_mount_container: str = "/data/models"
-    tensorrt_llm_docker_hf_cache_mount_host: str | None = "/docker/ai-models/ocabra/hf_cache"
+    tensorrt_llm_docker_hf_cache_mount_host: str | None = None
     tensorrt_llm_docker_hf_cache_mount_container: str = "/data/hf_cache"
     tensorrt_llm_engines_dir: str | None = None
     tensorrt_llm_backend: str = "trt"
@@ -683,7 +683,7 @@ class Settings(BaseSettings):
     trellis2_generation_grace_period_s: int = 120
 
     # ACE-Step music generation — backend (subprocess) mode
-    acestep_project_dir: str = "/docker/ACE-Step-1.5"
+    acestep_project_dir: str = "/opt/ace-step"
     acestep_startup_timeout_s: int = 300
     acestep_generation_timeout_s: int = 600
     acestep_poll_interval_s: float = 1.0

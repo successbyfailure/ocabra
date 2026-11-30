@@ -38,6 +38,16 @@ def _catalogue_service() -> str:
     return sorted(ops._catalogue()[1])[0]
 
 
+@pytest.fixture(autouse=True)
+def _models_host(monkeypatch):
+    """compose derives the TensorRT-LLM host mounts from AI_MODELS_ROOT; the
+    code defaults are empty since 2026-11-30."""
+    from ocabra.config import settings
+
+    monkeypatch.setattr(settings, "tensorrt_llm_docker_models_mount_host", "/srv/ai/ocabra/models")
+    monkeypatch.setattr(settings, "tensorrt_llm_docker_hf_cache_mount_host", "/srv/ai/ocabra/hf_cache")
+
+
 # ── operations: what is allowed ──────────────────────────────────────────────
 
 

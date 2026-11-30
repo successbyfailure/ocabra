@@ -115,13 +115,6 @@ urlencode() {
     fi
 }
 
-# Can the current user create (or write) this folder?
-writable_path() {
-    local path="$1"
-    while [ ! -e "$path" ]; do path="$(dirname "$path")"; done
-    [ -w "$path" ] && [ -d "$path" ]
-}
-
 # Is <repo>:<tag> published (anonymous pull, as a fresh install does it)?
 ghcr_has_tag() {
     local repo="$1" tag="$2" token
@@ -231,31 +224,37 @@ if [ ! -f .env ]; then
 fi
 
 if $IS_WSL; then
-    if [ "$(env_value AI_MODELS_ROOT)" = "/docker/ai-models" ]; then
-        set_env_value AI_MODELS_ROOT "${HOME}/.local/share/ocabra/ai-models"
-    fi
-    if [ -z "$(env_value ACESTEP_ROOT)" ] || [ "$(env_value ACESTEP_ROOT)" = "/docker/ACE-Step-1.5" ]; then
-        set_env_value ACESTEP_ROOT "${HOME}/.local/share/ocabra/ACE-Step-1.5"
-    fi
     set_env_value THERMAL_CAP_ENABLED false
     set_env_value GPU_THROTTLE_ENABLED false
 fi
 
-# Where models go. Asked once, on a new .env: it is the folder that needs the
-# disk space (tens to hundreds of GB) and it is not moved easily later.
-if $ENV_CREATED && ! $IS_WSL; then
-    default_root="${OCABRA_MODELS_ROOT:-}"
-    if [ -z "$default_root" ]; then
-        default_root="$(env_value AI_MODELS_ROOT)"; default_root="${default_root:-/docker/ai-models}"
-        writable_path "$default_root" || default_root="${SCRIPT_DIR}/data/ai-models"
-    fi
+# Where models go. Default: inside this installation (data/ai-models), like
+# everything else; a machine whose disks call for another place (the hub keeps
+# them on /docker/ai-models) says so here or in .env. Asked once, on a new
+# .env: it needs the disk space (tens to hundreds of GB) and is not moved
+# easily later. Always written as an absolute path: compose mounts it and the
+# TensorRT-LLM builds hand it to a sibling container.
+LEGACY_MODELS_ROOT=/docker/ai-models
+LEGACY_ACESTEP_ROOT=/docker/ACE-Step-1.5
+if $ENV_CREATED; then
+    default_root="${OCABRA_MODELS_ROOT:-${SCRIPT_DIR}/data/ai-models}"
     ask models_root "Folder for models (needs plenty of disk)" "$default_root"
     case "$models_root" in /*) ;; *) models_root="$(pwd -P)/${models_root}" ;; esac
     set_env_value AI_MODELS_ROOT "$models_root"
-    acestep_root="$(env_value ACESTEP_ROOT)"
-    if { [ -z "$acestep_root" ] || [ "$acestep_root" = "/docker/ACE-Step-1.5" ]; } \
-        && ! writable_path /docker/ACE-Step-1.5; then
-        set_env_value ACESTEP_ROOT "$(dirname "$models_root")/ACE-Step-1.5"
+elif [ -z "$(env_value AI_MODELS_ROOT)" ]; then
+    # An older .env that relied on compose's former default (/docker/ai-models):
+    # keep it when that folder has models, so they do not "disappear".
+    if [ -n "$(ls -A "$LEGACY_MODELS_ROOT/ocabra/models" 2>/dev/null)" ]; then
+        set_env_value AI_MODELS_ROOT "$LEGACY_MODELS_ROOT"
+    else
+        set_env_value AI_MODELS_ROOT "${SCRIPT_DIR}/data/ai-models"
+    fi
+fi
+if [ -z "$(env_value ACESTEP_ROOT)" ]; then
+    if [ -d "$LEGACY_ACESTEP_ROOT/checkpoints" ] && [ -n "$(ls -A "$LEGACY_ACESTEP_ROOT/checkpoints" 2>/dev/null)" ]; then
+        set_env_value ACESTEP_ROOT "$LEGACY_ACESTEP_ROOT"
+    else
+        set_env_value ACESTEP_ROOT "${SCRIPT_DIR}/data/ACE-Step-1.5"
     fi
 fi
 
@@ -321,8 +320,8 @@ elif [ "$(env_value COMPOSE_FILE)" = "docker-compose.yml:docker-compose.cpu.yml"
          or remove that line from .env to use the GPU."
 fi
 
-AI_MODELS_ROOT="$(env_value AI_MODELS_ROOT)"; AI_MODELS_ROOT="${AI_MODELS_ROOT:-/docker/ai-models}"
-ACESTEP_ROOT="$(env_value ACESTEP_ROOT)"; ACESTEP_ROOT="${ACESTEP_ROOT:-/docker/ACE-Step-1.5}"
+AI_MODELS_ROOT="$(env_value AI_MODELS_ROOT)"
+ACESTEP_ROOT="$(env_value ACESTEP_ROOT)"
 HTTP_PORT="$(env_value OCABRA_HTTP_PORT)"; HTTP_PORT="${HTTP_PORT:-8484}"
 
 # The api runs as this uid (not root, since v0.106.2) and must own what it

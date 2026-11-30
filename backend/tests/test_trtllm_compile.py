@@ -48,6 +48,12 @@ def _agent_side_commands_succeed(monkeypatch):
 
     monkeypatch.setattr("ocabra.docker_agent.ops._exec", fake_exec)
     monkeypatch.setattr("ocabra.core.docker_ops.settings.docker_agent_url", "")
+    # compose derives it from AI_MODELS_ROOT; the code no longer defaults to
+    # the hub's own folder.
+    monkeypatch.setattr(
+        "ocabra.core.trtllm_compile_manager.settings.tensorrt_llm_docker_models_mount_host",
+        "/docker/ai-models/ocabra/models",
+    )
 
 
 def _make_proc(returncode: int = 0, stdout_lines: list[bytes] | None = None) -> MagicMock:
@@ -730,3 +736,11 @@ async def test_successful_compile_registers_engine():
     mock_model_manager.add_model.assert_called_once()
     call_kwargs = mock_model_manager.add_model.call_args
     assert "tensorrt_llm/test-engine" in str(call_kwargs)
+
+
+def test_without_models_host_the_compile_says_what_to_set(monkeypatch):
+    from ocabra.core import trtllm_compile_manager as tcm
+
+    monkeypatch.setattr(tcm.settings, "tensorrt_llm_docker_models_mount_host", "")
+    with pytest.raises(RuntimeError, match="AI_MODELS_ROOT"):
+        tcm._models_host()

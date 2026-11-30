@@ -420,7 +420,7 @@ class TrtllmCompileManager:
     def _docker_cmd_for(cls, state: Any, phase: str) -> list[str]:
         docker_bin = settings.tensorrt_llm_docker_bin or "docker"
         image = settings.tensorrt_llm_docker_image or "nvcr.io/nvidia/tensorrt-llm/release:latest"
-        models_host = settings.tensorrt_llm_docker_models_mount_host or "/docker/ai-models/ocabra/models"
+        models_host = _models_host()
         models_container = settings.tensorrt_llm_docker_models_mount_container or "/data/models"
 
         tp_size = len(state.gpu_indices)
@@ -500,7 +500,7 @@ class TrtllmCompileManager:
 
     def _engine_dir(self, engine_name: str) -> str:
         """Return the host-side engine path (for Docker mounts and DB storage)."""
-        models_host = settings.tensorrt_llm_docker_models_mount_host or "/docker/ai-models/ocabra/models"
+        models_host = _models_host()
         return f"{models_host}/tensorrt_llm/{engine_name}/engine"
 
     def _engine_dir_container(self, engine_name: str) -> str:
@@ -514,7 +514,7 @@ class TrtllmCompileManager:
         """Delete the TRT-LLM checkpoint dir after a successful build to free disk space."""
         import shutil
         from pathlib import Path
-        models_host = settings.tensorrt_llm_docker_models_mount_host or "/docker/ai-models/ocabra/models"
+        models_host = _models_host()
         ckpt_path = Path(models_host) / "tensorrt_llm" / engine_name / "tllm_ckpt"
         if ckpt_path.exists():
             try:
@@ -648,3 +648,18 @@ def build_trtllm_docker_cmd(job: Any, phase: str) -> list[str]:
     (:mod:`ocabra.docker_agent`), which validates those fields first.
     """
     return TrtllmCompileManager._docker_cmd_for(job, phase)
+
+
+def _models_host() -> str:
+    """Host path of the models folder, for the sibling TensorRT-LLM container.
+
+    docker-compose.yml derives it from AI_MODELS_ROOT; it used to fall back to
+    the hub's own /docker/ai-models, wrong on every other machine.
+    """
+    path = settings.tensorrt_llm_docker_models_mount_host
+    if not path:
+        raise RuntimeError(
+            "TENSORRT_LLM_DOCKER_MODELS_MOUNT_HOST is empty: set AI_MODELS_ROOT "
+            "(absolute path) in .env and recreate the api"
+        )
+    return path

@@ -51,6 +51,14 @@ services:
       CUDA_DEVICE_ORDER: ${CUDA_DEVICE_ORDER:-PCI_BUS_ID}
       MODELS_DIR: /data/models
       HF_CACHE_DIR: /data/hf_cache
+      # Where the ACE-Step checkout is seen inside the api: the same path as on
+      # the host when ACESTEP_ROOT is set (its venv has absolute paths), else
+      # /opt/ace-step for the default ./data/ACE-Step-1.5.
+      ACESTEP_PROJECT_DIR: ${ACESTEP_ROOT:-/opt/ace-step}
+      # TensorRT-LLM builds run in a sibling container: they need the HOST path
+      # of the models folder (absolute: setup.sh always writes AI_MODELS_ROOT so).
+      TENSORRT_LLM_DOCKER_MODELS_MOUNT_HOST: ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models
+      TENSORRT_LLM_DOCKER_HF_CACHE_MOUNT_HOST: ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/hf_cache
       VLLM_GPU_MEMORY_UTILIZATION: ${VLLM_GPU_MEMORY_UTILIZATION:-0.90}
       VLLM_ENFORCE_EAGER: ${VLLM_ENFORCE_EAGER:-true}
       VLLM_ATTENTION_BACKEND: ${VLLM_ATTENTION_BACKEND:-}
@@ -107,8 +115,8 @@ services:
 #    ports:
 #      - "8000:8000"
     volumes:
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models:/data/models
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/hf_cache:/data/hf_cache
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models:/data/models
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/hf_cache:/data/hf_cache
       - ./data/openai_files:/data/openai_files
       - ./data/image_outputs:/data/image_outputs
       - ./data/benchmarks:/data/benchmarks
@@ -119,7 +127,7 @@ services:
       # can surface Ollama-pulled GGUFs as llama.cpp candidates without a
       # second download. Disabled by default (no OLLAMA_SHARED_MODELS_DIR);
       # set to /data/ollama_models in .env to enable.
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ollama/models:/data/ollama_models:ro
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ollama/models:/data/ollama_models:ro
       # No Docker socket, no .env, no compose file here (SEG-03 phase 2,
       # 2026-11-17): every Docker operation goes to docker-agent, which holds
       # them. With the socket, whoever controlled the api was root on the host.
@@ -129,14 +137,14 @@ services:
       - ./data/ollama:/opt/ocabra/data/ollama
       # The ACE-Step backend's legacy layout reads the repo here
       # (settings.acestep_project_dir).
-      - ${ACESTEP_ROOT:-/docker/ACE-Step-1.5}:${ACESTEP_ROOT:-/docker/ACE-Step-1.5}:ro
+      - ${ACESTEP_ROOT:-./data/ACE-Step-1.5}:${ACESTEP_ROOT:-/opt/ace-step}:ro
       # ACE-Step weights checkpoint dir (~11 GB) is mounted into the modular
       # install path so the cloned src/ tree finds them where the acestep
       # server expects (<project_root>/checkpoints/). Avoids re-downloading
       # at first generation. NOT read-only — ACE-Step writes minor config
       # syncs (configuration_*.py) into the checkpoint subdirs on first
       # init. Bloque 15 — 2026-04-25.
-      - ${ACESTEP_ROOT:-/docker/ACE-Step-1.5}/checkpoints:/data/backends/acestep/src/checkpoints
+      - ${ACESTEP_ROOT:-./data/ACE-Step-1.5}/checkpoints:/data/backends/acestep/src/checkpoints
     depends_on:
       postgres:
         condition: service_healthy
@@ -185,7 +193,7 @@ services:
       - ./data/ollama:/opt/ocabra/data/ollama:ro
       - ./services:/opt/ocabra/services:ro
       - ./TRELLIS.2:/opt/ocabra/TRELLIS.2:ro
-      - ${ACESTEP_ROOT:-/docker/ACE-Step-1.5}:${ACESTEP_ROOT:-/docker/ACE-Step-1.5}:ro
+      - ${ACESTEP_ROOT:-./data/ACE-Step-1.5}:${ACESTEP_ROOT:-/opt/ocabra/data/ACE-Step-1.5}:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8790/health"]
       interval: 10s
@@ -347,7 +355,7 @@ services:
       - path: ./data/ollama/ollama.env
         required: false
     volumes:
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ollama:/root/.ollama
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ollama:/root/.ollama
     # Solo desde el propio host. oCabra habla con Ollama por la red de compose
     # (http://ollama:11434) y lo protege con claves, grupos y estadísticas;
     # publicado en todas las interfaces, cualquiera de la red usaba, descargaba
@@ -410,8 +418,8 @@ services:
       GATEWAY_SERVICE_TOKEN: ${GATEWAY_SERVICE_TOKEN:-}
       OCABRA_SERVICE_ID: trellis2
     volumes:
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/hf_cache:/root/.cache/huggingface
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/trellis2:/workspace/TRELLIS.2/gradio_cache
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/hf_cache:/root/.cache/huggingface
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/trellis2:/workspace/TRELLIS.2/gradio_cache
     ports:
       - "${TRELLIS2_PORT:-8481}:8080"
     healthcheck:
@@ -439,15 +447,15 @@ services:
       HF_HOME: /root/.cache/huggingface
       HUGGINGFACE_HUB_CACHE: /root/.cache/huggingface/hub
     volumes:
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/hf_cache:/root/.cache/huggingface
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/image/checkpoints:/opt/ComfyUI/models/checkpoints
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/image/vae:/opt/ComfyUI/models/vae
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/image/loras:/opt/ComfyUI/models/loras
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/image/embeddings:/opt/ComfyUI/models/embeddings
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/image/controlnet:/opt/ComfyUI/models/controlnet
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/image/upscalers:/opt/ComfyUI/models/upscale_models
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/video:/opt/ComfyUI/models_video
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/comfyui:/opt/ComfyUI/user
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/hf_cache:/root/.cache/huggingface
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/image/checkpoints:/opt/ComfyUI/models/checkpoints
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/image/vae:/opt/ComfyUI/models/vae
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/image/loras:/opt/ComfyUI/models/loras
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/image/embeddings:/opt/ComfyUI/models/embeddings
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/image/controlnet:/opt/ComfyUI/models/controlnet
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/image/upscalers:/opt/ComfyUI/models/upscale_models
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/video:/opt/ComfyUI/models_video
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/comfyui:/opt/ComfyUI/user
     ports:
       - "${COMFYUI_PORT:-8188}:8188"
     healthcheck:
@@ -473,14 +481,14 @@ services:
       HUGGINGFACE_HUB_CACHE: /home/a1111/.cache/huggingface/hub
       COMMANDLINE_ARGS: --listen --api --port 7860 --skip-torch-cuda-test --enable-insecure-extension-access
     volumes:
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/hf_cache:/home/a1111/.cache/huggingface
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/hf_cache:/home/a1111/.cache/huggingface
       - a1111_venv:/opt/stable-diffusion-webui/venv
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/image/checkpoints:/opt/stable-diffusion-webui/models/Stable-diffusion
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/image/vae:/opt/stable-diffusion-webui/models/VAE
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/image/loras:/opt/stable-diffusion-webui/models/Lora
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/image/embeddings:/opt/stable-diffusion-webui/embeddings
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/image/upscalers:/opt/stable-diffusion-webui/models/ESRGAN
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/models/a1111:/opt/stable-diffusion-webui/config_states
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/image/checkpoints:/opt/stable-diffusion-webui/models/Stable-diffusion
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/image/vae:/opt/stable-diffusion-webui/models/VAE
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/image/loras:/opt/stable-diffusion-webui/models/Lora
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/image/embeddings:/opt/stable-diffusion-webui/embeddings
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/image/upscalers:/opt/stable-diffusion-webui/models/ESRGAN
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/models/a1111:/opt/stable-diffusion-webui/config_states
       - ./services/a1111/ocabra-free-memory:/opt/stable-diffusion-webui/extensions/ocabra-free-memory
     ports:
       - "${A1111_PORT:-7860}:7860"
@@ -496,7 +504,7 @@ services:
   acestep:
     profiles: ["services"]
     build:
-      context: ${ACESTEP_ROOT:-/docker/ACE-Step-1.5}
+      context: ${ACESTEP_ROOT:-./data/ACE-Step-1.5}
       dockerfile: Dockerfile
     image: acestep:latest
     container_name: ocabra-acestep-1
@@ -524,10 +532,10 @@ services:
       - path: .env
         required: false
     volumes:
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/hf_cache:/root/.cache/huggingface
-      - ${ACESTEP_ROOT:-/docker/ACE-Step-1.5}/checkpoints:/app/checkpoints
-      - ${ACESTEP_ROOT:-/docker/ACE-Step-1.5}/gradio_outputs:/app/gradio_outputs
-      - ${ACESTEP_ROOT:-/docker/ACE-Step-1.5}/lora_output:/app/lora_output
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/hf_cache:/root/.cache/huggingface
+      - ${ACESTEP_ROOT:-./data/ACE-Step-1.5}/checkpoints:/app/checkpoints
+      - ${ACESTEP_ROOT:-./data/ACE-Step-1.5}/gradio_outputs:/app/gradio_outputs
+      - ${ACESTEP_ROOT:-./data/ACE-Step-1.5}/lora_output:/app/lora_output
     ports:
       # Gradio mode (default): port 7860
       - "${ACESTEP_GRADIO_PORT:-7862}:7860"
@@ -566,8 +574,8 @@ services:
       HUGGINGFACE_HUB_CACHE: /workspace/work/hf_cache/hub
       HF_TOKEN: ${HF_TOKEN:-}
     volumes:
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/unsloth/work:/workspace/work
-      - ${AI_MODELS_ROOT:-/docker/ai-models}/ocabra/unsloth/exports:/workspace/exports
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/unsloth/work:/workspace/work
+      - ${AI_MODELS_ROOT:-./data/ai-models}/ocabra/unsloth/exports:/workspace/exports
     ports:
       # Unsloth Studio UI (entrypoint principal: training + chat + export)
       - "${UNSLOTH_STUDIO_PORT:-8889}:8000"

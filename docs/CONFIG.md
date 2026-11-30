@@ -63,8 +63,8 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 
 | Variable | Por defecto | Dónde | Descripción |
 |---|---|---|---|
-| `AI_MODELS_ROOT` | `/docker/ai-models` | .env (lo escribe setup.sh) | Raíz de modelos en el host: <raíz>/ocabra/models, <raíz>/ocabra/hf_cache y <raíz>/ollama. Ruta absoluta. setup.sh la pregunta en la primera instalación (o la toma de OCABRA_MODELS_ROOT): si /docker no se puede escribir, propone <repo>/data/ai-models; en WSL2, ~/.local/share/ocabra/ai-models. |
-| `ACESTEP_ROOT` | `/docker/ACE-Step-1.5` | .env (de la instalación) | Checkout de ACE-Step (backend acestep y servicio opcional). En WSL2 setup.sh lo mueve a ~/.local/share/ocabra/ACE-Step-1.5. |
+| `AI_MODELS_ROOT` | `./data/ai-models` | .env (lo escribe setup.sh) | Raíz de modelos en el host: <raíz>/ocabra/models, <raíz>/ocabra/hf_cache y <raíz>/ollama. Por defecto dentro de la instalación; en otro disco si hace falta (el hub: /docker/ai-models). setup.sh la pregunta en la primera instalación (o la toma de OCABRA_MODELS_ROOT) y la escribe como ruta absoluta. |
+| `ACESTEP_ROOT` | `./data/ACE-Step-1.5` | .env (de la instalación) | Checkout y pesos de ACE-Step (backend acestep y servicio opcional). Por defecto dentro de la instalación; setup.sh la escribe como ruta absoluta. |
 | `OCABRA_UID` | `1000` | .env (lo escribe setup.sh) | uid/gid con los que corre la api (no es root): deben ser los dueños de data/ y de AI_MODELS_ROOT. setup.sh pone los del usuario que lo ejecuta. Para pasar una instalación antigua: backend/scripts/chown-api-data.sh. |
 | `OCABRA_GID` | `1000` | .env (lo escribe setup.sh) | uid/gid con los que corre la api (no es root): deben ser los dueños de data/ y de AI_MODELS_ROOT. setup.sh pone los del usuario que lo ejecuta. Para pasar una instalación antigua: backend/scripts/chown-api-data.sh. |
 | `FRONTEND_UID` | `1000` | .env (avanzado; casi nunca hace falta) | uid/gid del contenedor del frontend. |
@@ -359,11 +359,11 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `TENSORRT_LLM_DOCKER_BIN` | `/usr/bin/docker` | .env (avanzado; casi nunca hace falta) | binary (trtllm-serve local) \| module (python -m) \| docker (contenedor NVIDIA). |
 | `TENSORRT_LLM_DOCKER_IMAGE` | `nvcr.io/nvidia/tensorrt-llm/release:latest` | .env (avanzado; casi nunca hace falta) | binary (trtllm-serve local) \| module (python -m) \| docker (contenedor NVIDIA). |
 | `TENSORRT_LLM_HOST_HELPER_IMAGE` | `ocabra-api:slim` | .env (avanzado; casi nunca hace falta) | Imagen auxiliar para limpiar procesos TRT-LLM huérfanos en el host. |
-| `TENSORRT_LLM_DOCKER_MODELS_MOUNT_HOST` | `/docker/ai-models/ocabra/models` | .env (avanzado; casi nunca hace falta) | Montajes host → contenedor de modelos y caché HF en modo docker. |
-| `TENSORRT_LLM_DOCKER_MODELS_MOUNT_CONTAINER` | `/data/models` | .env (avanzado; casi nunca hace falta) | Montajes host → contenedor de modelos y caché HF en modo docker. |
-| `TENSORRT_LLM_DOCKER_HF_CACHE_MOUNT_HOST` | `/docker/ai-models/ocabra/hf_cache` | .env (avanzado; casi nunca hace falta) | Montajes host → contenedor de modelos y caché HF en modo docker. |
-| `TENSORRT_LLM_DOCKER_HF_CACHE_MOUNT_CONTAINER` | `/data/hf_cache` | .env (avanzado; casi nunca hace falta) | Montajes host → contenedor de modelos y caché HF en modo docker. |
-| `TENSORRT_LLM_ENGINES_DIR` | — | .env (avanzado; casi nunca hace falta) | Montajes host → contenedor de modelos y caché HF en modo docker. |
+| `TENSORRT_LLM_DOCKER_MODELS_MOUNT_HOST` | — | .env (avanzado; casi nunca hace falta) | Montajes host → contenedor de modelos y caché HF en modo docker. Las rutas del host las deriva docker-compose.yml de AI_MODELS_ROOT. |
+| `TENSORRT_LLM_DOCKER_MODELS_MOUNT_CONTAINER` | `/data/models` | .env (avanzado; casi nunca hace falta) | Montajes host → contenedor de modelos y caché HF en modo docker. Las rutas del host las deriva docker-compose.yml de AI_MODELS_ROOT. |
+| `TENSORRT_LLM_DOCKER_HF_CACHE_MOUNT_HOST` | — | .env (avanzado; casi nunca hace falta) | Montajes host → contenedor de modelos y caché HF en modo docker. Las rutas del host las deriva docker-compose.yml de AI_MODELS_ROOT. |
+| `TENSORRT_LLM_DOCKER_HF_CACHE_MOUNT_CONTAINER` | `/data/hf_cache` | .env (avanzado; casi nunca hace falta) | Montajes host → contenedor de modelos y caché HF en modo docker. Las rutas del host las deriva docker-compose.yml de AI_MODELS_ROOT. |
+| `TENSORRT_LLM_ENGINES_DIR` | — | .env (avanzado; casi nunca hace falta) | Montajes host → contenedor de modelos y caché HF en modo docker. Las rutas del host las deriva docker-compose.yml de AI_MODELS_ROOT. |
 | `TENSORRT_LLM_BACKEND` | `trt` | .env (avanzado; casi nunca hace falta) | trt \| pytorch. |
 | `TENSORRT_LLM_TOKENIZER_PATH` | — | .env (avanzado; casi nunca hace falta) | trt \| pytorch. |
 | `TENSORRT_LLM_MAX_BATCH_SIZE` | — | Backends (tarjeta del backend) | trt \| pytorch. |
@@ -513,11 +513,11 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `ACESTEP_INIT_SERVICE` | `true` | .env (avanzado; casi nunca hace falta) | ACE-Step (música). Modo gradio (UI en 7860) o api (REST en 8001; entonces la URL interna pasa a ser http://acestep:8001). |
 | `ACESTEP_CONFIG_PATH` | `acestep-v15-turbo` | .env (avanzado; casi nunca hace falta) | ACE-Step (música). Modo gradio (UI en 7860) o api (REST en 8001; entonces la URL interna pasa a ser http://acestep:8001). |
 | `ACESTEP_LM_MODEL_PATH` | `acestep-5Hz-lm-0.6B` | .env (avanzado; casi nunca hace falta) | ACE-Step (música). Modo gradio (UI en 7860) o api (REST en 8001; entonces la URL interna pasa a ser http://acestep:8001). |
-| `ACESTEP_PROJECT_DIR` | `/docker/ACE-Step-1.5` | .env (avanzado; casi nunca hace falta) | Backend acestep (subproceso dentro de la api): checkout, tiempos, y una API REST externa a la que delegar en vez de lanzar el subproceso. |
-| `ACESTEP_STARTUP_TIMEOUT_S` | `300` | .env (avanzado; casi nunca hace falta) | Backend acestep (subproceso dentro de la api): checkout, tiempos, y una API REST externa a la que delegar en vez de lanzar el subproceso. |
-| `ACESTEP_GENERATION_TIMEOUT_S` | `600` | .env (avanzado; casi nunca hace falta) | Backend acestep (subproceso dentro de la api): checkout, tiempos, y una API REST externa a la que delegar en vez de lanzar el subproceso. |
-| `ACESTEP_POLL_INTERVAL_S` | `1.0` | .env (avanzado; casi nunca hace falta) | Backend acestep (subproceso dentro de la api): checkout, tiempos, y una API REST externa a la que delegar en vez de lanzar el subproceso. |
-| `ACESTEP_EXTERNAL_API_URL` | — | .env (avanzado; casi nunca hace falta) | Backend acestep (subproceso dentro de la api): checkout, tiempos, y una API REST externa a la que delegar en vez de lanzar el subproceso. |
+| `ACESTEP_PROJECT_DIR` | `/opt/ace-step` | .env (avanzado; casi nunca hace falta) | Backend acestep (subproceso dentro de la api): checkout, tiempos, y una API REST externa a la que delegar en vez de lanzar el subproceso. compose fija ACESTEP_PROJECT_DIR a ACESTEP_ROOT (o /opt/ace-step si no está). |
+| `ACESTEP_STARTUP_TIMEOUT_S` | `300` | .env (avanzado; casi nunca hace falta) | Backend acestep (subproceso dentro de la api): checkout, tiempos, y una API REST externa a la que delegar en vez de lanzar el subproceso. compose fija ACESTEP_PROJECT_DIR a ACESTEP_ROOT (o /opt/ace-step si no está). |
+| `ACESTEP_GENERATION_TIMEOUT_S` | `600` | .env (avanzado; casi nunca hace falta) | Backend acestep (subproceso dentro de la api): checkout, tiempos, y una API REST externa a la que delegar en vez de lanzar el subproceso. compose fija ACESTEP_PROJECT_DIR a ACESTEP_ROOT (o /opt/ace-step si no está). |
+| `ACESTEP_POLL_INTERVAL_S` | `1.0` | .env (avanzado; casi nunca hace falta) | Backend acestep (subproceso dentro de la api): checkout, tiempos, y una API REST externa a la que delegar en vez de lanzar el subproceso. compose fija ACESTEP_PROJECT_DIR a ACESTEP_ROOT (o /opt/ace-step si no está). |
+| `ACESTEP_EXTERNAL_API_URL` | — | .env (avanzado; casi nunca hace falta) | Backend acestep (subproceso dentro de la api): checkout, tiempos, y una API REST externa a la que delegar en vez de lanzar el subproceso. compose fija ACESTEP_PROJECT_DIR a ACESTEP_ROOT (o /opt/ace-step si no está). |
 | `GENERATION_GPU_UTIL_THRESHOLD_PCT` | `50` | Ajustes → Generación | % de uso de GPU que se toma como "generando" en servicios sin endpoint de estado (ACE-Step). |
 | `UNSLOTH_BASE_URL` | `http://unsloth-studio:8000` | .env (avanzado; casi nunca hace falta) | Unsloth Studio (entrenamiento, chat y exportación a GGUF). Por defecto no se libera nunca por inactividad y se espera indefinidamente a que termine. |
 | `UNSLOTH_UI_URL` | — | .env (avanzado; casi nunca hace falta) | Unsloth Studio (entrenamiento, chat y exportación a GGUF). Por defecto no se libera nunca por inactividad y se espera indefinidamente a que termine. |

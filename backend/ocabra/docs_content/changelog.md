@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.163.0 — 2026-11-30
+
+- **Instalación**: por defecto todo se guarda dentro de la carpeta de
+  instalación, también los modelos (`<instalación>/data/ai-models`) y ACE-Step
+  (`<instalación>/data/ACE-Step-1.5`); antes el valor por defecto era
+  `/docker/ai-models`, la ruta de los discos del servidor de referencia.
+  `setup.sh` pregunta la carpeta de modelos y la escribe como ruta absoluta.
+  **Acción** (solo instalaciones a mano sin `AI_MODELS_ROOT` en `.env`): añade
+  `AI_MODELS_ROOT=/docker/ai-models` si tus modelos están ahí, o relanza
+  `setup.sh`, que lo detecta.
+
 ## 0.162.1 — 2026-11-30
 
 - En máquinas con varias GPUs distintas, los modelos de whisper, Diffusers y

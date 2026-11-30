@@ -109,10 +109,14 @@ What `setup.sh` does, in order:
    from a CUDA container. Lists the GPUs and RAM. On WSL2 it stops if the repo
    is on a Windows drive.
 2. Creates `.env` from `.env.example` if there is none (mode 600).
-3. On a new `.env`, asks for the **models folder** (`AI_MODELS_ROOT`): the
-   default is `/docker/ai-models` when your user can create it, otherwise
-   `<repo>/data/ai-models`. On WSL2 it goes under `~/.local/share/ocabra/`
-   and the thermal cap and throttle are disabled.
+3. On a new `.env`, asks for the **models folder** (`AI_MODELS_ROOT`). The
+   default is inside the installation, `<install>/data/ai-models`, like
+   everything else oCabra stores; give another path when the models belong
+   on a different disk (the reference hub keeps them on `/docker/ai-models`).
+   `ACESTEP_ROOT` goes to `<install>/data/ACE-Step-1.5`. Both are written as
+   absolute paths. An older `.env` without them keeps `/docker/ai-models` /
+   `/docker/ACE-Step-1.5` (the former default) when those folders hold data.
+   On WSL2 the thermal cap and throttle are disabled.
 4. Fills every empty secret with a random value: `JWT_SECRET`,
    `GATEWAY_SERVICE_TOKEN`, `REDIS_PASSWORD`, `OCABRA_SECRETS_KEY` and
    `POSTGRES_PASSWORD` (only while the database does not exist yet: Postgres
@@ -216,7 +220,7 @@ cp .env.example .env
 # (URL-encode the password). Also OCABRA_ADMIN_USER / OCABRA_ADMIN_PASS.
 echo "OCABRA_UID=$(id -u)" >> .env; echo "OCABRA_GID=$(id -g)" >> .env
 
-# Folders, owned by that user (AI_MODELS_ROOT defaults to /docker/ai-models)
+# Folders, owned by that user (AI_MODELS_ROOT defaults to <install>/data/ai-models)
 mkdir -p data/{postgres_data,openai_files,image_outputs,ollama} caddy/{caddy_data,caddy_config}
 mkdir -p "$AI_MODELS_ROOT"/ocabra/{models,hf_cache} "$AI_MODELS_ROOT"/ollama "$ACESTEP_ROOT"/checkpoints
 
@@ -333,8 +337,8 @@ only if you need it. The ones most installs look at:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `OCABRA_ADMIN_USER` / `OCABRA_ADMIN_PASS` | `ocabra` / `ocabra` | First admin; only used when the users table is empty. |
-| `AI_MODELS_ROOT` | `/docker/ai-models` | Host folder holding `ocabra/models`, `ocabra/hf_cache` and `ollama`. All model mounts derive from it; change it before the first start. |
-| `ACESTEP_ROOT` | `/docker/ACE-Step-1.5` | ACE-Step checkout and weights. |
+| `AI_MODELS_ROOT` | `<install>/data/ai-models` | Host folder holding `ocabra/models`, `ocabra/hf_cache` and `ollama` (absolute path). All model mounts derive from it; put it on another disk if needed, before the first start. |
+| `ACESTEP_ROOT` | `<install>/data/ACE-Step-1.5` | ACE-Step checkout and weights (absolute path). |
 | `HF_TOKEN` | *(empty)* | Hugging Face token for gated/private models. |
 | `DEFAULT_GPU_INDEX` | `1` | GPU used when a model has no preference (NVML index, PCI order). `setup.sh` sets the one with the most VRAM; an index the machine lacks falls back to that one. |
 | `OCABRA_HTTP_PORT` | `8484` | Host port of the panel and the API. |
