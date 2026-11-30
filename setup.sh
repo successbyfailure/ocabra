@@ -445,7 +445,7 @@ elif [ -n "$(env_value OCABRA_ADMIN_USER)" ]; then
 fi
 echo -e "  ${BOLD}Next steps${NC}"
 echo -e "   1. Log in, open ${BOLD}Backends${NC} and install ${BOLD}llama.cpp${NC} (a pre-built download, a few minutes)."
-echo -e "   2. ${BOLD}Explore${NC}: search a model; each file shows whether it fits this machine"
+echo -e "   2. ${BOLD}Models → Get models${NC}: search a model; each result shows whether it fits this machine"
 echo -e "      ($(( TOTAL_VRAM_MB / 1024 )) GB of VRAM on ${GPU_COUNT} GPU(s), $(( RAM_MB / 1024 )) GB of RAM)."
 echo -e "   3. ${BOLD}API Keys${NC}: create a key and call ${URL}/v1/chat/completions.\n"
 echo -e "  Back up ${BOLD}.env${NC}: OCABRA_SECRETS_KEY encrypts secrets stored in the database.\n"
