@@ -70,8 +70,10 @@ curl -fsSL https://raw.githubusercontent.com/successbyfailure/ocabra/main/instal
 ```
 
 `install.sh` clones the latest release (a git checkout, so the built-in
-updater can move it to new releases) into `~/ocabra` and runs `setup.sh`
-there. Options, as environment variables: `OCABRA_DIR` (install folder),
+updater can move it to new releases) into `./ocabra`, under the folder you
+run it from (or the checkout you run it in), and runs `setup.sh` there.
+Everything oCabra stores lives in that folder, models included unless you
+pick another one. Options, as environment variables: `OCABRA_DIR` (install folder),
 `OCABRA_VERSION` (a given release), `OCABRA_MODELS_ROOT` (models folder,
 otherwise asked). Arguments for `setup.sh` go after `bash -s --`:
 

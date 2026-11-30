@@ -22,7 +22,8 @@ Details and hardware sizes: [docs/INSTALL.md](docs/INSTALL.md).
 curl -fsSL https://raw.githubusercontent.com/successbyfailure/ocabra/main/install.sh | bash
 ```
 
-That downloads the latest release into `~/ocabra`, generates `.env` with its
+That downloads the latest release into `./ocabra` (under the folder you run
+it from), generates `.env` with its
 secrets, asks where to keep the models and the admin password, pulls the
 published images and starts the stack. Or by hand:
 

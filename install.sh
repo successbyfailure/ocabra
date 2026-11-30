@@ -3,14 +3,15 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/successbyfailure/ocabra/main/install.sh | bash
 #
-# Downloads the latest published release into ~/ocabra (a git checkout: the
-# built-in updater moves it to new releases) and runs setup.sh there, which
-# checks Docker and the GPU, writes .env with generated secrets, pulls the
+# Downloads the latest published release into ./ocabra, under the folder you
+# run it from (a git checkout: the built-in updater moves it to new releases;
+# run inside an existing checkout, it uses that one) and runs setup.sh there,
+# which checks Docker and the GPU, writes .env with generated secrets, pulls the
 # published images and starts the stack. Running it again on an existing
 # install only re-runs setup.sh (nothing is overwritten).
 #
 # Options (environment variables):
-#   OCABRA_DIR=/srv/ocabra     where to install (default: ~/ocabra)
+#   OCABRA_DIR=/srv/ocabra     where to install (default: ./ocabra here)
 #   OCABRA_VERSION=0.145.17    a specific release (default: the latest)
 #   OCABRA_MODELS_ROOT=/data   host folder for models (asked otherwise)
 # Arguments after `bash -s --` go to setup.sh, e.g.:
@@ -18,7 +19,16 @@
 set -euo pipefail
 
 REPO_URL="${OCABRA_REPO_URL:-https://github.com/successbyfailure/ocabra}"
-DIR="${OCABRA_DIR:-$HOME/ocabra}"
+# Where you run it from, not $HOME: everything oCabra stores (models
+# included, by default) lives inside the install folder.
+if [ -n "${OCABRA_DIR:-}" ]; then
+    DIR="$OCABRA_DIR"
+elif [ -f ./setup.sh ] && [ -f ./docker-compose.yml ] && [ -d ./backend/ocabra ]; then
+    DIR="$PWD"
+else
+    DIR="$PWD/ocabra"
+fi
+case "$DIR" in /*) ;; *) DIR="$PWD/$DIR" ;; esac
 
 say()   { printf '\033[0;36m[oCabra]\033[0m %s\n' "$*"; }
 fatal() { printf '\033[0;31m[ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
@@ -45,5 +55,6 @@ else
 fi
 
 cd "$DIR"
+say "Install folder: $DIR (data, and models unless you choose another folder)"
 # stdin is this script when piped from curl: setup.sh asks on /dev/tty.
 exec bash setup.sh "$@"
