@@ -64,13 +64,17 @@ async def test_el_middleware_reescribe_la_ruta_y_manda_el_prefijo_sobre_la_cabec
             "type": "http",
             "path": "/_node/Mapache/v1/models",
             "raw_path": b"/_node/Mapache/v1/models",
-            "headers": [(b"x-ocabra-node", b"otro")],
+            "headers": [
+                (b"x-ocabra-node", b"otro"),
+                (b"x-ocabra-benchmark-target", b"qwen3-embedding:4b"),
+            ],
         },
         None,
         None,
     )
     assert seen["path"] == "/v1/models"
     assert seen["info"]["force_node"] == "Mapache"
+    assert seen["info"]["benchmark_target"] == "qwen3-embedding:4b"
 
 
 def test_la_url_base_del_runner_lleva_el_nodo():

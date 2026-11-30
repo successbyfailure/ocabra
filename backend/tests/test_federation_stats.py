@@ -114,6 +114,11 @@ async def test_un_modelo_auxiliar_de_la_suite_no_se_fija_al_nodo(_ctx, monkeypat
     _ctx.update(force_node="pod", force_strict=True)
     assert await resolve_federated("emb", mm, fm) == ("local", None)
     assert _ctx["auxiliary_for"] == "pod" and _ctx["force_strict"] is False
+    # The benchmark runner identifies the model it is measuring: even if a
+    # restart makes it disappear briefly from the heartbeat, it stays pinned.
+    _ctx.clear()
+    _ctx.update(force_node="pod", force_strict=True, benchmark_target="emb")
+    assert await resolve_federated("emb", mm, fm) == ("remote", pod)
     # Un pod que aún no ha mandado su catálogo mantiene la fijación.
     empty = _make_peer(peer_id="p3", name="nuevo", models=[])
     _ctx.clear()

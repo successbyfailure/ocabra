@@ -25,6 +25,9 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 - Las ejecuciones de benchmark destinadas al Hub quedan fijadas al nodo local;
   un peer federado caliente ya no puede responderlas y falsear la etiqueta de
   host o hardware del resultado.
+- La prueba de embeddings mantiene el modelo medido fijado al nodo remoto
+  aunque desaparezca momentáneamente de su heartbeat durante una recarga; ya
+  no lo confunde con un auxiliar ni mezcla respuestas locales y remotas.
 
 ## 0.159.0 — 2026-11-30
 

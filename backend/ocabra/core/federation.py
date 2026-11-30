@@ -1743,7 +1743,14 @@ async def resolve_federated(
                 ),
                 None,
             )
-            if peer is not None and _auxiliary_for_pinned(peer, model_id, requested_name):
+            measured_target = str(
+                (federation_request_info.get() or {}).get("benchmark_target") or ""
+            )
+            if (
+                peer is not None
+                and requested_name != measured_target
+                and _auxiliary_for_pinned(peer, model_id, requested_name)
+            ):
                 # The suite's helper (Escriba's embeddings, a judge…), not the
                 # measured model: the pinned node does not have it, so it is
                 # served wherever it is. 2026-11-28: Escriba on a pod asked the
@@ -1917,6 +1924,7 @@ class FederationHopMiddleware:
     """
 
     _HEADER = b"x-ocabra-federation-hop"
+    _BENCHMARK_TARGET = b"x-ocabra-benchmark-target"
 
     def __init__(self, app: Any) -> None:
         self.app = app
@@ -1940,6 +1948,8 @@ class FederationHopMiddleware:
                 hop = value.decode("latin-1") or "peer"
             elif key == self._FORCE and prefixed_node is None:
                 info["force_node"] = value.decode("latin-1")[:64]
+            elif key == self._BENCHMARK_TARGET:
+                info["benchmark_target"] = value.decode("latin-1")[:200]
         if hop is not None:
             info["inbound_hop"] = hop
         # Starlette's ``request.state`` is this dict: the collector reads it.

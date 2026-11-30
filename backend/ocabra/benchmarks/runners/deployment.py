@@ -458,6 +458,9 @@ def measure_messages(
         headers={
             "Authorization": "Bearer " + os.environ["OPENAI_COMPATIBLE_KEY"],
             "Content-Type": "application/json",
+            # A transient heartbeat gap must not turn the measured remote
+            # model into a local auxiliary fallback.
+            "X-Ocabra-Benchmark-Target": model,
         },
     )
     start = time.monotonic()
