@@ -1,4 +1,9 @@
-"""INF-09: ``.env.example`` must describe the settings that really exist.
+"""INF-09: the variable reference must describe the settings that really exist.
+
+Since 2026-11-30 the full, commented list lives in ``docs/config-reference.env``
+(source of ``docs/CONFIG.md``); ``.env.example`` is the short starting file
+with only what an install sets (see ``ocabra.config_catalog``).
+
 
 ``Settings`` uses ``extra="ignore"``, so a variable that nothing reads (a
 retired integration, a typo) is dropped without a word, and a setting added to
@@ -26,7 +31,8 @@ from pydantic import TypeAdapter
 from ocabra.config import Settings
 
 REPO = Path(__file__).resolve().parents[2]
-ENV_EXAMPLE = REPO / ".env.example"
+ENV_EXAMPLE = REPO / "docs" / "config-reference.env"
+SHORT_EXAMPLE = REPO / ".env.example"
 # Where the variables that are not settings are read.
 CONSUMERS = [
     REPO / "docker-compose.yml",
@@ -41,7 +47,7 @@ NOT_DOCUMENTED = {"APP_VERSION"}  # the validator ignores it: the version is the
 
 _LINE = re.compile(r"^(?P<commented>#\s*)?(?P<key>[A-Z][A-Z0-9_]+)=(?P<value>.*)$")
 
-pytestmark = pytest.mark.skipif(not ENV_EXAMPLE.exists(), reason="no .env.example (image build)")
+pytestmark = pytest.mark.skipif(not ENV_EXAMPLE.exists(), reason="no docs/ (image build)")
 
 
 def _entries() -> list[tuple[str, str, bool]]:
@@ -117,3 +123,33 @@ def test_los_valores_comentados_son_los_por_defecto():
         if _parse(field, value) != default and not (value == "" and default in ("", None)):
             mal.append(f"{key}={value} (config.py: {default!r})")
     assert not mal, f"valores comentados que no son el defecto: {mal}"
+
+
+def test_el_env_example_corto_solo_trae_lo_de_la_instalacion():
+    from ocabra.config_catalog import ENV_INSTALL, ENV_REQUIRED
+
+    referencia = {key for key, _, _ in _entries()}
+    corto = []
+    for line in SHORT_EXAMPLE.read_text(encoding="utf-8").splitlines():
+        match = _LINE.match(line.strip())
+        if match:
+            corto.append(match["key"])
+    assert set(corto) <= referencia, sorted(set(corto) - referencia)
+    sobran = sorted(set(corto) - set(ENV_REQUIRED) - set(ENV_INSTALL))
+    assert not sobran, f".env.example lleva variables que no son de la instalación: {sobran}"
+    faltan = sorted(set(ENV_REQUIRED) - set(corto))
+    assert not faltan, f".env.example no menciona obligatorias: {faltan}"
+
+
+def test_config_md_esta_al_dia():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "gen_config_docs", REPO / "backend" / "scripts" / "gen_config_docs.py"
+    )
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    rendered = gen.render(ENV_EXAMPLE.read_text(encoding="utf-8"))
+    assert (REPO / "docs" / "CONFIG.md").read_text(encoding="utf-8") == rendered, (
+        "docs/CONFIG.md desactualizado: cd backend && python scripts/gen_config_docs.py"
+    )

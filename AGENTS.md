@@ -34,5 +34,8 @@ producción: RTX 3060 (12 GB) + RTX 3090 (24 GB).
   `docs`, `chore`, `perf`), en español como el historial, uno por unidad lógica.
 - Tests en `backend/tests/` o `frontend/src/__tests__/`; no des por terminado
   nada con tests en rojo.
-- Variables de entorno nuevas: en `.env.example` con comentario; en el código,
-  siempre `settings.<campo>` (pydantic-settings).
+- Variables de entorno nuevas: en `docs/config-reference.env` con comentario y
+  regenerar `docs/CONFIG.md` (`cd backend && python scripts/gen_config_docs.py`);
+  en `.env.example` solo si toda instalación debe verla. Si el panel la edita,
+  añádela a `PANEL_LOCATIONS` en `backend/ocabra/config_catalog.py`. En el
+  código, siempre `settings.<campo>` (pydantic-settings).

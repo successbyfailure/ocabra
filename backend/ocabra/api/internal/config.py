@@ -97,6 +97,15 @@ class ServerConfigPatch(BaseModel):
     models_dir: str | None = Field(default=None, alias="modelsDir")
     download_dir: str | None = Field(default=None, alias="downloadDir")
     max_temperature_c: int | None = Field(default=None, alias="maxTemperatureC")
+    # Multi-GPU loading (llama.cpp): MB each GPU keeps free for what lives
+    # there when a model is split across cards, and when it goes back to its
+    # starting context after growing.
+    llama_cpp_multi_gpu_reserve_mb: dict[str, int] | None = Field(
+        default=None, alias="llamaCppMultiGpuReserveMb"
+    )
+    llama_cpp_return_to_initial_seconds: int | None = Field(
+        default=None, ge=0, le=86400, alias="llamaCppReturnToInitialSeconds"
+    )
     gpu_throttle_enabled: bool | None = Field(default=None, alias="gpuThrottleEnabled")
     gpu_throttle_power_reduction_pct: int | None = Field(
         default=None, alias="gpuThrottlePowerReductionPct"
@@ -354,6 +363,8 @@ def _build_config_response(request: Request) -> dict[str, Any]:
         "modelsDir": settings.models_dir,
         "downloadDir": effective_download_dir,
         "maxTemperatureC": settings.max_temperature_c,
+        "llamaCppMultiGpuReserveMb": dict(settings.llama_cpp_multi_gpu_reserve_mb or {}),
+        "llamaCppReturnToInitialSeconds": settings.llama_cpp_return_to_initial_seconds,
         "gpuThrottleEnabled": settings.gpu_throttle_enabled,
         "gpuThrottlePowerReductionPct": settings.gpu_throttle_power_reduction_pct,
         "gpuThrottleCooldownS": settings.gpu_throttle_cooldown_s,
@@ -773,6 +784,24 @@ async def patch_config(
     if "download_dir" in payload:
         settings.download_dir = str(payload["download_dir"])
         await _persist("download_dir", settings.download_dir)
+    if "llama_cpp_multi_gpu_reserve_mb" in payload:
+        raw = payload["llama_cpp_multi_gpu_reserve_mb"] or {}
+        try:
+            reserve = {str(int(g)): int(mb) for g, mb in raw.items() if int(mb) > 0}
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="llamaCppMultiGpuReserveMb must map GPU indices to MB",
+            ) from exc
+        settings.llama_cpp_multi_gpu_reserve_mb = reserve
+        await _persist("llama_cpp_multi_gpu_reserve_mb", reserve)
+    if "llama_cpp_return_to_initial_seconds" in payload:
+        settings.llama_cpp_return_to_initial_seconds = int(
+            payload["llama_cpp_return_to_initial_seconds"]
+        )
+        await _persist(
+            "llama_cpp_return_to_initial_seconds", settings.llama_cpp_return_to_initial_seconds
+        )
     if "max_temperature_c" in payload:
         settings.max_temperature_c = int(payload["max_temperature_c"])
         await _persist("max_temperature_c", settings.max_temperature_c)
@@ -857,3 +886,148 @@ def _privacy_temp_status() -> dict:
     from ocabra.core.privacy import temp_dir_status
 
     return temp_dir_status()
+
+
+# ── Values saved from the panel (server_config) ─────────────────────────────
+# Once saved they win over .env at every start, silently: a value changed in
+# .env afterwards does nothing. These two routes show them next to what .env
+# (or the code) would give, and drop one so .env/the default applies again.
+
+# Reset here would leave something outside the settings object stale (the
+# Ollama daemon's env file, the federation manager): change those on their page.
+_NOT_RESETTABLE = {"ollama_num_parallel", "ollama_max_context", "federation_enabled"}
+_GPU_MANAGER_ATTRS = {
+    "max_temperature_c",
+    "gpu_throttle_enabled",
+    "gpu_throttle_power_reduction_pct",
+    "gpu_throttle_cooldown_s",
+    "gpu_throttle_recovery_margin_c",
+}
+_SERVICE_SUFFIX_KW = {
+    "idle_unload_seconds": "idle_unload_after_seconds",
+    "generation_grace_period_s": "generation_grace_period_s",
+    "preferred_gpu": "preferred_gpu",
+}
+
+
+def _fallback_value(key: str) -> tuple[Any, str]:
+    """What applies without the saved value: ``.env`` (the process environment)
+    or the code default. Returns ``(value, "env" | "default")``."""
+    import os
+
+    from ocabra.config import Settings
+
+    fresh = getattr(Settings(), key)
+    source = "env" if os.environ.get(key.upper(), "") != "" else "default"
+    return fresh, source
+
+
+@router.get(
+    "/config/overrides",
+    summary="Settings saved from the panel",
+    description=(
+        "Every value saved from the panel (table server_config). Those win over "
+        ".env at each start; each row shows what .env or the code default would "
+        "give instead, and where in the panel it is edited."
+    ),
+)
+async def list_config_overrides(
+    _user: UserContext = Depends(require_role("system_admin")),
+) -> list[dict[str, Any]]:
+    """List panel-saved settings with their fallback.
+
+    Returns:
+        ``[{key, location, value, fallback, fallbackSource, resettable}]``;
+        ``fallbackSource`` is ``env`` (set in .env) or ``default``. Internal
+        state kept in the same table (node id, federation rules…) is left out.
+    """
+    import json
+
+    from ocabra.config_catalog import PANEL_LOCATIONS
+    from ocabra.db.server_config import load_overrides
+
+    async with AsyncSessionLocal() as session:
+        saved = await load_overrides(session)
+    out: list[dict[str, Any]] = []
+    for key in sorted(saved):
+        if key not in PANEL_LOCATIONS:
+            continue
+        try:
+            value = json.loads(saved[key])
+        except ValueError:
+            value = saved[key]
+        fallback, source = _fallback_value(key)
+        out.append(
+            {
+                "key": key,
+                "location": PANEL_LOCATIONS[key],
+                "value": value,
+                "fallback": fallback,
+                "fallbackSource": source,
+                "resettable": key not in _NOT_RESETTABLE,
+            }
+        )
+    return out
+
+
+@router.delete(
+    "/config/overrides/{key}",
+    summary="Forget a setting saved from the panel",
+    description=(
+        "Delete one panel-saved value so .env (or the code default) applies "
+        "again, now and after restarts."
+    ),
+    responses={
+        404: {"description": "Not a panel setting, or nothing saved for it"},
+        409: {"description": "Has to be changed on its own page"},
+    },
+)
+async def reset_config_override(
+    key: str,
+    request: Request,
+    _user: UserContext = Depends(require_role("system_admin")),
+) -> dict[str, Any]:
+    """Drop the saved value of ``key`` and apply its fallback to the running process.
+
+    Parameters:
+        key: setting name (``config.py`` field, e.g. ``idle_timeout_seconds``).
+
+    Returns:
+        ``{key, value, source}`` — the value now in effect and where it came
+        from (``env`` or ``default``).
+    """
+    import sqlalchemy as sa
+
+    from ocabra.config_catalog import PANEL_LOCATIONS
+    from ocabra.db.server_config import ServerConfigOverride
+
+    if key not in PANEL_LOCATIONS:
+        raise HTTPException(status_code=404, detail=f"{key} is not a panel setting")
+    if key in _NOT_RESETTABLE:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{key}: change it in {PANEL_LOCATIONS[key]}",
+        )
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            sa.delete(ServerConfigOverride).where(ServerConfigOverride.key == key)
+        )
+        await session.commit()
+    if not result.rowcount:
+        raise HTTPException(status_code=404, detail=f"nothing saved for {key}")
+
+    value, source = _fallback_value(key)
+    setattr(settings, key, value)
+    gm = getattr(request.app.state, "gpu_manager", None)
+    if key in _GPU_MANAGER_ATTRS and gm is not None:
+        setattr(gm, key, value)
+    sm = getattr(request.app.state, "service_manager", None)
+    for suffix, kw in _SERVICE_SUFFIX_KW.items():
+        if key.endswith(f"_{suffix}") and sm is not None:
+            service_id = key[: -len(suffix) - 1]
+            try:
+                await sm.update_runtime_config(service_id, **{kw: int(value)})
+            except (KeyError, TypeError, ValueError):
+                pass
+    logger.info("config_override_reset", key=key, source=source)
+    return {"key": key, "value": value, "source": source}

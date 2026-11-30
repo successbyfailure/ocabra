@@ -21,6 +21,8 @@ import { GenerationServicesSettings } from "@/components/settings/GenerationServ
 import { GeneralSettings } from "@/components/settings/GeneralSettings"
 import { GlobalSchedules } from "@/components/settings/GlobalSchedules"
 import { GPUSettings } from "@/components/settings/GPUSettings"
+import { MultiGpuLoadSettings } from "@/components/settings/MultiGpuLoadSettings"
+import { ConfigOverrides } from "@/components/settings/ConfigOverrides"
 import { PrioritySettings } from "@/components/settings/PrioritySettings"
 import { RoutingSettings } from "@/components/settings/RoutingSettings"
 import { StorageSettings } from "@/components/settings/StorageSettings"
@@ -67,6 +69,8 @@ const EMPTY_CONFIG: ServerConfig = {
   modelsDir: "/models",
   downloadDir: "/models/downloads",
   maxTemperatureC: 88,
+  llamaCppMultiGpuReserveMb: {},
+  llamaCppReturnToInitialSeconds: 120,
   gpuThrottleEnabled: false,
   gpuThrottlePowerReductionPct: 20,
   gpuThrottleCooldownS: 300,
@@ -263,6 +267,9 @@ export function Settings() {
 
           <Tabs.Content value="general">
             <div className="grid gap-4">
+              <ConfigOverrides
+                onReset={() => void api.config.get().then(setConfig).catch(() => undefined)}
+              />
               <GeneralSettings config={config} onSave={savePatch} />
               <ApiAccessSettings config={config} onSave={savePatch} />
               <PrivacySettings config={config} onSave={savePatch} />
@@ -273,6 +280,7 @@ export function Settings() {
           <Tabs.Content value="gpus">
             <div className="grid gap-4">
               <GPUSettings gpus={gpus} config={config} onSave={savePatch} />
+              <MultiGpuLoadSettings gpus={gpus} config={config} onSave={savePatch} />
             </div>
           </Tabs.Content>
 

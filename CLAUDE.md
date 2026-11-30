@@ -164,6 +164,16 @@ Ojo con el proxy: las subrutas de `/docs` necesitan su propia regla en
 no el de Caddy, así que una página puede pasar los tests y dar 404 de puertas
 afuera.
 
+## Configuración (.env frente al panel)
+
+`.env.example` es corto: solo lo que escribe `setup.sh` y lo opcional de la
+instalación. La referencia de todas las variables es `docs/config-reference.env`
+(fuente) → `docs/CONFIG.md` (generado con `backend/scripts/gen_config_docs.py`;
+un test falla si queda viejo). `backend/ocabra/config_catalog.py` dice dónde se
+cambia cada una: lo que guarda el panel va a `server_config` y **gana a `.env`**
+en cada arranque; si el panel empieza a guardar un ajuste nuevo, añádelo a
+`PANEL_LOCATIONS` (otro test lo exige).
+
 ## Convenciones obligatorias
 
 - Sigue `docs/CONVENTIONS.md` para nombres, estructura y estilo.

@@ -16,6 +16,19 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.161.0 — 2026-11-30
+
+- **Nuevo** `GET /ocabra/config/overrides` y `DELETE /ocabra/config/overrides/{key}`
+  (administrador): los ajustes guardados desde el panel, que ganan a `.env` en
+  cada arranque, junto al valor que daría `.env` o el por defecto; el DELETE
+  olvida uno y aplica en caliente ese valor.
+- `GET/PATCH /ocabra/config` gana `llamaCppMultiGpuReserveMb` (MB que deja
+  libres cada GPU cuando un modelo de llama.cpp se reparte entre varias) y
+  `llamaCppReturnToInitialSeconds`; antes solo se fijaban por variable de
+  entorno.
+- `.env.example` pasa a tener solo lo que una instalación fija; la referencia
+  completa de variables está en `docs/CONFIG.md`. No cambia ningún valor.
+
 ## 0.160.0 — 2026-11-30
 
 Primera instalación y alta de modelos según el hardware.

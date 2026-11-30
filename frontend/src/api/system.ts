@@ -4,6 +4,7 @@
 import { request } from "@/api/http"
 import { isRecord } from "@/api/_helpers"
 import type {
+  ConfigOverride,
   ServerConfig,
 } from "@/types"
 
@@ -92,6 +93,13 @@ export function toServerConfig(raw: unknown): ServerConfig {
     modelsDir: String(data.modelsDir ?? "/models"),
     downloadDir: String(data.downloadDir ?? "/models/downloads"),
     maxTemperatureC: Number(data.maxTemperatureC ?? 88),
+    llamaCppMultiGpuReserveMb:
+      data.llamaCppMultiGpuReserveMb && typeof data.llamaCppMultiGpuReserveMb === "object"
+        ? Object.fromEntries(
+            Object.entries(data.llamaCppMultiGpuReserveMb as Record<string, unknown>).map(([k, v]) => [k, Number(v)]),
+          )
+        : {},
+    llamaCppReturnToInitialSeconds: Number(data.llamaCppReturnToInitialSeconds ?? 120),
     gpuThrottleEnabled: Boolean(data.gpuThrottleEnabled),
     gpuThrottlePowerReductionPct: Number(
       data.gpuThrottlePowerReductionPct ?? 20,
@@ -415,6 +423,21 @@ export const systemApiModule = {
       toServerConfig(await request<unknown>("GET", "/ocabra/config")),
     patch: async (patch: Partial<ServerConfig>) =>
       toServerConfig(await request<unknown>("PATCH", "/ocabra/config", patch)),
+    /** Values saved from the panel (they win over .env) and their fallback. */
+    overrides: async (): Promise<ConfigOverride[]> =>
+      (await request<unknown[]>("GET", "/ocabra/config/overrides")).map((raw) => {
+        const d = (raw ?? {}) as Record<string, unknown>
+        return {
+          key: String(d.key ?? ""),
+          location: String(d.location ?? ""),
+          value: d.value,
+          fallback: d.fallback,
+          fallbackSource: d.fallbackSource === "env" ? "env" : "default",
+          resettable: d.resettable !== false,
+        }
+      }),
+    resetOverride: async (key: string): Promise<{ key: string; value: unknown; source: string }> =>
+      request("DELETE", `/ocabra/config/overrides/${encodeURIComponent(key)}`),
   },
 
   ollama: {

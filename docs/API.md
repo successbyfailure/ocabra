@@ -495,6 +495,8 @@ Un agente se usa como modelo `agent/<slug>` en `/v1/chat/completions`.
 |---|---|---|---|
 | GET | `/ocabra/config` | Get server configuration | `system_admin` |
 | PATCH | `/ocabra/config` | Patch server configuration | `system_admin` |
+| GET | `/ocabra/config/overrides` | Settings saved from the panel | `system_admin` |
+| DELETE | `/ocabra/config/overrides/{key}` | Forget a setting saved from the panel | `system_admin` |
 | GET | `/ocabra/system/update` | Version, newest release and update policy | `system_admin` |
 | POST | `/ocabra/system/update/check` | Look for a new release now | `system_admin` |
 | POST | `/ocabra/system/update/apply` | Update this node to a release | `system_admin` |

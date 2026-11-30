@@ -203,10 +203,8 @@ docker compose up -d api docker-agent frontend postgres redis hw-monitor ollama 
 curl http://localhost:8484/health
 ```
 
-`.env.example` documents every variable, grouped, with its default. Lines left
-commented keep the default. Settings saved later from the panel (Settings
-page, stored in the `server_config` table) are applied at every api start and
-**override `.env`**.
+`.env.example` only has what an install sets (secrets, models folder, and
+commented optional lines); see [Configuration](#configuration).
 
 ## Backends
 
@@ -226,7 +224,7 @@ Install methods (`core/backend_installer.py`):
   (a GitHub token with `read:packages`).
 - **source** — create a venv and pip-install, or compile (llama.cpp, BitNet,
   whisper.cpp) with the CUDA toolchain in the image. Build options for BitNet
-  are the `BITNET_*` variables in `.env.example`.
+  are the `BITNET_*` variables in [docs/CONFIG.md](CONFIG.md).
 - **auto** (default) — oci when the backend is published, otherwise or if
   that fails, source.
 
@@ -290,9 +288,23 @@ It reads the mounts from `docker compose config` and only changes owners (no
 data is copied). For a root shell in the api container use
 `docker compose exec -u 0 api bash`.
 
-## Configuration essentials
+## Configuration
 
-The full list, with defaults, is `.env.example`. The ones most installs touch:
+There are three places, and [docs/CONFIG.md](CONFIG.md) says for each of the
+~380 variables which one it is:
+
+1. **`.env`, required** — secrets, database, models folder, uid. `setup.sh`
+   writes them.
+2. **`.env`, per install, optional** — proxy, port, tokens, published images;
+   commented in `.env.example`.
+3. **The panel** (Settings, Backends, Federation) — idle times, API keys,
+   privacy, VRAM thresholds, multi-GPU loading, backend defaults… Saved in the
+   database, they **override `.env` at every start**. Settings → General →
+   "Valores guardados en el panel" lists them next to the `.env`/default
+   value and resets any of them.
+
+Everything else is fine tuning with a sensible default; add it to `.env`
+only if you need it. The ones most installs look at:
 
 | Variable | Default | Description |
 |----------|---------|-------------|

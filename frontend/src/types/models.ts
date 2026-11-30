@@ -526,6 +526,9 @@ export interface ServerConfig {
   modelsDir: string;
   downloadDir: string;
   maxTemperatureC: number;
+  /** MB each GPU keeps free when a llama.cpp model is split across GPUs. */
+  llamaCppMultiGpuReserveMb: Record<string, number>;
+  llamaCppReturnToInitialSeconds: number;
   gpuThrottleEnabled: boolean;
   gpuThrottlePowerReductionPct: number;
   gpuThrottleCooldownS: number;
@@ -914,4 +917,16 @@ export interface ModelFederationStrategy {
   local: boolean;
   /** Every peer, with how it has this model: loaded, cold, or null (doesn't). */
   peers: { name: string; peer_id: string; online: boolean; model: "loaded" | "cold" | null }[];
+}
+
+/** A setting saved from the panel (server_config), which wins over .env. */
+export interface ConfigOverride {
+  key: string;
+  location: string;
+  value: unknown;
+  /** What applies without it: the .env value or the code default. */
+  fallback: unknown;
+  fallbackSource: "env" | "default";
+  /** False for settings with side effects elsewhere (Ollama, federation). */
+  resettable: boolean;
 }

@@ -242,7 +242,9 @@ if $ENV_CREATED && ! $IS_WSL; then
     ask models_root "Folder for models (needs plenty of disk)" "$default_root"
     case "$models_root" in /*) ;; *) models_root="$(pwd -P)/${models_root}" ;; esac
     set_env_value AI_MODELS_ROOT "$models_root"
-    if [ "$(env_value ACESTEP_ROOT)" = "/docker/ACE-Step-1.5" ] && ! writable_path /docker/ACE-Step-1.5; then
+    acestep_root="$(env_value ACESTEP_ROOT)"
+    if { [ -z "$acestep_root" ] || [ "$acestep_root" = "/docker/ACE-Step-1.5" ]; } \
+        && ! writable_path /docker/ACE-Step-1.5; then
         set_env_value ACESTEP_ROOT "$(dirname "$models_root")/ACE-Step-1.5"
     fi
 fi
