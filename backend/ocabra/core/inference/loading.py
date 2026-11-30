@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ocabra.core.artifacts import config_section_for
 from ocabra.core.inference.errors import _openai_error
 from ocabra.core.model_manager_helpers import strip_diarization_overrides
 from ocabra.core.request_telemetry import current_runtime_telemetry
@@ -27,6 +28,35 @@ if TYPE_CHECKING:
     from ocabra.core.model_manager import ModelManager, ModelState
 
 logger = structlog.get_logger(__name__)
+
+
+def _merge_load_overrides(base_extra: dict, load_overrides: dict | None, backend_type: str) -> dict:
+    """Merge profile overrides without letting a nested backend option win.
+
+    Backends accept options both at the top level and in their canonical
+    section, but readers intentionally prefer the section. Therefore a base
+    ``llama_cpp.gpu_layers=99`` used to shadow a profile's top-level
+    ``gpu_layers=0`` even though the latter was part of the derived worker key.
+    Move colliding top-level overrides into the section before the deep merge
+    so the profile really owns the value it requested.
+    """
+    from ocabra.core.model_manager import _deep_merge_dicts
+
+    patch = dict(strip_diarization_overrides(load_overrides))
+    section_name = config_section_for(backend_type)
+    base_section = base_extra.get(section_name)
+    if isinstance(base_section, dict):
+        patch_section = patch.get(section_name)
+        patch_section = dict(patch_section) if isinstance(patch_section, dict) else {}
+        for key in tuple(patch):
+            if key == section_name or key not in base_section:
+                continue
+            # An explicitly nested override is unambiguous and wins if both
+            # spellings were supplied by an API client.
+            patch_section.setdefault(key, patch.pop(key))
+        if patch_section:
+            patch[section_name] = patch_section
+    return _deep_merge_dicts(dict(base_extra), patch)
 
 
 def _ensure_load_timeout_s() -> int:
@@ -473,10 +503,8 @@ async def prepare_worker_state(
     # Deep merge: a profile that overrides one option of a backend section
     # (``{"vllm": {"max_model_len": 8192}}``) keeps the rest of the base
     # section instead of replacing it wholesale. A null drops the base key.
-    from ocabra.core.model_manager import _deep_merge_dicts
-
-    merged_extra = _deep_merge_dicts(
-        dict(base_state.extra_config or {}), strip_diarization_overrides(load_overrides)
+    merged_extra = _merge_load_overrides(
+        dict(base_state.extra_config or {}), load_overrides, base_state.backend_type
     )
 
     # Dedicated worker: reuse an existing transient state, but refresh it when

@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.159.1 — 2026-11-30
+
+- Los perfiles de carga aplican correctamente un override superior cuando el
+  modelo base guarda la misma opción en la sección de su backend. En especial,
+  `gpu_layers: 0` ya crea un worker realmente CPU en vez de heredar
+  silenciosamente el offload GPU del modelo base.
+
 ## 0.159.0 — 2026-11-30
 
 - El catálogo incorpora `ocabra/velocidad_embeddings`: mide lotes nativos de

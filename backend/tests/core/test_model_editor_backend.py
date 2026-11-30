@@ -44,7 +44,9 @@ def _getter_keys(path: Path) -> set[str]:
     for node in ast.walk(ast.parse(path.read_text())):
         if not isinstance(node, ast.Call):
             continue
-        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        name = (
+            node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        )
         if not _GETTER.match(name or ""):
             continue
         for arg in node.args[:3]:
@@ -72,7 +74,9 @@ def _section_get_keys(path: Path, variables: set[str]) -> set[str]:
 
 
 def _schema_keys(backend: str) -> set[str]:
-    return {f.path[-1] if len(f.path) == 2 else f.path[0] for f in config_schema.fields_for(backend)}
+    return {
+        f.path[-1] if len(f.path) == 2 else f.path[0] for f in config_schema.fields_for(backend)
+    }
 
 
 @pytest.mark.parametrize("backend", sorted(_GETTER_BACKENDS))
@@ -129,7 +133,9 @@ def test_llama_runtime_is_offered_only_with_an_installed_binary(tmp_path, monkey
     assert "llama_cpp.runtime" not in keys
     (tmp_path / "llama_cpp_vulkan").mkdir()
     runtime = next(
-        f for f in config_schema.schema_for("llama_cpp")["fields"] if f["key"] == "llama_cpp.runtime"
+        f
+        for f in config_schema.schema_for("llama_cpp")["fields"]
+        if f["key"] == "llama_cpp.runtime"
     )
     assert [o["value"] for o in runtime["options"]] == ["cuda", "vulkan"]
 
@@ -137,9 +143,10 @@ def test_llama_runtime_is_offered_only_with_an_installed_binary(tmp_path, monkey
 def test_split_mode_tensor_is_valid_in_schema_and_load_config():
     from ocabra.schemas.backend_load import LlamaCppLoadConfig
 
-    assert config_schema.validate_extra_config(
-        "llamacpp_mks", {"llama_cpp": {"split_mode": "tensor"}}
-    ) == []
+    assert (
+        config_schema.validate_extra_config("llamacpp_mks", {"llama_cpp": {"split_mode": "tensor"}})
+        == []
+    )
     assert LlamaCppLoadConfig(split_mode="tensor").split_mode == "tensor"
 
 
@@ -208,7 +215,12 @@ def test_keep_alive_in_the_llama_cpp_section_applies_to_mks():
 
 
 def test_keep_alive_top_level_and_global_fallback():
-    assert ModelManager._resolve_keep_alive_seconds(_state(extra_config={"keep_alive_seconds": 0}), 300) == 0
+    assert (
+        ModelManager._resolve_keep_alive_seconds(
+            _state(extra_config={"keep_alive_seconds": 0}), 300
+        )
+        == 0
+    )
     assert ModelManager._resolve_keep_alive_seconds(_state(extra_config={}), 300) == 300
 
 
@@ -244,7 +256,9 @@ def _scheduler(state, action):
     model_manager.get_state = AsyncMock(return_value=state)
     scheduler = GPUScheduler(MagicMock(), model_manager=model_manager)
     scheduler._load_enabled_schedules = AsyncMock(
-        return_value=[SimpleNamespace(id="s", model_id=state.model_id, action=action, cron_expr="* * * * *")]
+        return_value=[
+            SimpleNamespace(id="s", model_id=state.model_id, action=action, cron_expr="* * * * *")
+        ]
     )
     scheduler._is_schedule_due = MagicMock(return_value=True)
     return scheduler, model_manager
@@ -253,7 +267,9 @@ def _scheduler(state, action):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("policy", [LoadPolicy.PIN, LoadPolicy.ON_DEMAND, LoadPolicy.WARM])
 async def test_per_model_window_evicts_any_policy(policy):
-    state = _state(model_id="vllm/x", backend_type="vllm", load_policy=policy, status=ModelStatus.LOADED)
+    state = _state(
+        model_id="vllm/x", backend_type="vllm", load_policy=policy, status=ModelStatus.LOADED
+    )
     scheduler, mm = _scheduler(state, "evict_warm")
     await scheduler.check_schedule_evictions()
     mm.unload.assert_awaited_once_with("vllm/x", reason="schedule:evict_warm")
@@ -284,7 +300,9 @@ def test_malformed_schedule_is_a_value_error_not_a_key_error():
     session = MagicMock()
     session.execute = AsyncMock(return_value=MagicMock(scalars=lambda: MagicMock(all=lambda: [])))
     with pytest.raises(ValueError, match="missing: days"):
-        asyncio.run(replace_model_schedules(session, "m", [{"id": "a", "start": "09:00", "end": "10:00"}]))
+        asyncio.run(
+            replace_model_schedules(session, "m", [{"id": "a", "start": "09:00", "end": "10:00"}])
+        )
 
 
 # ── KV dtype as the backend launches it ─────────────────────────────────────
@@ -307,7 +325,9 @@ def test_kv_dtype_matches_the_launch(backend, label, expected):
 def test_sglang_use_case_writes_its_own_context_key():
     from ocabra.core.vram_capacity import apply_use_case_flags
 
-    merged = apply_use_case_flags({}, "sglang", {"applied": True, "effective_context": 8192, "slots": 2})
+    merged = apply_use_case_flags(
+        {}, "sglang", {"applied": True, "effective_context": 8192, "slots": 2}
+    )
     assert merged == {"sglang": {"context_length": 8192}}
 
 
@@ -366,12 +386,36 @@ async def test_profile_override_keeps_the_rest_of_the_backend_section():
     assert extra["vllm"] == {"max_model_len": 8192, "gpu_memory_utilization": 0.8}
 
 
+@pytest.mark.asyncio
+async def test_top_level_profile_override_wins_over_base_backend_section():
+    """A CPU profile must not inherit the base model's GPU offload merely
+    because the base stores that option in the canonical backend section."""
+    from ocabra.api.openai._deps import _ensure_worker_loaded
+
+    base = _state(
+        model_id="llamacpp_mks/m",
+        backend_type="llamacpp_mks",
+        extra_config={"llama_cpp": {"gpu_layers": 99, "ctx_size": 8192}},
+    )
+    mm = MagicMock()
+    mm.get_state = AsyncMock(side_effect=lambda key: base if key == "llamacpp_mks/m" else None)
+    mm.add_model = AsyncMock(side_effect=RuntimeError("stop after add_model"))
+    with pytest.raises(Exception):  # noqa: B017 — only the merged config matters
+        await _ensure_worker_loaded(
+            mm,
+            "llamacpp_mks/m",
+            "llamacpp_mks/m::cpu",
+            {"gpu_layers": 0},
+        )
+    extra = mm.add_model.await_args.kwargs["extra_config"]
+    assert extra["llama_cpp"] == {"gpu_layers": 0, "ctx_size": 8192}
+    assert "gpu_layers" not in extra
+
+
 def test_deep_merge_used_for_overrides_keeps_siblings_and_drops_nulls():
     from ocabra.core.model_manager import _deep_merge_dicts
 
-    merged = _deep_merge_dicts(
-        {"vllm": {"a": 1, "b": 2}, "top": 1}, {"vllm": {"a": 3, "b": None}}
-    )
+    merged = _deep_merge_dicts({"vllm": {"a": 1, "b": 2}, "top": 1}, {"vllm": {"a": 3, "b": None}})
     assert merged == {"vllm": {"a": 3}, "top": 1}
 
 
@@ -416,9 +460,17 @@ async def test_llama_preview_launch_builds_flags_without_starting(monkeypatch, t
 
     backend = LlamaCppBackend()
     monkeypatch.setattr(backend, "_resolve_server_bin", lambda: "/bin/llama-server")
-    extra = {"llama_cpp": {"model_path": str(tmp_path / "missing.gguf"), "ctx_size": 8192,
-                           "gpu_layers": 99, "parallel_slots": 2, "flash_attn": True,
-                           "kv_unified": True, "split_mode": "none"}}
+    extra = {
+        "llama_cpp": {
+            "model_path": str(tmp_path / "missing.gguf"),
+            "ctx_size": 8192,
+            "gpu_layers": 99,
+            "parallel_slots": 2,
+            "flash_attn": True,
+            "kv_unified": True,
+            "split_mode": "none",
+        }
+    }
     out = await backend.preview_launch("m", [1], extra)
     argv = out["argv"]
     assert argv[argv.index("--ctx-size") + 1] == "8192"
@@ -442,7 +494,9 @@ def _patch_request(state):
 async def test_patch_stores_the_vram_estimate_where_the_backend_reads_it(monkeypatch):
     from ocabra.api.internal import models as api
 
-    monkeypatch.setattr(api, "_serialize_state_with_profiles", AsyncMock(return_value={}), raising=False)
+    monkeypatch.setattr(
+        api, "_serialize_state_with_profiles", AsyncMock(return_value={}), raising=False
+    )
     state = _state(backend_type="llamacpp_mks")
     request, mm = _patch_request(state)
     body = api.ModelPatch(vramEstimateMb=20000)
@@ -525,35 +579,81 @@ def test_preset_footprint_splits_by_gpu_size_and_counts_slots():
 
     arch = vp.ModelArch(32, 8, 128, 128, 4096, 131072, 2.0)
     gpus = [{"index": 0, "total_mb": 12288}, {"index": 1, "total_mb": 24576}]
-    pool = _footprint("llamacpp_mks", arch, 10000, effective=32768, parallelism=4, kv_bytes=1.0,
-                      unified_pool=True, gpus=gpus, gpu_memory_utilization=0.9)
-    slots = _footprint("llamacpp_mks", arch, 10000, effective=32768, parallelism=4, kv_bytes=1.0,
-                       unified_pool=False, gpus=gpus, gpu_memory_utilization=0.9)
+    pool = _footprint(
+        "llamacpp_mks",
+        arch,
+        10000,
+        effective=32768,
+        parallelism=4,
+        kv_bytes=1.0,
+        unified_pool=True,
+        gpus=gpus,
+        gpu_memory_utilization=0.9,
+    )
+    slots = _footprint(
+        "llamacpp_mks",
+        arch,
+        10000,
+        effective=32768,
+        parallelism=4,
+        kv_bytes=1.0,
+        unified_pool=False,
+        gpus=gpus,
+        gpu_memory_utilization=0.9,
+    )
     assert slots["estimated_vram_mb"] > pool["estimated_vram_mb"]  # 4 x 32k vs 32k shared
     b = pool["vram_breakdown_by_gpu"]
     # Weights and KV split by GPU size; the base overhead sits on the first GPU.
     assert abs(b[1]["weights"] - 2 * b[0]["weights"]) <= 1
     assert "overhead" in b[0] and "overhead" not in b[1]
     assert pool["vram_by_gpu"] == {g: sum(p.values()) for g, p in b.items()}
-    vllm = _footprint("vllm", None, 0, effective=8192, parallelism=4, kv_bytes=2.0,
-                      unified_pool=False, gpus=gpus[:1], gpu_memory_utilization=0.5)
-    assert vllm == {"estimated_vram_mb": 6144, "vram_by_gpu": {0: 6144},
-                    "vram_breakdown_by_gpu": {0: {"engine": 6144}}}
+    vllm = _footprint(
+        "vllm",
+        None,
+        0,
+        effective=8192,
+        parallelism=4,
+        kv_bytes=2.0,
+        unified_pool=False,
+        gpus=gpus[:1],
+        gpu_memory_utilization=0.5,
+    )
+    assert vllm == {
+        "estimated_vram_mb": 6144,
+        "vram_by_gpu": {0: 6144},
+        "vram_breakdown_by_gpu": {0: {"engine": 6144}},
+    }
 
 
 def test_null_mmproj_or_draft_clears_it_from_the_artifact():
     from ocabra.core.artifacts import apply_path_edits
 
-    artifact = {"source": "local", "path": "/m.gguf", "mmproj": {"source": "local", "path": "/p.gguf"},
-                "draft": {"source": "local", "path": "/d.gguf"}}
-    current = {"llama_cpp": {"model_path": "/m.gguf", "mmproj_model_id": "/p.gguf",
-                             "speculative": {"draft_model_id": "/d.gguf"}}}
-    out = apply_path_edits("llamacpp_mks", artifact, {"llama_cpp": {"mmproj_model_id": None}}, current)
+    artifact = {
+        "source": "local",
+        "path": "/m.gguf",
+        "mmproj": {"source": "local", "path": "/p.gguf"},
+        "draft": {"source": "local", "path": "/d.gguf"},
+    }
+    current = {
+        "llama_cpp": {
+            "model_path": "/m.gguf",
+            "mmproj_model_id": "/p.gguf",
+            "speculative": {"draft_model_id": "/d.gguf"},
+        }
+    }
+    out = apply_path_edits(
+        "llamacpp_mks", artifact, {"llama_cpp": {"mmproj_model_id": None}}, current
+    )
     assert "mmproj" not in out and out["draft"]["path"] == "/d.gguf"
-    out = apply_path_edits("llamacpp_mks", artifact, {"llama_cpp": {"speculative": {"draft_model_id": None}}}, current)
+    out = apply_path_edits(
+        "llamacpp_mks", artifact, {"llama_cpp": {"speculative": {"draft_model_id": None}}}, current
+    )
     assert "draft" not in out and out["mmproj"]["path"] == "/p.gguf"
     # Omitting the key changes nothing.
-    assert apply_path_edits("llamacpp_mks", artifact, {"llama_cpp": {"ctx_size": 1}}, current) == artifact
+    assert (
+        apply_path_edits("llamacpp_mks", artifact, {"llama_cpp": {"ctx_size": 1}}, current)
+        == artifact
+    )
 
 
 @pytest.mark.asyncio
@@ -574,7 +674,11 @@ async def test_preview_fills_missing_paths_from_the_artifact(monkeypatch):
     backend = MagicMock(spec=[])
     pool = MagicMock()
     pool.get_backend = AsyncMock(return_value=backend)
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(model_manager=mm, gpu_manager=None, worker_pool=pool)))
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(model_manager=mm, gpu_manager=None, worker_pool=pool)
+        )
+    )
     body = api.ModelConfigPreviewRequest(extraConfig={"llama_cpp": {"ctx_size": 8192}})
     await api.preview_model_config("m", body, request, _user=None)
     assert seen["extra"]["llama_cpp"]["model_path"] == "/data/m.gguf"
@@ -598,14 +702,26 @@ async def test_insights_reports_rates_load_time_and_template_controls(monkeypatc
         "ocabra.registry.local_scanner.parse_gguf_chat_template",
         lambda path: "{% if enable_thinking %}<think>{% endif %}",
     )
-    state = _state(model_id="llamacpp_mks/qwen", extra_config={"llama_cpp": {"model_path": str(tmp_path / "q.gguf")}})
+    state = _state(
+        model_id="llamacpp_mks/qwen",
+        extra_config={"llama_cpp": {"model_path": str(tmp_path / "q.gguf")}},
+    )
     mm = MagicMock()
     mm.get_state = AsyncMock(return_value=state)
     registry = MagicMock()
-    registry.list_by_model = AsyncMock(return_value=[SimpleNamespace(profile_id="qwen", is_default=True)])
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(model_manager=mm, profile_registry=registry)))
+    registry.list_by_model = AsyncMock(
+        return_value=[SimpleNamespace(profile_id="qwen", is_default=True)]
+    )
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(model_manager=mm, profile_registry=registry))
+    )
     out = await api.get_model_insights("llamacpp_mks/qwen", request, _user=None)
-    assert out["rates"] == {"prefillTps": 2200.0, "prefillSource": "historical", "generationTps": 44.8, "typicalOutputTokens": 900}
+    assert out["rates"] == {
+        "prefillTps": 2200.0,
+        "prefillSource": "historical",
+        "generationTps": 44.8,
+        "typicalOutputTokens": 900,
+    }
     assert out["typicalLoadMs"] == 41000
     # Reads enable_thinking (on/off) but not reasoning_effort (levels).
     assert out["template"] == {"effortLevels": False, "thinkingSwitch": True}
@@ -630,7 +746,9 @@ async def test_ollama_models_do_not_take_presets():
     registry.get = AsyncMock(return_value=SimpleNamespace(base_model_id="ollama/gemma4:12b"))
     mm = MagicMock()
     mm.get_state = AsyncMock(return_value=SimpleNamespace(backend_type="ollama"))
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(profile_registry=registry, model_manager=mm)))
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(profile_registry=registry, model_manager=mm))
+    )
     import ocabra.api.internal.profiles as mod
 
     original = mod._get_registry
@@ -652,8 +770,12 @@ async def test_ollama_num_ctx_cap_is_the_global_max_unless_the_model_asks_less(m
     monkeypatch.setattr(settings, "ollama_max_context", 65536)
     mm = ModelManager(MagicMock())
     mm._states["ollama/a"] = _state(model_id="ollama/a", backend_type="ollama", extra_config={})
-    mm._states["ollama/b"] = _state(model_id="ollama/b", backend_type="ollama", extra_config={"ollama": {"num_ctx": 16384}})
-    mm._states["ollama/c"] = _state(model_id="ollama/c", backend_type="ollama", extra_config={"ollama": {"num_ctx": 262144}})
+    mm._states["ollama/b"] = _state(
+        model_id="ollama/b", backend_type="ollama", extra_config={"ollama": {"num_ctx": 16384}}
+    )
+    mm._states["ollama/c"] = _state(
+        model_id="ollama/c", backend_type="ollama", extra_config={"ollama": {"num_ctx": 262144}}
+    )
     assert await mm.resolve_ollama_num_ctx_cap("ollama/a") == 65536
     assert await mm.resolve_ollama_num_ctx_cap("ollama/b") == 16384
     assert await mm.resolve_ollama_num_ctx_cap("ollama/c") == 65536
@@ -677,11 +799,24 @@ def test_normal_preset_mirrors_a_llama_pool_on_one_gpu():
     state = _state(
         backend_type="llamacpp_mks",
         preferred_gpu=1,
-        extra_config={"llama_cpp": {"ctx_size": 262144, "parallel_slots": 4, "kv_unified": True,
-                                    "cache_type_k": "q8_0", "disabled_gpus": [0], "split_mode": "none"}},
+        extra_config={
+            "llama_cpp": {
+                "ctx_size": 262144,
+                "parallel_slots": 4,
+                "kv_unified": True,
+                "cache_type_k": "q8_0",
+                "disabled_gpus": [0],
+                "split_mode": "none",
+            }
+        },
     )
     p = preset_from_base(state, [0, 1])
-    assert (p["context_mode"], p["context_tokens"], p["parallelism"], p["kv_cache_dtype"]) == ("fixed", 262144, 4, "q8")
+    assert (p["context_mode"], p["context_tokens"], p["parallelism"], p["kv_cache_dtype"]) == (
+        "fixed",
+        262144,
+        4,
+        "q8",
+    )
     assert (p["placement_policy"], p["preferred_gpus"]) == ("forced", [1])
     assert p["is_default"] and p["enabled"]
 
@@ -689,16 +824,25 @@ def test_normal_preset_mirrors_a_llama_pool_on_one_gpu():
 def test_normal_preset_per_slot_context_without_pool_and_auto_placement():
     from ocabra.core.default_presets import preset_from_base
 
-    state = _state(backend_type="llamacpp_mks", extra_config={"llama_cpp": {"ctx_size": 32768, "parallel_slots": 2}})
+    state = _state(
+        backend_type="llamacpp_mks",
+        extra_config={"llama_cpp": {"ctx_size": 32768, "parallel_slots": 2}},
+    )
     p = preset_from_base(state, [0, 1])
     assert p["context_tokens"] == 16384  # ctx_size is the total, split across slots
-    assert (p["placement_policy"], p["preferred_gpus"], p["kv_cache_dtype"]) == ("auto", None, "fp16")
+    assert (p["placement_policy"], p["preferred_gpus"], p["kv_cache_dtype"]) == (
+        "auto",
+        None,
+        "fp16",
+    )
 
 
 def test_normal_preset_for_vllm_without_length_is_max():
     from ocabra.core.default_presets import preset_from_base
 
-    p = preset_from_base(_state(backend_type="vllm", extra_config={"vllm": {"max_num_seqs": 8}}), [0])
+    p = preset_from_base(
+        _state(backend_type="vllm", extra_config={"vllm": {"max_num_seqs": 8}}), [0]
+    )
     assert (p["context_mode"], p["context_tokens"], p["parallelism"]) == ("max", None, 8)
     assert preset_from_base(_state(backend_type="whisper"), [0]) is None
 
@@ -709,17 +853,31 @@ async def test_seeding_keeps_a_fitting_preset_and_drops_one_that_does_not(monkey
     from ocabra.core import default_presets
     from ocabra.core.runtime_preset_capacity import runtime_capacity_cache
 
-    profile = SimpleNamespace(profile_id="g", profile_kind="execution", category="llm", is_default=True,
-                              base_model_id="llamacpp_mks/g", runtime_presets=[])
+    profile = SimpleNamespace(
+        profile_id="g",
+        profile_kind="execution",
+        category="llm",
+        is_default=True,
+        base_model_id="llamacpp_mks/g",
+        runtime_presets=[],
+    )
     registry = MagicMock()
     registry._profiles = {"g": profile}
     registry.get = AsyncMock(return_value=profile)
     registry.create_runtime_preset = AsyncMock()
     registry.delete_runtime_preset = AsyncMock()
     mm = MagicMock()
-    mm.get_state = AsyncMock(return_value=_state(model_id="llamacpp_mks/g", extra_config={"llama_cpp": {"ctx_size": 8192}}))
+    mm.get_state = AsyncMock(
+        return_value=_state(
+            model_id="llamacpp_mks/g", extra_config={"llama_cpp": {"ctx_size": 8192}}
+        )
+    )
     mm.gpu_manager = MagicMock(get_all_states=AsyncMock(return_value=[SimpleNamespace(index=0)]))
-    monkeypatch.setattr(runtime_capacity_cache, "resolve", AsyncMock(return_value=[{"preset_key": "normal", "resolved": True, "fits": fits}]))
+    monkeypatch.setattr(
+        runtime_capacity_cache,
+        "resolve",
+        AsyncMock(return_value=[{"preset_key": "normal", "resolved": True, "fits": fits}]),
+    )
 
     class _Session:
         async def __aenter__(self):
@@ -745,7 +903,9 @@ async def test_the_last_preset_of_an_llm_cannot_be_deleted():
 
     import ocabra.api.internal.profiles as mod
 
-    profile = SimpleNamespace(category="llm", base_model_id="llamacpp_mks/g", runtime_presets=[object()])
+    profile = SimpleNamespace(
+        category="llm", base_model_id="llamacpp_mks/g", runtime_presets=[object()]
+    )
     registry = MagicMock(get=AsyncMock(return_value=profile))
     mm = MagicMock(get_state=AsyncMock(return_value=SimpleNamespace(backend_type="llamacpp_mks")))
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(model_manager=mm)))
