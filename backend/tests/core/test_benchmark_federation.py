@@ -74,7 +74,9 @@ async def test_el_middleware_reescribe_la_ruta_y_manda_el_prefijo_sobre_la_cabec
 
 
 def test_la_url_base_del_runner_lleva_el_nodo():
-    assert node_base_url("http://127.0.0.1:8000", None) == "http://127.0.0.1:8000"
+    assert node_base_url("http://127.0.0.1:8000", None) == (
+        "http://127.0.0.1:8000/_node/local"
+    )
     assert node_base_url("http://127.0.0.1:8000/", "Pod GPU") == (
         "http://127.0.0.1:8000/_node/Pod%20GPU"
     )

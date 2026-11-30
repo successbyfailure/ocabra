@@ -76,11 +76,13 @@ _SAFE_COMPONENT = re.compile(r"[^A-Za-z0-9_.-]+")
 
 def node_base_url(base_url: str, node: str | None) -> str:
     """URL base del runner: ``<base>/_node/<nodo>`` fuerza el nodo de cada petición."""
-    if not node:
-        return base_url
     from urllib.parse import quote
 
-    return f"{base_url.rstrip('/')}/_node/{quote(node, safe='')}"
+    # ``None`` means this hub, not "apply normal federation routing". Without
+    # the explicit local pin a warm peer could answer a run labelled as Hub,
+    # making the hardware comparison invalid.
+    target = node or "local"
+    return f"{base_url.rstrip('/')}/_node/{quote(target, safe='')}"
 
 
 def next_schedule_occurrence(

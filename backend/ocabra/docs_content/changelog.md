@@ -22,6 +22,9 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
   modelo base guarda la misma opción en la sección de su backend. En especial,
   `gpu_layers: 0` ya crea un worker realmente CPU en vez de heredar
   silenciosamente el offload GPU del modelo base.
+- Las ejecuciones de benchmark destinadas al Hub quedan fijadas al nodo local;
+  un peer federado caliente ya no puede responderlas y falsear la etiqueta de
+  host o hardware del resultado.
 
 ## 0.159.0 — 2026-11-30
 
