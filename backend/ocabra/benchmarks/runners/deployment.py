@@ -9,7 +9,7 @@ import os
 import statistics
 import time
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -594,9 +594,18 @@ def embedding_speed(model: str) -> tuple[list[dict], list[dict], list[dict]]:
 
         with ThreadPoolExecutor(max_workers=workers) as pool:
             started = time.monotonic()
-            rows = list(pool.map(run_case, range(4)))
+            futures = {pool.submit(run_case, index): index for index in range(4)}
+            indexed_rows = []
+            failures = []
+            for future in as_completed(futures):
+                index = futures[future]
+                try:
+                    indexed_rows.append((index, future.result()))
+                except Exception as exc:  # one failed lane is still a benchmark result
+                    failures.append((index, str(exc)))
             elapsed = time.monotonic() - started
-        for index, row in enumerate(rows):
+        rows = [row for _index, row in sorted(indexed_rows)]
+        for index, row in indexed_rows:
             samples.append(
                 {
                     **row,
@@ -604,12 +613,24 @@ def embedding_speed(model: str) -> tuple[list[dict], list[dict], list[dict]]:
                     "concurrency": workers,
                 }
             )
+        for index, error in failures:
+            samples.append(
+                {
+                    "case_id": f"parallel-{workers}-{index}",
+                    "concurrency": workers,
+                    "batch_size": 8,
+                    "status": "error",
+                    "error": error,
+                }
+            )
         items = total(rows, "items")
         tokens = total(rows, "input_tokens")
         batches.append(
             {
                 "concurrency": workers,
-                "requests": len(rows),
+                "requests": 4,
+                "completed_requests": len(rows),
+                "errors": len(failures),
                 "request_batch_size": 8,
                 "batch_elapsed_s": elapsed,
                 "request_time_s": total(rows, "duration_s"),
@@ -617,8 +638,10 @@ def embedding_speed(model: str) -> tuple[list[dict], list[dict], list[dict]]:
                 "input_tokens": tokens,
                 "batch_items_s": items / elapsed if items is not None else None,
                 "batch_tokens_s": tokens / elapsed if tokens is not None else None,
-                "latency_s_p50": statistics.median(row["duration_s"] for row in rows),
-                "dimension": rows[0]["dimension"],
+                "latency_s_p50": (
+                    statistics.median(row["duration_s"] for row in rows) if rows else None
+                ),
+                "dimension": rows[0]["dimension"] if rows else None,
             }
         )
     return warmup, samples, batches

@@ -314,6 +314,42 @@ def test_embedding_speed_measures_native_batches_and_http_concurrency(tmp_path, 
     assert result["usage"]["inputTokens"] == sum(len(call[2]["input"]) * 10 for call in calls)
 
 
+def test_embedding_speed_keeps_partial_parallel_results(monkeypatch):
+    calls = 0
+
+    def measure(_model, inputs):
+        nonlocal calls
+        calls += 1
+        if len(inputs) == 8 and calls == 14:
+            raise RuntimeError("worker disconnected")
+        return {
+            "batch_size": len(inputs),
+            "duration_s": 0.1,
+            "items": len(inputs),
+            "input_tokens": len(inputs) * 10,
+            "dimension": 4,
+            "items_s": len(inputs) * 10,
+            "tokens_s": len(inputs) * 100,
+        }
+
+    monkeypatch.setattr(deployment, "measure_embeddings", measure)
+    _warmup, samples, batches = deployment.embedding_speed("embed")
+
+    assert len(samples) == 25
+    failed = [sample for sample in samples if sample.get("status") == "error"]
+    assert failed == [
+        {
+            "case_id": "parallel-1-3",
+            "concurrency": 1,
+            "batch_size": 8,
+            "status": "error",
+            "error": "worker disconnected",
+        }
+    ]
+    assert batches[0]["completed_requests"] == 3
+    assert batches[0]["errors"] == 1
+
+
 def test_external_catalog_and_battery_require_configured_provider(monkeypatch):
     from fastapi import HTTPException
     from pydantic import AnyHttpUrl, SecretStr

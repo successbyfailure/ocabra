@@ -130,6 +130,9 @@ Primera instalación y alta de modelos según el hardware.
 - La prueba de embeddings mantiene el modelo medido fijado al nodo remoto
   aunque desaparezca momentáneamente de su heartbeat durante una recarga; ya
   no lo confunde con un auxiliar ni mezcla respuestas locales y remotas.
+- Si una de las cuatro peticiones de un nivel de concurrencia falla, la prueba
+  conserva las demás medidas y registra el error de esa vía; antes descartaba
+  todo el modelo y ocultaba que el fallo aparecía específicamente en ×4.
 
 ## 0.159.0 — 2026-11-30
 
