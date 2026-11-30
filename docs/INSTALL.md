@@ -1,8 +1,9 @@
 # oCabra Installation Guide
 
-oCabra runs as a Docker Compose stack. `setup.sh` is the entry point for a new
-install on Linux or Windows/WSL2; everything below describes what it does and
-how to do the same by hand.
+oCabra runs as a Docker Compose stack. `install.sh` (one line, below) or
+`setup.sh` in a checkout is the entry point for a new install on Linux or
+Windows/WSL2; everything below describes what they do and how to do the same
+by hand.
 
 What a default install runs (`docker-compose.yml`):
 
@@ -65,36 +66,74 @@ docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
 ## Quick start
 
 ```bash
-git clone https://github.com/successbyfailure/ocabra
-cd ocabra
-bash setup.sh                 # or: bash setup.sh --with-services
+curl -fsSL https://raw.githubusercontent.com/successbyfailure/ocabra/main/install.sh | bash
 ```
 
-Then open **http://localhost:8484**. The API is at `http://localhost:8484/v1`
+`install.sh` clones the latest release (a git checkout, so the built-in
+updater can move it to new releases) into `~/ocabra` and runs `setup.sh`
+there. Options, as environment variables: `OCABRA_DIR` (install folder),
+`OCABRA_VERSION` (a given release), `OCABRA_MODELS_ROOT` (models folder,
+otherwise asked). Arguments for `setup.sh` go after `bash -s --`:
+
+```bash
+curl -fsSL …/install.sh | OCABRA_DIR=/srv/ocabra bash -s -- --yes --with-services
+```
+
+From a checkout of your own:
+
+```bash
+git clone https://github.com/successbyfailure/ocabra && cd ocabra
+git checkout "$(git describe --tags --abbrev=0)"   # latest release
+bash setup.sh                 # see bash setup.sh --help
+```
+
+Then open **http://localhost:8484** and log in with the admin user (the
+script prints it at the end). The API is at `http://localhost:8484/v1`
 (OpenAI) and `http://localhost:8484/api` (Ollama); Swagger at `/docs`.
+
+`setup.sh` options:
+
+| Option | Effect |
+|--------|--------|
+| *(none)* | Published images when the checkout is a release tag with its images on GHCR (or `.env` already names them); otherwise build from the checkout. |
+| `--images` | Always the published images of this checkout's version. |
+| `--build` | Always build `api` and `frontend` from the checkout. |
+| `--with-services` | Also the optional services whose sources exist. |
+| `--yes` | No questions: defaults, and a generated admin password. |
 
 What `setup.sh` does, in order:
 
-1. Checks Docker, Compose 2.30+, `curl`, `nvidia-smi` and GPU access from a
-   CUDA container. On WSL2 it stops if the repo is on a Windows drive.
-2. Creates `.env` from `.env.example` if there is none.
-3. On WSL2: moves `AI_MODELS_ROOT` and `ACESTEP_ROOT` under
-   `~/.local/share/ocabra/` and sets `THERMAL_CAP_ENABLED=false` and
-   `GPU_THROTTLE_ENABLED=false`.
+1. Checks Docker (and that your user may use it), Compose 2.30+, `curl`,
+   `nvidia-smi` (warning when the driver is older than R580) and GPU access
+   from a CUDA container. Lists the GPUs and RAM. On WSL2 it stops if the repo
+   is on a Windows drive.
+2. Creates `.env` from `.env.example` if there is none (mode 600).
+3. On a new `.env`, asks for the **models folder** (`AI_MODELS_ROOT`): the
+   default is `/docker/ai-models` when your user can create it, otherwise
+   `<repo>/data/ai-models`. On WSL2 it goes under `~/.local/share/ocabra/`
+   and the thermal cap and throttle are disabled.
 4. Fills every empty secret with a random value: `JWT_SECRET`,
    `GATEWAY_SERVICE_TOKEN`, `REDIS_PASSWORD`, `OCABRA_SECRETS_KEY` and
-   `POSTGRES_PASSWORD`, and writes `DATABASE_URL` from the `POSTGRES_*` values.
-5. On the first interactive run, asks for the admin user and password. A blank
-   password is replaced by a random one that is **only** written to `.env`:
-   read it with `grep OCABRA_ADMIN_PASS .env`.
-6. Sets `OCABRA_UID`/`OCABRA_GID` to the user running the script (the api runs
-   as that user) and creates the data folders (`data/…`, `caddy/…`, and under
-   `AI_MODELS_ROOT` and `ACESTEP_ROOT`). It warns about folders that user does
-   not own.
-7. Validates the compose file (`docker compose config -q`), builds `api`,
-   `frontend`, `hw-monitor` (plus the optional services whose sources exist),
-   starts the core services and waits up to 120 s for
-   `http://localhost:8484/health`.
+   `POSTGRES_PASSWORD` (only while the database does not exist yet: Postgres
+   takes the password when it creates it), and writes `DATABASE_URL` from the
+   `POSTGRES_*` values.
+5. Before the first start, asks for the admin user and password. Without a
+   terminal, or with a blank password, it generates one and prints it at the
+   end (it is also in `.env` as `OCABRA_ADMIN_PASS`). The compose default
+   `ocabra`/`ocabra` is never left in place.
+6. Points `DEFAULT_GPU_INDEX` and the services' `*_PREFERRED_GPU` at the GPU
+   with the most VRAM (only the keys `.env` does not set already: the shipped
+   defaults are GPU 1, which a one-GPU machine does not have).
+7. Sets `OCABRA_UID`/`OCABRA_GID` to the user running the script (the api runs
+   as that user) and creates every folder compose bind-mounts (`data/…`,
+   `caddy/…`, and under `AI_MODELS_ROOT` and `ACESTEP_ROOT`). It warns about
+   folders that user does not own and about less than 50 GB free for models.
+8. Chooses published images or a build (table above). With published images
+   and a uid other than 1000, it gives the `backends_data` volume to that uid.
+9. Checks the panel port is free, validates the compose file, pulls/builds,
+   starts the core services and waits up to 180 s for `/health`.
+
+Re-running `setup.sh` is safe: it keeps every value already in `.env`.
 
 The api applies the database migrations itself on every start
 (`alembic upgrade head` in `backend/docker-entrypoint.sh`; set
@@ -211,7 +250,7 @@ read-only, and `checkpoints/` read-write).
 
 | Host port | Service | Variable |
 |-----------|---------|----------|
-| 8484 | Caddy: panel + API | fixed in `docker-compose.yml` (`caddy.ports`) |
+| 8484 | Caddy: panel + API | `OCABRA_HTTP_PORT` |
 | 8485 | Caddy: services portal | `SERVICES_PORTAL_PORT` |
 | 127.0.0.1:7869 | Ollama, host only (it has no authentication) | `OLLAMA_BIND` |
 | 9000 | gateway (optional) | `GATEWAY_PORT` |
@@ -222,11 +261,12 @@ network. `/metrics` answers only to private addresses (Caddy returns 403
 otherwise).
 
 **Behind another reverse proxy.** Caddy only trusts `X-Forwarded-For` from the
-proxies listed in `caddy/Caddyfile` (`trusted_proxies`; the shipped file lists
-`10.0.8.5`, the openresty in front of the reference deployment). Replace it
-with your proxy's address, or the api will see every request as coming from
-the proxy (wrong client IPs in the stats, and `/metrics` reachable through it
-if the proxy is on a private network). Then set `PUBLIC_URL` (absolute links
+proxies in `CADDY_TRUSTED_PROXIES` (space-separated CIDRs; default only
+`127.0.0.1/32`). Set it to your proxy's address, e.g.
+`CADDY_TRUSTED_PROXIES=10.0.8.5/32`, and recreate Caddy
+(`docker compose up -d caddy`), or the api will see every request as coming
+from the proxy (wrong client IPs in the stats, and `/metrics` reachable
+through it if the proxy is on a private network). Then set `PUBLIC_URL` (absolute links
 such as `response_format=url` images), `USE_HTTPS=true` if the panel is served
 over HTTPS, and `AUTH_COOKIE_DOMAIN` if the panel and the service portals
 share a parent domain.
@@ -260,7 +300,9 @@ The full list, with defaults, is `.env.example`. The ones most installs touch:
 | `AI_MODELS_ROOT` | `/docker/ai-models` | Host folder holding `ocabra/models`, `ocabra/hf_cache` and `ollama`. All model mounts derive from it; change it before the first start. |
 | `ACESTEP_ROOT` | `/docker/ACE-Step-1.5` | ACE-Step checkout and weights. |
 | `HF_TOKEN` | *(empty)* | Hugging Face token for gated/private models. |
-| `DEFAULT_GPU_INDEX` | `1` | GPU used when a model has no preference (NVML index, PCI order). |
+| `DEFAULT_GPU_INDEX` | `1` | GPU used when a model has no preference (NVML index, PCI order). `setup.sh` sets the one with the most VRAM; an index the machine lacks falls back to that one. |
+| `OCABRA_HTTP_PORT` | `8484` | Host port of the panel and the API. |
+| `CADDY_TRUSTED_PROXIES` | `127.0.0.1/32` | Reverse proxies in front of Caddy (see [Ports and network](#ports-and-network)). |
 | `REQUIRE_API_KEY_OPENAI` / `REQUIRE_API_KEY_OLLAMA` | `true` | Require an API key on `/v1` and `/api`. |
 | `IDLE_TIMEOUT_SECONDS` | `300` | Idle time before an on-demand model is unloaded. |
 | `PRIVACY_MODE` | `functional` | `zero_data` keeps nothing about requests (and disables Files/Batches). |
@@ -275,18 +317,34 @@ offers the GGUFs Ollama already downloaded as llama.cpp models.
 ## First steps after install
 
 1. Log in at `http://localhost:8484` with the admin credentials.
-2. **Backends** page: install the backends you need (llama.cpp is the
-   usual first one).
-3. **Explore**: download models from Hugging Face or Ollama; or register files
-   you already have.
+2. **Backends** (Settings): install the backends you need. **llama.cpp** is
+   the usual first one: it runs GGUF files (Hugging Face and Ollama models)
+   on GPU, on several GPUs, or partly in RAM.
+3. **Get models** (under Models): search Hugging Face and the Ollama library,
+   filter by type (LLM, embeddings, rerank, image, audio, video), backend,
+   size and quantization. Each file is marked against this machine: fits a
+   GPU, needs RAM too, or too big. Pick the devices it may use and download;
+   oCabra then writes its context presets from llama.cpp's own memory
+   projection and shows any warning in the download panel.
 4. Create an API key on the **API Keys** page and test:
 
    ```bash
    curl http://localhost:8484/v1/models -H "Authorization: Bearer YOUR_API_KEY"
    ```
 
-`docs/API.md` lists every route; `/docs` (Swagger) has the request schemas of
-the public API, and `/docs/changelog` what changed between versions.
+### Choosing models for your hardware
+
+The presets ("peldaños") are planned per machine, so the same model gets a
+different setup on each:
+
+| Machine | What to expect |
+|---------|----------------|
+| **One large GPU** (24–48 GB) | Models up to ~30B at Q4_K_M fit whole, with long contexts. Leave CPU unticked: everything on the GPU is fastest. |
+| **Several GPUs** (e.g. 24 + 12 GB) | A model that fits the biggest card gets a `normal` preset there and, if all GPUs are ticked, an extra preset split across them with more context. Bigger models are split across the cards from the start. `DEFAULT_GPU_INDEX` should be the biggest card (`setup.sh` does it). |
+| **Small GPU + plenty of RAM** (6–12 GB VRAM, 32 GB+ RAM) | Tick **CPU** too. Mixture-of-experts models (Qwen3 30B-A3B, gpt-oss 20B, gemma MoE…) run well with their experts in RAM (`--n-cpu-moe`); dense models move whole layers to RAM and slow down more. The plan never takes more RAM than is free. |
+
+Rule of thumb for a GGUF file: VRAM ≈ file size + 10 % + the context's KV
+cache (a few GB at 32k for a 30B model with a q8 cache).
 
 ## Updating
 
@@ -343,9 +401,14 @@ logs: see [File ownership](#file-ownership-non-root-api)).
 
 ### Port 8484 is taken
 
-Change the first `caddy.ports` entry in `docker-compose.yml`
-(`"YOUR_PORT:80"`); the other ports have variables (see
+Set `OCABRA_HTTP_PORT=8585` (any free port) in `.env` and re-run `setup.sh`
+(or `docker compose up -d caddy`); the other ports have variables too (see
 [Ports and network](#ports-and-network)).
+
+### `permission denied` talking to Docker
+
+Your user is not in the `docker` group:
+`sudo usermod -aG docker $USER`, then open a new session (or `newgrp docker`).
 
 ### A backend fails to install
 

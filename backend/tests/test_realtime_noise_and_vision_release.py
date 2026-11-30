@@ -125,10 +125,12 @@ async def test_no_recarga_cuando_no_toca(kwargs, body):
 # ── reserva de whisper en la 3060 ────────────────────────────────────────
 
 
-def test_la_reserva_por_defecto_deja_a_nemotron_bajo_el_umbral_del_vigilante():
+def test_la_reserva_del_hub_deja_a_nemotron_bajo_el_umbral_del_vigilante():
     from ocabra.config import Settings
 
-    reserve = Settings().llama_cpp_multi_gpu_reserve_mb
+    # Desde 2026-11-30 el valor del hub vive en su .env, no en el código.
+    assert Settings().llama_cpp_multi_gpu_reserve_mb == {}
+    reserve = {"0": 3300}
     probe = {  # sonda real de nemotron-3.5-lightning (2026-11-15)
         "used_mb": {"0": 9350, "1": 21644},
         "limit_mb": {"0": 11382, "1": 23601},

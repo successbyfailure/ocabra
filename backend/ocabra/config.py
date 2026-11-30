@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.159.1"
+APP_VERSION = "0.160.0"
 
 
 class Settings(BaseSettings):
@@ -337,7 +337,10 @@ class Settings(BaseSettings):
     # the VRAM watchdog evicts above 96 % of the card (~490 MiB of headroom),
     # so nemotron-3.5-lightning launched at its reserve-trimmed context still
     # hit 96.9 % and was evicted and reloaded every minute or two.
-    llama_cpp_multi_gpu_reserve_mb: dict[str, int] = {"0": 3300}
+    # 2026-11-30: default {} — that reserve is the hub's whisper on its 3060
+    # (now in the hub's .env); on any other two-GPU box it left 3.3 GB of GPU 0
+    # unused by every multi-GPU preset for a model that is not there.
+    llama_cpp_multi_gpu_reserve_mb: dict[str, int] = {}
     # After growing above that starting context, go back to it once the worker
     # has been idle this long, so the reserve is free again.
     llama_cpp_return_to_initial_seconds: int = 120

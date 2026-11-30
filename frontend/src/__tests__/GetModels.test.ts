@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { getProbePreconfigurationNotice, getRecipeProbeDifferenceNotice } from "@/pages/Explore"
+import { getProbePreconfigurationNotice, getRecipeProbeDifferenceNotice } from "@/pages/GetModels"
 import type { HFModelVariant } from "@/types"
 
 describe("getProbePreconfigurationNotice", () => {
@@ -133,7 +133,7 @@ describe("getProbePreconfigurationNotice", () => {
 
 describe("download naming and default backend", () => {
   it("suggests a public name per source", async () => {
-    const { suggestModelKey } = await import("@/pages/Explore")
+    const { suggestModelKey } = await import("@/pages/GetModels")
     expect(suggestModelKey("ollama", "gemma4:e4b")).toBe("gemma4:e4b")
     expect(suggestModelKey("huggingface", "Qwen/Qwen3-8B")).toBe("qwen3-8b")
     const gguf = {
@@ -151,7 +151,7 @@ describe("download naming and default backend", () => {
   })
 
   it("prefers llamacpp_mks for GGUF only when installed", async () => {
-    const { pickDefaultBackend } = await import("@/pages/Explore")
+    const { pickDefaultBackend } = await import("@/pages/GetModels")
     const entry = (backend: "llamacpp_mks" | "llama_cpp" | "vllm", installed: boolean) => ({
       backend,
       status: "compatible" as const,

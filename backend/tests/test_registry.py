@@ -712,7 +712,8 @@ async def test_hf_variants_exposes_standard_and_gguf(monkeypatch: pytest.MonkeyP
     # the production llama.cpp (Makespace fork) is the default for GGUF
     assert all(v.backend_type == "llamacpp_mks" for v in gguf_variants)
     assert all(
-        [c["backend"] for c in v.compatible_backends] == ["llamacpp_mks", "llama_cpp"] for v in gguf_variants
+        [c["backend"] for c in v.compatible_backends] == ["llamacpp_mks", "llama_cpp"]
+        for v in gguf_variants
     )
     # When a standard safetensors variant is present, it remains the default.
     assert all(not v.is_default for v in gguf_variants)
@@ -997,7 +998,9 @@ async def test_model_manager_syncs_ollama_loaded_runtime_state() -> None:
     manager = ModelManager(worker_pool=DummyWorkerPool())
     manager._publish_event = lambda *args, **kwargs: asyncio.sleep(0)  # type: ignore[method-assign]
 
-    await manager.sync_ollama_inventory(["qwen3:32b"], ["qwen3:32b"], loaded_vram_mb={"qwen3:32b": 6144})
+    await manager.sync_ollama_inventory(
+        ["qwen3:32b"], ["qwen3:32b"], loaded_vram_mb={"qwen3:32b": 6144}
+    )
     state = await manager.get_state("ollama/qwen3:32b")
 
     assert state is not None
@@ -1051,6 +1054,7 @@ def _dummy_manager():
     """Minimal ModelManager for the sync race tests — reuses the DummyWorkerPool
     shape from ``test_model_manager_syncs_ollama_loaded_runtime_state``.
     """
+
     class DummyWorkerPool:
         def __init__(self) -> None:
             self.workers: dict[str, object] = {}
@@ -1486,7 +1490,9 @@ async def test_hf_variants_exposes_nemo_artifacts(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.asyncio
-async def test_hf_download_resolves_nemo_default_artifact(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+async def test_hf_download_resolves_nemo_default_artifact(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     fake_info = SimpleNamespace(
         id="nvidia/canary-1b-v2",
         pipeline_tag="automatic-speech-recognition",
@@ -1520,13 +1526,19 @@ async def test_hf_download_resolves_nemo_default_artifact(monkeypatch: pytest.Mo
     assert isinstance(allow_patterns, list)
     assert "canary-1b-v2.nemo" in allow_patterns
 
+
 @pytest.mark.asyncio
 async def test_ollama_list_loaded_details(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeResponse:
         def json(self) -> dict:
             return {
                 "models": [
-                    {"name": "qwen3:32b", "model": "qwen3:32b", "size_vram": 6442450944, "digest": "sha256:abc"},
+                    {
+                        "name": "qwen3:32b",
+                        "model": "qwen3:32b",
+                        "size_vram": 6442450944,
+                        "digest": "sha256:abc",
+                    },
                     {"name": "mistral:7b", "size": 3221225472},
                 ]
             }
@@ -1585,9 +1597,7 @@ async def test_vllm_probe_never_spawns_a_server_for_local_models(
 
     async def fake_light(self, repo_id, config, tokenizer_config, support):
         calls.append(repo_id)
-        return self._cache_runtime_probe(
-            repo_id, HFVLLMRuntimeProbe(status="supported_native")
-        )
+        return self._cache_runtime_probe(repo_id, HFVLLMRuntimeProbe(status="supported_native"))
 
     monkeypatch.setattr(HuggingFaceRegistry, "_probe_vllm_lightweight_support", fake_light)
 
@@ -1601,3 +1611,50 @@ async def test_vllm_probe_never_spawns_a_server_for_local_models(
     assert probe.observed_at is not None
     assert again is probe
     assert calls == [repo_id]
+
+
+def test_repo_solo_gguf_con_tarea_de_texto_va_a_llama_cpp() -> None:
+    from ocabra.registry.huggingface import HuggingFaceRegistry
+
+    reg = HuggingFaceRegistry()
+    siblings = [{"rfilename": "Qwen3-8B-Q4_K_M.gguf"}, {"rfilename": "README.md"}]
+    assert reg._infer_backend("text-generation", siblings, repo_id="u/Qwen3-8B-GGUF") == "llama_cpp"
+    # Con safetensors sigue siendo vLLM.
+    both = [*siblings, {"rfilename": "model.safetensors"}]
+    assert reg._infer_backend("text-generation", both, repo_id="Qwen/Qwen3-8B") == "vllm"
+
+
+def test_tamano_de_busqueda_sale_de_los_metadatos_del_hub() -> None:
+    from types import SimpleNamespace
+
+    from ocabra.registry.huggingface import search_size_info
+
+    gguf_repo = SimpleNamespace(
+        siblings=[SimpleNamespace(rfilename="m-Q4_K_M.gguf")],
+        safetensors=None,
+        gguf={"total": 30_000_000_000, "context_length": 262144},
+    )
+    info = search_size_info(gguf_repo)
+    assert info["formats"] == ["gguf"] and info["parameters_b"] == 30.0
+    assert 17e9 < info["size_bytes"] < 19e9 and info["context_length"] == 262144
+
+    st_repo = SimpleNamespace(
+        siblings=[SimpleNamespace(rfilename="model.safetensors")],
+        safetensors=SimpleNamespace(total=8_000_000_000, parameters={"BF16": 8_000_000_000}),
+        gguf=None,
+    )
+    info = search_size_info(st_repo)
+    assert info["formats"] == ["safetensors"] and info["size_bytes"] == 16_000_000_000
+
+    unknown = search_size_info(SimpleNamespace(siblings=None, safetensors=None, gguf=None))
+    assert unknown == {"size_bytes": 0, "parameters_b": None, "formats": [], "context_length": None}
+
+
+def test_repo_gguf_ternario_va_a_bitnet() -> None:
+    from ocabra.registry.huggingface import HuggingFaceRegistry
+
+    reg = HuggingFaceRegistry()
+    files = [{"rfilename": "ggml-model-i2_s.gguf"}]
+    assert reg._infer_backend("feature-extraction", files, repo_id="microsoft/x-gguf") == "bitnet"
+    files = [{"rfilename": "model.gguf"}]
+    assert reg._infer_backend(None, files, repo_id="microsoft/bitnet-embedding-0.6b") == "bitnet"

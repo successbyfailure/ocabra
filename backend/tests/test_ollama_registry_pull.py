@@ -110,3 +110,26 @@ async def test_pull_falls_back_to_registry_without_daemon(monkeypatch, tmp_path)
     monkeypatch.setattr(reg, "pull_from_registry", from_registry)
     await reg.pull("gemma4:26b", lambda *a: None)
     assert called == {"ref": "gemma4:26b"}
+
+
+def test_busqueda_de_ollama_lee_capacidades_tamanos_y_descargas() -> None:
+    from ocabra.registry.ollama_registry import parse_search_html
+
+    html = """
+<ul><li class="border-t">
+  <a href="/library/qwen3" class="group">
+    <h2 title="qwen3"><span>qwen3</span></h2>
+    <div><span  class="inline-flex items-center rounded-md bg-indigo-50 px-2">tools</span><span  class="inline-flex items-center rounded-md bg-indigo-50 px-2">thinking</span></div>
+    <p class="mt-1 line-clamp-2">Qwen3 is the latest &amp; greatest.</p>
+    <div><span class="inline-flex" title="45,203,444 downloads"><span>45M</span></span>
+    <span  class="inline-flex items-center rounded-md bg-[#ddf4ff] px-2">0.6b</span><span  class="inline-flex items-center rounded-md bg-[#ddf4ff] px-2">30b</span></div>
+  </a>
+</li>
+<li class="border-t"><a href="/library/nomic-embed-text"><p>Embeddings</p>
+<span  class="inline-flex items-center rounded-md bg-indigo-50 px-2">embedding</span></a></li></ul>
+"""
+    first, second = parse_search_html(html)
+    assert first.name == "qwen3" and first.pulls == 45_203_444
+    assert first.capabilities == ["tools", "thinking"] and first.sizes == ["0.6b", "30b"]
+    assert first.description == "Qwen3 is the latest & greatest."
+    assert second.name == "nomic-embed-text" and second.capabilities == ["embedding"]

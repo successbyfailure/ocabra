@@ -14,7 +14,7 @@ import { Dashboard } from "@/pages/Dashboard"
 // ``.then(m => ({ default: ... }))``.
 const Models = lazy(() => import("@/pages/Models").then((m) => ({ default: m.Models })))
 const ModelEditor = lazy(() => import("@/pages/ModelEditor").then((m) => ({ default: m.ModelEditor })))
-const Explore = lazy(() => import("@/pages/Explore").then((m) => ({ default: m.Explore })))
+const GetModels = lazy(() => import("@/pages/GetModels").then((m) => ({ default: m.GetModels })))
 const Playground = lazy(() => import("@/pages/Playground").then((m) => ({ default: m.Playground })))
 const Stats = lazy(() => import("@/pages/Stats").then((m) => ({ default: m.Stats })))
 const Settings = lazy(() => import("@/pages/Settings").then((m) => ({ default: m.Settings })))
@@ -24,11 +24,8 @@ const Users = lazy(() => import("@/pages/Users").then((m) => ({ default: m.Users
 const Groups = lazy(() => import("@/pages/Groups").then((m) => ({ default: m.Groups })))
 const ApiKeys = lazy(() => import("@/pages/ApiKeys").then((m) => ({ default: m.ApiKeys })))
 const Logs = lazy(() => import("@/pages/Logs").then((m) => ({ default: m.Logs })))
-const Agents = lazy(() => import("@/pages/Agents").then((m) => ({ default: m.Agents })))
-const MCPServers = lazy(() => import("@/pages/MCPServers").then((m) => ({ default: m.MCPServers })))
 const Sessions = lazy(() => import("@/pages/Sessions").then((m) => ({ default: m.Sessions })))
 const Routers = lazy(() => import("@/pages/Routers").then((m) => ({ default: m.Routers })))
-const OpenAICompat = lazy(() => import("@/pages/OpenAICompat").then((m) => ({ default: m.OpenAICompat })))
 const Profiles = lazy(() => import("@/pages/Profiles").then((m) => ({ default: m.Profiles })))
 const Services = lazy(() => import("@/pages/Services").then((m) => ({ default: m.Services })))
 const Batches = lazy(() => import("@/pages/Batches").then((m) => ({ default: m.Batches })))
@@ -90,13 +87,18 @@ export default function App() {
                     }
                   />
                   <Route
-                    path="/explore"
+                    path="/models/get"
                     element={
                       <ProtectedRoute minRole="model_manager">
-                        <Explore />
+                        <GetModels />
                       </ProtectedRoute>
                     }
                   />
+                  {/* Old addresses of pages that moved (2026-11-30). */}
+                  <Route path="/explore" element={<Navigate to="/models/get" replace />} />
+                  <Route path="/agents" element={<Navigate to="/settings?tab=agents" replace />} />
+                  <Route path="/mcp-servers" element={<Navigate to="/settings?tab=mcp" replace />} />
+                  <Route path="/openai-compat" element={<Navigate to="/settings?tab=openai-compat" replace />} />
                   <Route
                     path="/engines"
                     element={
@@ -110,22 +112,6 @@ export default function App() {
                     element={
                       <ProtectedRoute minRole="system_admin">
                         <Backends />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/agents"
-                    element={
-                      <ProtectedRoute minRole="model_manager">
-                        <Agents />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/mcp-servers"
-                    element={
-                      <ProtectedRoute minRole="model_manager">
-                        <MCPServers />
                       </ProtectedRoute>
                     }
                   />
@@ -151,14 +137,6 @@ export default function App() {
                     element={
                       <ProtectedRoute minRole="model_manager">
                         <Routers />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/openai-compat"
-                    element={
-                      <ProtectedRoute minRole="model_manager">
-                        <OpenAICompat />
                       </ProtectedRoute>
                     }
                   />

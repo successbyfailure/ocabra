@@ -34,6 +34,18 @@ export interface DownloadJob {
   startedAt: string;
   completedAt: string | null;
   kind: "install" | "update";
+  /** Notes from the automatic preconfiguration after the download (it needs
+   *  RAM, it did not fit, the memory projection was unavailable…). */
+  setupWarnings?: string[];
+}
+
+/** What this server can give one new model, per GPU and in RAM
+ *  (GET /ocabra/registry/placement-budget): the same budget the planner
+ *  uses after the download, so the install dialog judges fit the same way. */
+export interface PlacementBudget {
+  gpus: { index: number; name: string; totalMb: number; budgetMb: number }[];
+  ramTotalMb: number;
+  ramAvailableMb: number;
 }
 
 export type DownloadSource = "huggingface" | "ollama" | "bitnet";
@@ -105,6 +117,11 @@ export interface HFModelCard {
   compatibleBackends?: CompatibleBackend[];
   createdAt?: string | null;
   lastModified?: string | null;
+  /** Parameters in billions, from the Hub's metadata. */
+  parametersB?: number | null;
+  /** Weight formats in the repo ("gguf", "safetensors"). */
+  formats?: string[];
+  contextLength?: number | null;
 }
 
 export interface HFModelVariant {
@@ -129,6 +146,10 @@ export interface OllamaModelCard {
   tags: string[];
   sizeGb: number | null;
   pulls: number;
+  /** ollama.com badges: vision, tools, thinking, embedding, audio… */
+  capabilities?: string[];
+  /** Published parameter sizes ("8b", "30b", "e4b"). */
+  sizes?: string[];
   compatibleBackends?: CompatibleBackend[];
 }
 

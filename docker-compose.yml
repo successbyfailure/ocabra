@@ -621,8 +621,13 @@ services:
     # Pinned to the image running on the hub (INF-07): Caddy 2.11.2.
     image: caddy:2.11.2-alpine@sha256:fce4f15aad23222c0ac78a1220adf63bae7b94355d5ea28eee53910624acedfa
     ports:
-      - "8484:80"
+      - "${OCABRA_HTTP_PORT:-8484}:80"
       - "${SERVICES_PORTAL_PORT:-8485}:80"
+    # Proxies whose X-Forwarded-For Caddy believes (caddy/Caddyfile). Only
+    # the host itself by default; behind another reverse proxy, put its
+    # address (CIDR) here or every request looks like it came from it.
+    environment:
+      CADDY_TRUSTED_PROXIES: ${CADDY_TRUSTED_PROXIES:-127.0.0.1/32}
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./caddy/caddy_data:/data

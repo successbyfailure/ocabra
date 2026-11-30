@@ -311,6 +311,7 @@ Los presets (`runtime-presets`) son la escalera de contexto/colocación de un pe
 
 | Método | Ruta | Qué hace | Acceso |
 |---|---|---|---|
+| GET | `/ocabra/registry/placement-budget` | Memory a new model can use on this server | `model_manager` |
 | GET | `/ocabra/registry/hf` | Search HuggingFace models | `model_manager` |
 | GET | `/ocabra/registry/hf/search` | Search HuggingFace models | `model_manager` |
 | GET | `/ocabra/registry/hf/{repo_id:path}/variants` | List HuggingFace model variants | `model_manager` |

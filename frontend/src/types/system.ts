@@ -48,6 +48,8 @@ export type WSEvent =
         etaSeconds: number | null;
         status: DownloadJob["status"] | null;
         error: string | null;
+        /** Present once the job completed and the model was registered. */
+        setupWarnings?: string[];
       };
     }
   | {

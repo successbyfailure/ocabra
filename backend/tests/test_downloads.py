@@ -582,3 +582,52 @@ async def test_bonsai_2_se_registra_en_llama_cpp() -> None:
         completed_at="2026-11-09T12:04:00Z",
     )
     assert await manager._resolve_job_backend(job) == "llamacpp_mks"
+
+
+def _hf_job(**over) -> DownloadJob:
+    base = dict(
+        job_id="job-w",
+        source="huggingface",
+        model_ref="unsloth/Qwen3-30B-A3B-GGUF",
+        artifact="Qwen3-30B-A3B-Q4_K_M.gguf",
+        register_config={"backend_type": "llama_cpp", "placement": {"gpus": [0], "cpu": True}},
+        status="queued",
+        progress_pct=0.0,
+        speed_mb_s=None,
+        eta_seconds=None,
+        error=None,
+        started_at="2026-11-30T00:00:00Z",
+        completed_at=None,
+    )
+    return DownloadJob(**{**base, **over})
+
+
+@pytest.mark.asyncio
+async def test_avisos_del_alta_llegan_al_job_completado() -> None:
+    # Antes solo iban al log: un modelo que no cabía parecía bien instalado.
+    manager = DownloadManager()
+    manager._hf_registry.download = AsyncMock()
+    published: list[DownloadJob] = []
+    manager._save_and_publish = AsyncMock(side_effect=published.append)
+    manager._auto_register_model = AsyncMock(return_value=["No cabe ni con la CPU."])
+    manager._refresh_registry_metadata = AsyncMock()
+
+    await manager._execute_job(_hf_job())
+
+    assert published[-1].status == "completed"
+    assert published[-1].setup_warnings == ["No cabe ni con la CPU."]
+
+
+@pytest.mark.asyncio
+async def test_alta_avisa_si_el_backend_no_esta_instalado(monkeypatch) -> None:
+    manager = DownloadManager()
+    model_manager = SimpleNamespace(get_state=AsyncMock(return_value=None), add_model=AsyncMock())
+    manager._app = SimpleNamespace(state=SimpleNamespace(model_manager=model_manager))
+    monkeypatch.setattr(manager, "_installed_backends", lambda: {"whisper"})
+
+    warnings = await manager._auto_register_model(
+        _hf_job(register_config={"backend_type": "llama_cpp"})
+    )
+
+    model_manager.add_model.assert_awaited_once()
+    assert len(warnings) == 1 and "llama_cpp" in warnings[0] and "Backends" in warnings[0]

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react"
-import { Link as RouterLink } from "react-router"
+import { lazy, Suspense, useEffect, useState } from "react"
+import { Link as RouterLink, useSearchParams } from "react-router"
 import * as Tabs from "@radix-ui/react-tabs"
 import {
   Settings as SettingsIcon,
@@ -8,6 +8,9 @@ import {
   HardDrive,
   Sparkles,
   GitBranch,
+  Bot,
+  Plug,
+  ArrowRightLeft,
 } from "lucide-react"
 import { toast } from "sonner"
 import { SkeletonList } from "@/components/common/Skeleton"
@@ -22,7 +25,28 @@ import { PrioritySettings } from "@/components/settings/PrioritySettings"
 import { RoutingSettings } from "@/components/settings/RoutingSettings"
 import { StorageSettings } from "@/components/settings/StorageSettings"
 import { SelfUpdateSettings } from "@/components/settings/SelfUpdateSettings"
+import { useAuthStore } from "@/stores/authStore"
 import type { GPUState, LocalModel, ServerConfig } from "@/types"
+
+// Whole pages that live here as tabs since 2026-11-30 (they had their own
+// menu entries); loaded only when their tab is opened.
+const Agents = lazy(() => import("@/pages/Agents").then((m) => ({ default: m.Agents })))
+const MCPServers = lazy(() => import("@/pages/MCPServers").then((m) => ({ default: m.MCPServers })))
+const OpenAICompat = lazy(() => import("@/pages/OpenAICompat").then((m) => ({ default: m.OpenAICompat })))
+
+const TABS = [
+  "general",
+  "gpus",
+  "backends",
+  "storage",
+  "generation",
+  "routing",
+  "agents",
+  "mcp",
+  "openai-compat",
+] as const
+type SettingsTab = (typeof TABS)[number]
+const MANAGER_TABS: SettingsTab[] = ["agents", "mcp", "openai-compat"]
 
 const EMPTY_CONFIG: ServerConfig = {
   defaultGpuIndex: 0,
@@ -111,6 +135,15 @@ const TAB_TRIGGER =
   "inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-t-md transition-colors text-muted-foreground hover:text-foreground data-[state=active]:text-foreground data-[state=active]:border-b-2 data-[state=active]:border-primary data-[state=active]:bg-transparent"
 
 export function Settings() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const isManager = useAuthStore((s) => s.hasRole("model_manager"))
+  const requested = searchParams.get("tab") as SettingsTab | null
+  const tab: SettingsTab =
+    requested && TABS.includes(requested) && (isManager || !MANAGER_TABS.includes(requested))
+      ? requested
+      : "general"
+  const setTab = (next: string) =>
+    setSearchParams(next === "general" ? {} : { tab: next }, { replace: true })
   const [loading, setLoading] = useState(true)
   const [config, setConfig] = useState<ServerConfig>(EMPTY_CONFIG)
   const [gpus, setGpus] = useState<GPUState[]>([])
@@ -176,13 +209,15 @@ export function Settings() {
     <div className="space-y-4 pb-6">
       <div>
         <h1 className="text-2xl font-semibold">Settings</h1>
-        <p className="text-muted-foreground">Configuracion general, GPU, storage y schedules.</p>
+        <p className="text-muted-foreground">
+          Configuración general, GPUs, almacenamiento, routing, agentes, servidores MCP y compatibilidad OpenAI.
+        </p>
       </div>
 
       {loading ? (
         <SkeletonList count={5} className="h-40" />
       ) : (
-        <Tabs.Root defaultValue="general">
+        <Tabs.Root value={tab} onValueChange={setTab}>
           <Tabs.List className="flex gap-1 border-b border-border mb-4 overflow-x-auto flex-nowrap whitespace-nowrap">
             <Tabs.Trigger value="general" className={TAB_TRIGGER}>
               <SettingsIcon size={14} />
@@ -208,6 +243,22 @@ export function Settings() {
               <GitBranch size={14} />
               Routing & Sessions
             </Tabs.Trigger>
+            {isManager && (
+              <>
+                <Tabs.Trigger value="agents" className={TAB_TRIGGER}>
+                  <Bot size={14} />
+                  Agents
+                </Tabs.Trigger>
+                <Tabs.Trigger value="mcp" className={TAB_TRIGGER}>
+                  <Plug size={14} />
+                  MCP Servers
+                </Tabs.Trigger>
+                <Tabs.Trigger value="openai-compat" className={TAB_TRIGGER}>
+                  <ArrowRightLeft size={14} />
+                  OpenAI Compat
+                </Tabs.Trigger>
+              </>
+            )}
           </Tabs.List>
 
           <Tabs.Content value="general">
@@ -257,6 +308,14 @@ export function Settings() {
               <PrioritySettings config={config} onSave={savePatch} />
             </div>
           </Tabs.Content>
+
+          {isManager && (
+            <Suspense fallback={<SkeletonList count={3} className="h-24" />}>
+              <Tabs.Content value="agents">{tab === "agents" && <Agents />}</Tabs.Content>
+              <Tabs.Content value="mcp">{tab === "mcp" && <MCPServers />}</Tabs.Content>
+              <Tabs.Content value="openai-compat">{tab === "openai-compat" && <OpenAICompat />}</Tabs.Content>
+            </Suspense>
+          )}
         </Tabs.Root>
       )}
     </div>

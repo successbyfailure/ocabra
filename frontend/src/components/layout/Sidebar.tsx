@@ -2,7 +2,6 @@ import { NavLink } from "react-router"
 import {
   LayoutDashboard,
   Boxes,
-  Search,
   MessageSquare,
   BarChart2,
   ScrollText,
@@ -14,14 +13,11 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Package,
-  Sparkles,
-  Plug,
+  Download,
   Radio,
   GitBranch,
-  Layers3,
   Wand2,
   ListChecks,
-  ArrowRightLeft,
   Network,
   BarChart3,
 } from "lucide-react"
@@ -49,18 +45,18 @@ interface NavItem {
   icon: React.ElementType
   minRole?: "model_manager" | "system_admin"
   external?: boolean
+  /** Only active on this exact path (Models must not light up on /models/get). */
+  end?: boolean
+  /** Shown indented under the item above it. */
+  child?: boolean
 }
 
 const NAV_ITEMS: NavItem[] = [
   { to: "/dashboard", label: "Dashboard",  icon: LayoutDashboard },
-  { to: "/models",    label: "Models",     icon: Boxes },
+  { to: "/models",    label: "Models",     icon: Boxes,          end: true },
+  { to: "/models/get", label: "Get models", icon: Download,      minRole: "model_manager", child: true },
   { to: "/services",  label: "Services",   icon: Wand2 },
-  { to: "/agents",    label: "Agents",     icon: Sparkles,       minRole: "model_manager" },
-  { to: "/mcp-servers", label: "MCP Servers", icon: Plug,        minRole: "model_manager" },
-  { to: "/profiles",  label: "Profiles",    icon: Layers3,        minRole: "model_manager" },
   { to: "/routers",   label: "Routers",    icon: GitBranch,      minRole: "model_manager" },
-  { to: "/openai-compat", label: "OpenAI Compat", icon: ArrowRightLeft, minRole: "model_manager" },
-  { to: "/explore",   label: "Explore",    icon: Search,         minRole: "model_manager" },
   { to: "/playground",label: "Playground", icon: MessageSquare },
   { to: "/batches",   label: "Lotes",      icon: ListChecks,     minRole: "model_manager" },
   { to: "/benchmarks", label: "Benchmarks", icon: BarChart3,     minRole: "model_manager" },
@@ -88,7 +84,7 @@ function NavItemLink({
   collapsed: boolean
   onClose: () => void
 }) {
-  const { to, label, icon: Icon, external } = item
+  const { to, label, icon: Icon, external, end, child } = item
 
   const link = external ? (
     <a
@@ -107,11 +103,12 @@ function NavItemLink({
   ) : (
     <NavLink
       to={to}
+      end={end}
       onClick={onClose}
       className={({ isActive }) =>
         clsx(
           "flex items-center gap-3 rounded-md text-sm font-medium transition-colors",
-          collapsed ? "justify-center px-2 py-2" : "px-3 py-2",
+          collapsed ? "justify-center px-2 py-2" : child ? "py-1.5 pl-9 pr-3 text-[13px]" : "px-3 py-2",
           isActive
             ? "bg-primary/10 text-primary"
             : "text-muted-foreground hover:bg-muted hover:text-foreground",

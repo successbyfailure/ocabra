@@ -106,6 +106,60 @@ def test_solo_cpu():
     assert rung.gpus == [] and rung.placement == {"gpu_layers": 0}
 
 
+class _NoFit:
+    """Backend sin llama-fit-params: ninguna proyección."""
+
+    async def project_memory(self, model_id, gpus, extra):
+        return None
+
+
+def _with_ram(available_mb):
+    return patch(
+        "ocabra.core.host_memory.read_host_memory",
+        return_value={"total_mb": available_mb * 2, "available_mb": available_mb},
+    )
+
+
+def test_sin_proyeccion_lo_dice_en_vez_de_no_cabe():
+    plan = _plan(RTX, _NoFit(), [0, 1], True)
+    assert not plan.rungs and not plan.needs_cpu
+    assert plan.warnings == [au.PROJECTION_UNAVAILABLE]
+
+
+def test_offload_no_pasa_de_la_ram_libre():
+    # 15 GB de MoE en una 1660: hace falta dejar ~13 GB de expertos en RAM.
+    backend = _Backend(weights=15000, kv_per_1k=20, compute=500, expert=450)
+    with _with_ram(4000):
+        plan = _plan([(0, "GTX 1660", 4500)], backend, [0], True)
+    assert not plan.rungs
+    assert any("RAM libre" in w for w in plan.warnings)
+    with _with_ram(64000):
+        plan = _plan([(0, "GTX 1660", 4500)], backend, [0], True)
+    assert plan.rungs and plan.rungs[0].host_mb <= 64000
+
+
+def test_cabe_justo_en_la_gpu_con_cpu_anade_peldano_en_ram():
+    # Cabe en la 3060 solo con contexto corto: con la CPU marcada, además un
+    # peldaño con expertos en RAM que llega a 32k.
+    backend = _Backend(weights=9000, kv_per_1k=150, compute=500, expert=300)
+    with _with_ram(64000):
+        sin_cpu = _plan([(0, "NVIDIA GeForce RTX 3060", 11000)], backend, [0], False)
+        con_cpu = _plan([(0, "NVIDIA GeForce RTX 3060", 11000)], backend, [0], True)
+    assert [r.key for r in sin_cpu.rungs] == ["normal"]
+    assert sin_cpu.rungs[0].context < au.TARGET_CONTEXT
+    assert [r.key for r in con_cpu.rungs] == ["normal", "ram"]
+    ram = con_cpu.rungs[1]
+    assert ram.context >= au.TARGET_CONTEXT and ram.placement["n_cpu_moe"]
+    assert ram.label.startswith("3060 ·") and ram.label.endswith("RAM")
+
+
+def test_etiquetas_de_gpu():
+    assert au._gpu_label("NVIDIA GeForce RTX 4060 Laptop GPU") == "4060"
+    assert au._gpu_label("NVIDIA GeForce RTX 3090 Ti") == "3090 Ti"
+    assert au._gpu_label("NVIDIA H100 80GB HBM3") == "H100"
+    assert au._multi_label([0, 1, 2]) == "3 GPU"
+
+
 @pytest.mark.asyncio
 async def test_presupuesto_cuenta_como_el_planificador_con_todo_ocabra_fuera():
     # Mapache: dos encoders de oCabra cargados con PIDs del host distintos de
@@ -236,3 +290,13 @@ def test_la_ram_se_mide_contra_la_libre_y_mlock_bloquea_el_fichero():
         plan = au.SetupPlan(rungs=[rung])
         au.warn_ram(plan, mlock=True, model_file_mb=17900)
     assert plan.warnings and "mlock" in plan.warnings[0] and "14.2 GB" in plan.warnings[0]
+
+
+def test_gpu_por_defecto_inexistente_cae_en_la_de_mas_vram():
+    from ocabra.core.gpu_manager import pick_default_gpu_index
+
+    assert pick_default_gpu_index(1, {0: 12288}) == 0  # una sola GPU
+    assert pick_default_gpu_index(1, {0: 12288, 1: 24576}) == 1  # existe: se respeta
+    assert pick_default_gpu_index(0, {0: 12288, 1: 24576}) == 0
+    assert pick_default_gpu_index(5, {0: 12288, 1: 24576, 2: 24576}) == 1
+    assert pick_default_gpu_index(1, {}) is None

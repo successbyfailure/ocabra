@@ -74,6 +74,7 @@ export function DownloadQueue({ jobs: jobsProp, onCancel: onCancelProp }: Downlo
             etaSeconds?: number
             status?: DownloadJob["status"]
             error?: string
+            setup_warnings?: string[]
           }
           const pct = Number(payload.progress_pct ?? payload.progressPct ?? 0)
           updateJob(job.jobId, {
@@ -83,6 +84,9 @@ export function DownloadQueue({ jobs: jobsProp, onCancel: onCancelProp }: Downlo
             status: payload.status ?? (pct >= 100 ? "completed" : "downloading"),
             error: payload.error ?? null,
             completedAt: pct >= 100 ? new Date().toISOString() : null,
+            ...(Array.isArray(payload.setup_warnings)
+              ? { setupWarnings: payload.setup_warnings.map(String) }
+              : {}),
           })
         } catch {
           // ignore malformed SSE payloads
@@ -186,6 +190,15 @@ export function DownloadQueue({ jobs: jobsProp, onCancel: onCancelProp }: Downlo
                   </span>
                 </div>
                 {job.error && <p className="mt-1 text-xs text-red-300">{job.error}</p>}
+                {(job.setupWarnings ?? []).map((warning) => (
+                  <p
+                    key={warning}
+                    className="mt-1 text-xs text-amber-300"
+                    data-testid="download-setup-warning"
+                  >
+                    {warning}
+                  </p>
+                ))}
               </div>
             )
           })}

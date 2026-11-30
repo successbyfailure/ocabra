@@ -1,11 +1,12 @@
 {
     admin off
-    # openresty (10.0.8.5) sits in front of Caddy and appends the real client
-    # address to X-Forwarded-For. Trusting it lets Caddy work out the client IP
-    # ({client_ip}, read right to left so a forged leading entry is ignored);
-    # without this every request looked like it came from 10.0.8.5.
+    # A reverse proxy in front of Caddy (openresty on 10.0.8.5 at the hub)
+    # appends the real client address to X-Forwarded-For. Trusting it lets
+    # Caddy work out the client IP ({client_ip}, read right to left so a forged
+    # leading entry is ignored); without this every request looks like it came
+    # from the proxy. CADDY_TRUSTED_PROXIES in .env: space-separated CIDRs.
     servers {
-        trusted_proxies static 10.0.8.5/32
+        trusted_proxies static {$CADDY_TRUSTED_PROXIES:127.0.0.1/32}
         trusted_proxies_strict
     }
 }

@@ -97,6 +97,9 @@ export function normalizeEvent(rawEvent: unknown): WSEvent | null {
           etaSeconds: num(data.eta_seconds ?? data.etaSeconds),
           status: (data.status as DownloadJob["status"] | undefined) ?? null,
           error: (data.error as string | null | undefined) ?? null,
+          ...(Array.isArray(data.setup_warnings)
+            ? { setupWarnings: (data.setup_warnings as unknown[]).map(String) }
+            : {}),
         },
       }
     }
@@ -253,6 +256,7 @@ export function useWebSocket() {
               etaSeconds: event.data.etaSeconds,
               status: event.data.status ?? (event.data.pct >= 100 ? "completed" : "downloading"),
               error: event.data.error,
+              ...(event.data.setupWarnings ? { setupWarnings: event.data.setupWarnings } : {}),
             })
           } else if (event.type === "service_event") {
             updateService(event.data.serviceId, event.data.service)

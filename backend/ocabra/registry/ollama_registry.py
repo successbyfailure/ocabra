@@ -4,6 +4,7 @@ import re
 import tempfile
 import time
 from collections.abc import Callable
+from html import unescape
 from pathlib import Path
 
 import httpx
@@ -15,10 +16,71 @@ logger = logging.getLogger(__name__)
 
 # Known popular models as fallback when the registry is unreachable
 _FALLBACK_MODELS = [
-    "llama3.3", "llama3.2", "llama3.1", "gemma3", "qwen2.5",
-    "deepseek-r1", "mistral", "phi4", "phi4-mini", "llava",
-    "nomic-embed-text", "mxbai-embed-large", "codellama",
+    "llama3.3",
+    "llama3.2",
+    "llama3.1",
+    "gemma3",
+    "qwen2.5",
+    "deepseek-r1",
+    "mistral",
+    "phi4",
+    "phi4-mini",
+    "llava",
+    "nomic-embed-text",
+    "mxbai-embed-large",
+    "codellama",
 ]
+
+
+_SEARCH_ITEM_RE = re.compile(r"<li\b[^>]*>(.*?)</li>", re.S)
+_SEARCH_NAME_RE = re.compile(r'href="/library/([a-zA-Z0-9._-]+)"')
+_SEARCH_DESC_RE = re.compile(r"<p\b[^>]*>(.*?)</p>", re.S)
+_SEARCH_PULLS_RE = re.compile(r'title="([\d,.]+) downloads"')
+_SEARCH_BADGE_RE = re.compile(r'<span\s+class="([^"]*rounded-md[^"]*)">([^<]+)</span>')
+_PARAM_SIZE_RE = re.compile(r"^(?:e?\d+(?:\.\d+)?[mbt]|\d+x\d+(?:\.\d+)?b)$", re.I)
+
+
+def parse_search_html(html: str) -> list[OllamaModelCard]:
+    """Cards from ollama.com/search: name, description, capability badges
+    (indigo: ``vision``, ``tools``…), parameter-size badges (``8b``) and the
+    download count. Only the names were read before, so every card came
+    back with no description, sizes or capabilities to filter by."""
+    cards: list[OllamaModelCard] = []
+    seen: set[str] = set()
+    for block in _SEARCH_ITEM_RE.findall(html):
+        name_match = _SEARCH_NAME_RE.search(block)
+        if not name_match or name_match.group(1) in seen:
+            continue
+        name = name_match.group(1)
+        seen.add(name)
+        desc_match = _SEARCH_DESC_RE.search(block)
+        description = (
+            unescape(re.sub(r"<[^>]+>", "", desc_match.group(1))).strip() if desc_match else ""
+        )
+        pulls_match = _SEARCH_PULLS_RE.search(block)
+        pulls = int(re.sub(r"[^\d]", "", pulls_match.group(1)) or 0) if pulls_match else 0
+        capabilities: list[str] = []
+        sizes: list[str] = []
+        for _cls, text in _SEARCH_BADGE_RE.findall(block):
+            label = unescape(text).strip().lower()
+            if not label:
+                continue
+            if _PARAM_SIZE_RE.match(label):
+                sizes.append(label)
+            elif label not in capabilities:
+                capabilities.append(label)
+        cards.append(
+            OllamaModelCard(
+                name=name,
+                description=description,
+                tags=[*capabilities, *sizes],
+                size_gb=None,
+                pulls=pulls,
+                capabilities=capabilities,
+                sizes=sizes,
+            )
+        )
+    return cards
 
 
 class OllamaRegistry:
@@ -49,27 +111,24 @@ class OllamaRegistry:
         except Exception as e:
             logger.warning("ollama_search_unavailable: %s — returning fallback list", e)
             names = [n for n in _FALLBACK_MODELS if not query or query.lower() in n]
-            return [OllamaModelCard(name=n, description="", tags=[], size_gb=None, pulls=0) for n in names]
+            return [
+                OllamaModelCard(name=n, description="", tags=[], size_gb=None, pulls=0)
+                for n in names
+            ]
 
-        names = list(dict.fromkeys(self._LIBRARY_RE.findall(html)))
-        if query:
-            q = query.lower()
-            names = [name for name in names if q in name.lower()]
-        if not names:
-            names = [n for n in _FALLBACK_MODELS if not query or query.lower() in n]
-
-        cards: list[OllamaModelCard] = []
-        for name in names[:80]:
-            cards.append(
-                OllamaModelCard(
-                    name=name,
-                    description="",
-                    tags=[],
-                    size_gb=None,
-                    pulls=0,
-                )
-            )
-        return cards
+        cards = parse_search_html(html)
+        if not cards:
+            names = list(dict.fromkeys(self._LIBRARY_RE.findall(html)))
+            if query:
+                q = query.lower()
+                names = [name for name in names if q in name.lower()]
+            if not names:
+                names = [n for n in _FALLBACK_MODELS if not query or query.lower() in n]
+            cards = [
+                OllamaModelCard(name=n, description="", tags=[], size_gb=None, pulls=0)
+                for n in names
+            ]
+        return cards[:80]
 
     async def get_variants(self, model_name: str) -> list[OllamaModelVariant]:
         model_name = model_name.strip().lower()
@@ -88,8 +147,8 @@ class OllamaRegistry:
                 continue
 
             idx = match.start()
-            after_window = html[idx: min(len(html), idx + 1600)]
-            around_window = html[max(0, idx - 1200): min(len(html), idx + 1800)]
+            after_window = html[idx : min(len(html), idx + 1600)]
+            around_window = html[max(0, idx - 1200) : min(len(html), idx + 1800)]
             plain_after = self._to_plain_text(after_window)
             plain_around = self._to_plain_text(around_window)
             plain = plain_after or plain_around
@@ -97,9 +156,13 @@ class OllamaRegistry:
                 continue
 
             size_gb = self._extract_size_gb(plain_after) or self._extract_size_gb(plain_around)
-            context_window = self._extract_context_window(plain_after) or self._extract_context_window(plain_around)
+            context_window = self._extract_context_window(
+                plain_after
+            ) or self._extract_context_window(plain_around)
             modality = self._extract_modality(plain_after) or self._extract_modality(plain_around)
-            updated_hint = self._extract_updated_hint(plain_after) or self._extract_updated_hint(plain_around)
+            updated_hint = self._extract_updated_hint(plain_after) or self._extract_updated_hint(
+                plain_around
+            )
 
             tag = full_name.split(":", 1)[1]
             parameter_size = self._extract_parameter_size(tag)
@@ -185,7 +248,28 @@ class OllamaRegistry:
 
     def _extract_quantization(self, tag: str) -> str | None:
         low = tag.lower()
-        for token in ("q2_k", "q3_k_s", "q3_k_m", "q3_k_l", "q4_0", "q4_1", "q4_k_s", "q4_k_m", "q5_0", "q5_1", "q5_k_s", "q5_k_m", "q6_k", "q8_0", "iq2", "iq3", "iq4", "bf16", "fp16", "qat"):
+        for token in (
+            "q2_k",
+            "q3_k_s",
+            "q3_k_m",
+            "q3_k_l",
+            "q4_0",
+            "q4_1",
+            "q4_k_s",
+            "q4_k_m",
+            "q5_0",
+            "q5_1",
+            "q5_k_s",
+            "q5_k_m",
+            "q6_k",
+            "q8_0",
+            "iq2",
+            "iq3",
+            "iq4",
+            "bf16",
+            "fp16",
+            "qat",
+        ):
             if token in low:
                 return token.upper()
         return None

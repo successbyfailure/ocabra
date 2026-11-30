@@ -20,7 +20,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/profiles": "Profiles",
   "/routers": "Routers",
   "/engines": "Engines",
-  "/explore": "Explore",
+  "/models/get": "Get models",
   "/playground": "Playground",
   "/stats": "Stats",
   "/logs": "Logs",

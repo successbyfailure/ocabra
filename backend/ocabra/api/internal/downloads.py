@@ -375,7 +375,9 @@ class DownloadManager:
             # Auto-registration belongs only to first-time installs; running it
             # here created duplicate logical models/backends on update-all.
             if downloading.kind == "install" and downloading.register:
-                await self._auto_register_model(downloading)
+                warnings = await self._auto_register_model(downloading)
+                if warnings:
+                    completed = completed.model_copy(update={"setup_warnings": warnings})
             await self._save_and_publish(completed)
             if downloading.register:
                 await self._refresh_registry_metadata(downloading)
@@ -398,10 +400,15 @@ class DownloadManager:
         finally:
             self._active_cancel_flags.pop(job.job_id, None)
 
-    async def _auto_register_model(self, job: DownloadJob) -> None:
-        """Register downloaded model in the model manager if not already configured."""
+    async def _auto_register_model(self, job: DownloadJob) -> list[str]:
+        """Register downloaded model in the model manager if not already configured.
+
+        Returns what the user should know about the result (backend not
+        installed, presets that could not be planned…), shown on the job.
+        """
+        warnings: list[str] = []
         if not self._app:
-            return
+            return warnings
         try:
             mm = self._app.state.model_manager
             backend_model_id = self._job_model_id(job)
@@ -411,7 +418,13 @@ class DownloadManager:
             model_id = build_model_ref(backend_type, model_key)
             existing = await mm.get_state(model_id)
             if existing:
-                return
+                return warnings
+            installed = self._installed_backends()
+            if installed is not None and backend_type not in installed | {"ollama"}:
+                warnings.append(
+                    f"El backend «{backend_type}» no está instalado: el modelo queda "
+                    "registrado pero no cargará hasta que lo instales en Backends."
+                )
             artifact = None
             if job.source == "ollama" and backend_type != "ollama":
                 # An Ollama pull served by llama.cpp: read the tag's blob through
@@ -481,7 +494,7 @@ class DownloadManager:
             profile_registry = getattr(self._app.state, "profile_registry", None)
             if profile_registry is not None:
                 await profile_registry.on_model_added(model_id)
-                await self._auto_setup(model_id, register_config, profile_registry)
+                warnings.extend(await self._auto_setup(model_id, register_config, profile_registry))
                 # Extra deployments of the same file (e.g. the Ollama copy of a
                 # pull served by llama.cpp, or upstream llama.cpp next to the fork).
                 from ocabra.core import model_deployments as md
@@ -513,27 +526,34 @@ class DownloadManager:
                 model_ref=job.model_ref,
                 exc_info=True,
             )
+            warnings.append(
+                "La descarga terminó pero no se pudo dar de alta el modelo; "
+                "regístralo a mano desde Modelos locales (detalles en el log de la api)."
+            )
+        return warnings
 
-    async def _auto_setup(self, model_id: str, register_config: dict, registry: Any) -> None:
+    async def _auto_setup(self, model_id: str, register_config: dict, registry: Any) -> list[str]:
         """Presets for the devices chosen at download (``register_config.placement``:
         ``{"gpus": [...], "cpu": bool}``), planned from llama.cpp's projection.
 
         Best effort: without a placement, for non-llama.cpp models or on any
-        failure the model keeps the default ``normal`` preset.
+        failure the model keeps the default ``normal`` preset. Returns the
+        plan's warnings (they used to go only to the log: a model that needed
+        the CPU, or more RAM, looked like a clean install and failed to load).
         """
         placement = _rc_get(register_config, "placement")
         if not isinstance(placement, dict):
-            return
+            return []
         try:
             from ocabra.core.auto_setup import apply_setup, plan_setup
 
             mm = self._app.state.model_manager
             state = await mm.get_state(model_id)
             if state is None or not is_llama_cpp_family(state.backend_type):
-                return
+                return []
             backend = await self._app.state.worker_pool.get_backend(state.backend_type)
             if not callable(getattr(backend, "project_memory", None)):
-                return
+                return []
             plan = await plan_setup(
                 mm,
                 backend,
@@ -549,8 +569,13 @@ class DownloadManager:
                 logger.warning(
                     "download_auto_setup_warnings", model_id=model_id, warnings=plan.warnings
                 )
+            return list(plan.warnings)
         except Exception:  # noqa: BLE001 — the model is registered and usable anyway
             logger.warning("download_auto_setup_failed", model_id=model_id, exc_info=True)
+            return [
+                "No se pudieron calcular los peldaños de contexto; usa «Configurar "
+                "automáticamente» en el editor del modelo."
+            ]
 
     async def _resolve_job_backend(self, job: DownloadJob) -> str:
         """Backend a finished download is registered under.

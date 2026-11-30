@@ -17,7 +17,9 @@ export function DownloadsIndicator() {
   const visible = useMemo(() => visibleDownloadJobs(jobs), [jobs])
   const active = visible.filter((j) => j.status === "queued" || j.status === "downloading")
   const failed = visible.filter((j) => j.status === "failed")
-  if (active.length === 0 && failed.length === 0) return null
+  // Finished but with something to fix (backend missing, did not fit…).
+  const warned = visible.filter((j) => j.status === "completed" && (j.setupWarnings?.length ?? 0) > 0)
+  if (active.length === 0 && failed.length === 0 && warned.length === 0) return null
 
   const downloading = active.filter((j) => j.status === "downloading")
   const avg = downloading.length
@@ -26,7 +28,9 @@ export function DownloadsIndicator() {
   const label =
     active.length > 0
       ? `${active.length} descarga${active.length === 1 ? "" : "s"}${downloading.length > 0 ? ` · ${avg.toFixed(0)}%` : ""}`
-      : `${failed.length} fallida${failed.length === 1 ? "" : "s"}`
+      : failed.length > 0
+        ? `${failed.length} fallida${failed.length === 1 ? "" : "s"}`
+        : `${warned.length} con aviso${warned.length === 1 ? "" : "s"}`
 
   return (
     <button
@@ -38,7 +42,9 @@ export function DownloadsIndicator() {
       className={`hidden items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors sm:inline-flex ${
         active.length > 0
           ? "bg-blue-500/15 text-blue-300 hover:bg-blue-500/25"
-          : "bg-red-500/15 text-red-300 hover:bg-red-500/25"
+          : failed.length > 0
+            ? "bg-red-500/15 text-red-300 hover:bg-red-500/25"
+            : "bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
       }`}
     >
       {active.length > 0 ? <Download size={11} className="animate-pulse" /> : <AlertTriangle size={11} />}

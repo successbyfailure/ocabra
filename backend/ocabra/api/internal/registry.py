@@ -95,6 +95,65 @@ _local_scanner = LocalScanner()
 _bitnet_registry = BitnetRegistry()
 
 
+class PlacementBudgetGpu(BaseModel):
+    index: int
+    name: str
+    total_mb: int
+    budget_mb: int
+
+
+class PlacementBudget(BaseModel):
+    gpus: list[PlacementBudgetGpu]
+    ram_total_mb: int
+    ram_available_mb: int
+
+
+@router.get(
+    "/registry/placement-budget",
+    response_model=PlacementBudget,
+    summary="Memory a new model can use on this server",
+)
+async def get_placement_budget(
+    request: Request,
+    _user: UserContext = Depends(require_role("model_manager")),
+) -> PlacementBudget:
+    """What one new model can get on each GPU and in RAM, before downloading it.
+
+    Uses the same budgets the automatic preconfiguration plans with after a
+    download (``core.auto_setup.gpu_budgets``): free VRAM if every oCabra model
+    were evicted, minus memory of other processes (a desktop), the scheduler
+    buffer and the eviction threshold. So the install dialog's «fits / needs
+    RAM / too big» agrees with the presets the server will write.
+
+    Returns:
+        ``gpus``: ``[{index, name, total_mb, budget_mb}]`` (biggest budget
+        first; empty without GPUs); ``ram_total_mb`` and ``ram_available_mb``
+        (MemAvailable minus the safety margin; 0 when unknown).
+    """
+    from ocabra.core import host_memory
+    from ocabra.core.auto_setup import gpu_budgets
+
+    gpus: list[PlacementBudgetGpu] = []
+    mm = getattr(request.app.state, "model_manager", None)
+    gm = getattr(mm, "_gpu_manager", None)
+    if gm is not None:
+        indices = [int(getattr(g, "index", 0)) for g in await gm.get_all_states()]
+        gpus = [
+            PlacementBudgetGpu(
+                index=b.index, name=b.name, total_mb=b.total_mb, budget_mb=b.budget_mb
+            )
+            for b in await gpu_budgets(mm, indices)
+        ]
+    mem = host_memory.read_host_memory() or {}
+    return PlacementBudget(
+        gpus=gpus,
+        ram_total_mb=int(mem.get("total_mb") or 0),
+        ram_available_mb=max(0, int(mem.get("available_mb") or 0) - host_memory.RAM_MARGIN_MB)
+        if mem
+        else 0,
+    )
+
+
 @router.get(
     "/registry/hf/search", response_model=list[HFModelCard], summary="Search HuggingFace models"
 )

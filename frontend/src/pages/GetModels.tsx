@@ -1,14 +1,34 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { Link } from "react-router"
 import * as Dialog from "@radix-ui/react-dialog"
-import * as Tabs from "@radix-ui/react-tabs"
 import { ChevronDown, ChevronRight, Search, X } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
-import { HFModelCard } from "@/components/explore/HFModelCard"
-import { DevicePlacementPicker, assessPlacement } from "@/components/explore/DevicePlacementPicker"
-import { OllamaModelCard } from "@/components/explore/OllamaModelCard"
-import { SearchFilters } from "@/components/explore/SearchFilters"
+import {
+  DevicePlacementPicker,
+  VARIANT_FIT_LABEL,
+  assessPlacement,
+  pickBestVariant,
+  variantFit,
+} from "@/components/explore/DevicePlacementPicker"
+import { ModelResultCard } from "@/components/explore/ModelResultCard"
 import { BackendIcons, backendLabel, compatibleToItems } from "@/components/models/BackendIcons"
+import {
+  EMPTY_FILTERS,
+  HF_TASKS_BY_KIND,
+  KIND_LABELS,
+  OLLAMA_KINDS,
+  SIZE_LABELS,
+  applyFilters,
+  backendsIn,
+  fromHF,
+  fromOllama,
+  type FitFilter,
+  type ModelKind,
+  type SearchFilterState,
+  type SearchResult,
+  type SizeFilter,
+} from "@/lib/modelSearch"
 import { getProbeOverrideHint, getProbeStatusLabel } from "@/lib/vllmProbe"
 import { useDownloadStore } from "@/stores/downloadStore"
 import { useGpuStore } from "@/stores/gpuStore"
@@ -21,6 +41,7 @@ import type {
   LoadPolicy,
   OllamaModelCard as OllamaCardType,
   OllamaModelVariant,
+  PlacementBudget,
   VLLMConfig,
 } from "@/types"
 
@@ -201,51 +222,151 @@ function toRecipeRegisterConfig(
   }
 }
 
-export function Explore() {
-  const [activeTab, setActiveTab] = useState<"hf" | "bitnet" | "ollama">("hf")
-  const [query, setQuery] = useState("mistral")
+type SourceFilter = "all" | "huggingface" | "ollama"
+
+const LLAMA_FAMILY: BackendType[] = ["llamacpp_mks", "llama_cpp"]
+const SUGGESTIONS = ["qwen3", "gemma", "llama", "mistral", "gpt-oss", "bge", "whisper", "flux"]
+
+/** Ollama tags that are a size of the family ("8b", "latest"), not one of its
+ *  quantizations ("8b-q8_0", "8b-fp16"): what the dialog chooses among. */
+function isPlainOllamaTag(tag: string): boolean {
+  return !/-(q\d|iq\d|fp\d|bf16|f16|f32)/i.test(tag)
+}
+
+function HardwareStrip({
+  gpus,
+  budget,
+}: {
+  gpus: { index: number; name: string; totalVramMb: number }[]
+  budget: PlacementBudget | null
+}) {
+  if (gpus.length === 0 && !budget) return null
+  const gb = (mb: number) => `${(mb / 1024).toFixed(mb < 10240 ? 1 : 0)} GB`
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-border bg-card/60 px-3 py-2 text-xs text-muted-foreground"
+      data-testid="hardware-strip"
+    >
+      <span className="font-medium text-foreground">Este servidor</span>
+      {gpus.map((g) => {
+        const free = budget?.gpus.find((b) => b.index === g.index)?.budgetMb
+        return (
+          <span key={g.index}>
+            GPU {g.index} · {g.name.replace(/^NVIDIA (GeForce )?/, "")} · {gb(g.totalVramMb)}
+            {free != null && <span className="text-emerald-400"> ({gb(free)} para un modelo)</span>}
+          </span>
+        )
+      })}
+      {gpus.length === 0 && <span>Sin GPU: los modelos irán a la RAM (lento)</span>}
+      {budget && budget.ramTotalMb > 0 && (
+        <span>
+          RAM · {gb(budget.ramTotalMb)}
+          <span className="text-emerald-400"> ({gb(budget.ramAvailableMb)} libres)</span>
+        </span>
+      )}
+    </div>
+  )
+}
+
+function FilterSelect<T extends string>({
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  label: string
+  value: T
+  onChange: (value: T) => void
+  options: { value: T; label: string }[]
+}) {
+  return (
+    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+      {label}
+      <select
+        aria-label={label}
+        value={value}
+        onChange={(event) => onChange(event.target.value as T)}
+        className="rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
+      >
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
+export function GetModels() {
+  const [query, setQuery] = useState("")
   const [debouncedQuery, setDebouncedQuery] = useState(query)
-  const [taskFilter, setTaskFilter] = useState("")
-  const [sizeFilter, setSizeFilter] = useState("")
-  const [gatedFilter, setGatedFilter] = useState("")
+  const [source, setSource] = useState<SourceFilter>("all")
+  const [filters, setFilters] = useState<SearchFilterState>(EMPTY_FILTERS)
   const [hfResults, setHfResults] = useState<HFCardType[]>([])
   const [ollamaResults, setOllamaResults] = useState<OllamaCardType[]>([])
-  const [bitnetResults, setBitnetResults] = useState<HFCardType[]>([])
   const [loading, setLoading] = useState(false)
+  const [budget, setBudget] = useState<PlacementBudget | null>(null)
   const [installTarget, setInstallTarget] = useState<InstallTarget | null>(null)
   const [selectedBackendType, setSelectedBackendType] = useState<BackendType | "">("")
   const [ollamaVariants, setOllamaVariants] = useState<OllamaModelVariant[]>([])
   const [hfVariants, setHfVariants] = useState<HFModelVariant[]>([])
   const [selectedHFVariantId, setSelectedHFVariantId] = useState("")
-  const [bitnetVariants, setBitnetVariants] = useState<HFModelVariant[]>([])
-  const [selectedBitnetVariantId, setSelectedBitnetVariantId] = useState("")
   const [selectedVariant, setSelectedVariant] = useState("")
   const [variantLoading, setVariantLoading] = useState(false)
-  const [targetDir, setTargetDir] = useState("/models")
   const [loadPolicy, setLoadPolicy] = useState<LoadPolicy>("on_demand")
   // Devices for a llama.cpp deployment (null = every GPU). The server plans
   // the presets from llama.cpp's projection once the file is downloaded.
   const gpus = useGpuStore((state) => state.gpus)
   const [placeGpus, setPlaceGpus] = useState<number[] | null>(null)
   const [placeCpu, setPlaceCpu] = useState(false)
+  // CPU ticked by the dialog itself (the model only fits with RAM), not by
+  // the user: undone if a smaller variant is chosen; a user's click wins.
+  const [cpuAuto, setCpuAuto] = useState(false)
+  const [cpuTouched, setCpuTouched] = useState(false)
   const [modelKey, setModelKey] = useState("")
   const [deployBackends, setDeployBackends] = useState<BackendType[]>([])
   const [defaultBackend, setDefaultBackend] = useState<BackendType | "">("")
+
+  // GPUs to judge fit with: the live store, or the budget's list before the
+  // first GPU poll arrives.
+  const fitGpus = useMemo(
+    () =>
+      gpus.length > 0
+        ? gpus
+        : (budget?.gpus ?? []).map((g) => ({ index: g.index, name: g.name, totalVramMb: g.totalMb })),
+    [gpus, budget],
+  )
+  const fitRef = useRef({ gpus: fitGpus, budget })
+  fitRef.current = { gpus: fitGpus, budget }
+
+  useEffect(() => {
+    let active = true
+    const fetchBudget = api.registry.getPlacementBudget
+    if (!fetchBudget) return
+    void Promise.resolve(fetchBudget())
+      .then((value) => {
+        if (active && value) setBudget(value)
+      })
+      .catch(() => {
+        // older server: fit is judged by total VRAM
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
   const selectedHFVariant = installTarget?.source === "huggingface"
     ? hfVariants.find((v) => v.variantId === selectedHFVariantId) ?? null
-    : null
-  const selectedBitnetVariant = installTarget?.source === "bitnet"
-    ? bitnetVariants.find((v) => v.variantId === selectedBitnetVariantId) ?? null
     : null
   const probePreconfigurationNotice = getProbePreconfigurationNotice(selectedHFVariant)
   const recipeProbeDifferenceNotice = getRecipeProbeDifferenceNotice(selectedHFVariant)
   const probeStatusLabel = getProbeStatusLabel(selectedHFVariant?.vllmSupport?.runtimeProbe?.status)
   const probeOverrideHint = getProbeOverrideHint(selectedHFVariant?.vllmSupport?.runtimeProbe?.status)
-  const canInstallBitnet = installTarget?.source !== "bitnet" || Boolean(selectedBitnetVariant?.artifact)
   const selectedOllamaVariant = installTarget?.source === "ollama"
     ? ollamaVariants.find((v) => v.name === selectedVariant) ?? null
     : null
-  const selectedFileVariant = selectedHFVariant ?? selectedBitnetVariant
+  const selectedFileVariant = selectedHFVariant
   // Backends that can serve the file about to be downloaded: the selected
   // variant's list when the server sent one, else the card's.
   const currentCompat: CompatibleBackend[] = useMemo(() => {
@@ -260,20 +381,42 @@ export function Explore() {
   const variantBackend = selectedFileVariant?.backendType ?? null
   const placementBackend =
     defaultBackend || variantBackend || (installTarget?.source === "ollama" ? "llamacpp_mks" : "")
-  const placementApplies =
-    (placementBackend === "llamacpp_mks" || placementBackend === "llama_cpp") && gpus.length > 0
-  const selectedPlaceGpus = placeGpus ?? gpus.map((g) => g.index)
+  const placementApplies = placementBackend === "llamacpp_mks" || placementBackend === "llama_cpp"
+  const selectedPlaceGpus = placeGpus ?? fitGpus.map((g) => g.index)
   const placementAssessment = assessPlacement(
     selectedOllamaVariant?.sizeGb ?? selectedFileVariant?.sizeGb ?? null,
-    gpus,
+    fitGpus,
     selectedPlaceGpus,
     placeCpu,
+    budget,
   )
+  const llamaCompat = currentCompat.filter((entry) => LLAMA_FAMILY.includes(entry.backend))
+  const needsLlamaInstall =
+    currentIsGguf && llamaCompat.length > 0 && !llamaCompat.some((entry) => entry.installed)
+  const noBackendInstalled =
+    currentCompat.length > 0 && !currentCompat.some((entry) => entry.installed)
 
   useEffect(() => {
     setPlaceGpus(null)
-    setPlaceCpu(false)
+    // Without GPUs the CPU is the only place it can run.
+    setPlaceCpu(fitRef.current.gpus.length === 0)
+    setCpuAuto(false)
+    setCpuTouched(false)
   }, [installTarget])
+
+  // Offer the RAM instead of a dead end: the model only fits with part of it
+  // in RAM, so tick the CPU (unless the user chose otherwise).
+  useEffect(() => {
+    if (!placementApplies || cpuTouched) return
+    const verdict = placementAssessment.verdict
+    if (verdict === "needs_cpu" && !placeCpu) {
+      setPlaceCpu(true)
+      setCpuAuto(true)
+    } else if (cpuAuto && placeCpu && (verdict === "fits_one" || verdict === "split")) {
+      setPlaceCpu(false)
+      setCpuAuto(false)
+    }
+  }, [placementApplies, placementAssessment.verdict, placeCpu, cpuAuto, cpuTouched])
 
   // Re-propose name and deployments whenever the file to download changes.
   useEffect(() => {
@@ -334,60 +477,86 @@ export function Explore() {
       })
     }, 30_000)
     return () => window.clearInterval(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setJobs])
 
+  // Search both registries. The kind narrows the Hugging Face search on the
+  // server (pipeline tags); everything else filters the results here. An
+  // empty query lists what is popular, which is what a first visit wants.
+  const kind = filters.kind
   useEffect(() => {
     const q = debouncedQuery.trim()
-    if (!q) {
-      setHfResults([])
-      setBitnetResults([])
-      setOllamaResults([])
-      return
-    }
-
     let active = true
     setLoading(true)
 
-    const run = async () => {
-      try {
-        if (activeTab === "hf") {
-          const data = await api.registry.searchHF(q, taskFilter || undefined, 30)
-          if (!active) return
-          let next = data
-          if (sizeFilter === "small") next = next.filter((item) => (item.sizeGb ?? 0) < 4)
-          if (sizeFilter === "medium") next = next.filter((item) => (item.sizeGb ?? 0) >= 4 && (item.sizeGb ?? 0) <= 12)
-          if (sizeFilter === "large") next = next.filter((item) => (item.sizeGb ?? 0) > 12)
-          if (gatedFilter !== "") next = next.filter((item) => String(item.gated) === gatedFilter)
-          setHfResults(next)
-        } else if (activeTab === "bitnet") {
-          const data = await api.registry.searchBitnet(q, 30)
-          if (!active) return
-          let next = data
-          if (sizeFilter === "small") next = next.filter((item) => (item.sizeGb ?? 0) < 4)
-          if (sizeFilter === "medium") next = next.filter((item) => (item.sizeGb ?? 0) >= 4 && (item.sizeGb ?? 0) <= 12)
-          if (sizeFilter === "large") next = next.filter((item) => (item.sizeGb ?? 0) > 12)
-          if (gatedFilter !== "") next = next.filter((item) => String(item.gated) === gatedFilter)
-          setBitnetResults(next)
-        } else {
-          const data = await api.registry.searchOllama(q)
-          if (!active) return
-          setOllamaResults(data)
-        }
-      } catch (err) {
-        if (active) {
-          toast.error(err instanceof Error ? err.message : "No se pudo buscar")
-        }
-      } finally {
-        if (active) setLoading(false)
-      }
+    const searchHf = async (): Promise<HFCardType[]> => {
+      if (source === "ollama") return []
+      const tasks = kind && kind !== "other" ? HF_TASKS_BY_KIND[kind] : [undefined]
+      const lists = await Promise.all(tasks.map((task) => api.registry.searchHF(q, task, 30)))
+      const seen = new Set<string>()
+      return lists.flat().filter((card) => !seen.has(card.repoId) && Boolean(seen.add(card.repoId)))
+    }
+    const searchOllama = async (): Promise<OllamaCardType[]> => {
+      if (source === "huggingface") return []
+      if (kind && !OLLAMA_KINDS.includes(kind)) return []
+      return api.registry.searchOllama(q)
     }
 
-    void run()
+    void Promise.allSettled([searchHf(), searchOllama()]).then(([hf, ollama]) => {
+      if (!active) return
+      setHfResults(hf.status === "fulfilled" ? hf.value : [])
+      setOllamaResults(ollama.status === "fulfilled" ? ollama.value : [])
+      const failed = [hf, ollama].filter((r) => r.status === "rejected") as PromiseRejectedResult[]
+      if (failed.length > 0) {
+        const reason = failed[0].reason
+        toast.error(reason instanceof Error ? reason.message : "No se pudo buscar")
+      }
+      setLoading(false)
+    })
 
     return () => {
       active = false
     }
-  }, [activeTab, debouncedQuery, gatedFilter, sizeFilter, taskFilter])
+  }, [debouncedQuery, source, kind])
+
+  const allResults = useMemo(
+    () => [
+      ...ollamaResults.map((card) => fromOllama(card, fitGpus, budget)),
+      ...hfResults.map((card) => fromHF(card, fitGpus, budget)),
+    ],
+    [ollamaResults, hfResults, fitGpus, budget],
+  )
+  const visible = useMemo(() => applyFilters(allResults, filters), [allResults, filters])
+  const visibleOllama = visible.filter((r) => r.source === "ollama")
+  const visibleHf = visible.filter((r) => r.source === "huggingface")
+  const backendChoices = useMemo(() => backendsIn(allResults), [allResults])
+  const activeFilterCount = [filters.size, filters.fit, filters.format, filters.backend, filters.hideGated ? "x" : ""].filter(Boolean).length
+  const setFilter = <K extends keyof SearchFilterState>(key: K, value: SearchFilterState[K]) =>
+    setFilters((prev) => ({ ...prev, [key]: value }))
+
+  const openInstall = (result: SearchResult) => {
+    if (result.hf) {
+      const item = result.hf
+      setInstallTarget({
+        source: "huggingface",
+        modelRef: item.repoId,
+        title: item.modelName,
+        backendOptions: item.backendOptions,
+        compatibleBackends: item.compatibleBackends,
+      })
+      // Reset so a previous repo's choice never leaks into the next install.
+      setSelectedBackendType("")
+    } else if (result.ollama) {
+      const item = result.ollama
+      setInstallTarget({
+        source: "ollama",
+        modelRef: item.name,
+        title: item.name,
+        ollamaBase: item.name,
+        compatibleBackends: item.compatibleBackends,
+      })
+    }
+  }
 
   useEffect(() => {
     const target = installTarget
@@ -396,8 +565,6 @@ export function Explore() {
       setSelectedVariant("")
       setHfVariants([])
       setSelectedHFVariantId("")
-      setBitnetVariants([])
-      setSelectedBitnetVariantId("")
       setVariantLoading(false)
       return
     }
@@ -413,39 +580,32 @@ export function Explore() {
         .then((variants) => {
           if (!active) return
           setHfVariants(variants)
-          const preferred = variants.find((v) => v.isDefault) ?? variants[0]
-          if (preferred) setSelectedHFVariantId(preferred.variantId)
+          // The file that best fits this machine. GGUF files first when
+          // llama.cpp can serve them (or vLLM cannot): a safetensors repo
+          // next to its GGUFs would otherwise win just by being bigger.
+          const installed = (b: BackendType) =>
+            (target.compatibleBackends ?? []).some((c) => c.backend === b && c.installed)
+          const gguf = variants.filter((v) => isGgufVariant(v))
+          const pool =
+            gguf.length > 0 && (LLAMA_FAMILY.some(installed) || !installed("vllm")) ? gguf : variants
+          const { gpus: g, budget: b } = fitRef.current
+          const best = pickBestVariant(
+            pool.map((v) => ({
+              id: v.variantId,
+              sizeGb: v.sizeGb,
+              quantization: v.quantization,
+              isDefault: v.isDefault,
+              eligible: v.installable !== false,
+            })),
+            g,
+            b,
+          )
+          const preferred = best ?? (variants.find((v) => v.isDefault) ?? variants[0])?.variantId
+          if (preferred) setSelectedHFVariantId(preferred)
         })
         .catch((err) => {
           if (!active) return
           toast.error(err instanceof Error ? err.message : "No se pudieron cargar variantes HF")
-        })
-        .finally(() => {
-          if (active) setVariantLoading(false)
-        })
-
-      return () => {
-        active = false
-      }
-    }
-
-    if (target.source === "bitnet") {
-      let active = true
-      setVariantLoading(true)
-      setBitnetVariants([])
-      setSelectedBitnetVariantId("")
-
-      void api.registry
-        .getBitnetVariants(target.modelRef)
-        .then((variants) => {
-          if (!active) return
-          setBitnetVariants(variants)
-          const preferred = variants.find((v) => v.isDefault) ?? variants[0]
-          if (preferred) setSelectedBitnetVariantId(preferred.variantId)
-        })
-        .catch((err) => {
-          if (!active) return
-          toast.error(err instanceof Error ? err.message : "No se pudieron cargar variantes BitNet")
         })
         .finally(() => {
           if (active) setVariantLoading(false)
@@ -466,8 +626,21 @@ export function Explore() {
       .then((variants) => {
         if (!active) return
         setOllamaVariants(variants)
-        const preferred = variants.find((v) => v.tag === "latest") ?? variants[0]
-        if (preferred) setSelectedVariant(preferred.name)
+        const { gpus: g, budget: b } = fitRef.current
+        const best = pickBestVariant(
+          variants
+            .filter((v) => isPlainOllamaTag(v.tag))
+            .map((v) => ({
+              id: v.name,
+              sizeGb: v.sizeGb,
+              quantization: v.quantization,
+              isDefault: v.tag === "latest",
+            })),
+          g,
+          b,
+        )
+        const preferred = best ?? (variants.find((v) => v.tag === "latest") ?? variants[0])?.name
+        if (preferred) setSelectedVariant(preferred)
       })
       .catch((err) => {
         if (!active) return
@@ -482,6 +655,11 @@ export function Explore() {
     }
   }, [installTarget])
 
+  const fitLabel = (sizeGb: number | null | undefined) => {
+    const label = VARIANT_FIT_LABEL[variantFit(sizeGb, fitGpus, budget)]
+    return label ? ` · ${label}` : ""
+  }
+
   const install = async () => {
     if (!installTarget) return
     if (selectedHFVariant && selectedHFVariant.installable === false) {
@@ -489,15 +667,7 @@ export function Explore() {
       return
     }
     const modelRef = installTarget.source === "ollama" ? (selectedVariant || installTarget.modelRef) : installTarget.modelRef
-    const artifact = installTarget.source === "huggingface"
-      ? (selectedHFVariant?.artifact ?? null)
-      : installTarget.source === "bitnet"
-        ? (selectedBitnetVariant?.artifact ?? null)
-        : null
-    if (installTarget.source === "bitnet" && !selectedBitnetVariant?.artifact) {
-      toast.error("Selecciona una variante GGUF BitNet")
-      return
-    }
+    const artifact = installTarget.source === "huggingface" ? (selectedHFVariant?.artifact ?? null) : null
 
     const key = modelKey.trim()
     if (/\s/.test(key)) {
@@ -506,7 +676,11 @@ export function Explore() {
     }
     const useDeployments = currentCompat.length > 0
     if (useDeployments && (deployBackends.length === 0 || !defaultBackend)) {
-      toast.error("Elige al menos un backend y cuál sirve el nombre del modelo")
+      toast.error(
+        noBackendInstalled
+          ? "Ningún backend compatible está instalado: instálalo en Backends primero"
+          : "Elige al menos un backend y cuál sirve el nombre del modelo",
+      )
       return
     }
 
@@ -555,7 +729,9 @@ export function Explore() {
         registerConfig,
       )
       addJob(job)
-      toast.success(`Descarga iniciada en ${targetDir} (${loadPolicy}) con preconfiguracion`)
+      toast.success(
+        `Descargando ${key || modelRef}. Al terminar queda configurado; el progreso y los avisos, en Descargas.`,
+      )
       setInstallTarget(null)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "No se pudo iniciar descarga")
@@ -572,178 +748,195 @@ export function Explore() {
     }
   }
 
+  const renderSection = (title: string, items: SearchResult[]) => (
+    <section className="space-y-2" key={title}>
+      <h2 className="text-sm font-medium text-muted-foreground">
+        {title} <span className="text-xs">({items.length})</span>
+      </h2>
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        {items.map((result) => (
+          <ModelResultCard key={result.key} result={result} onInstall={openInstall} />
+        ))}
+      </div>
+    </section>
+  )
+
   return (
-    <div className="space-y-5 pb-32">
-      <div>
-        <h1 className="text-2xl font-semibold">Explore</h1>
-        <p className="text-muted-foreground">Buscar modelos en HuggingFace, BitNet y Ollama.</p>
-      </div>
-
-      <div className="relative">
-        {loading ? (
-          <div className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-        ) : (
-          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-        )}
-        <input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Buscar modelo"
-          className="w-full rounded-lg border border-border bg-card pl-10 pr-9 py-2 focus:outline-none focus:ring-2 focus:ring-primary/50"
-        />
-        {query && (
-          <button
-            type="button"
-            onClick={() => setQuery("")}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-          >
-            <X size={14} />
-          </button>
-        )}
-      </div>
-
-      <Tabs.Root value={activeTab} onValueChange={(value) => setActiveTab(value as "hf" | "bitnet" | "ollama")}>
-        <Tabs.List className="flex gap-1 border-b border-border">
-          <Tabs.Trigger
-            value="hf"
-            className="px-4 py-2 text-sm font-medium transition-colors text-muted-foreground hover:text-foreground data-[state=active]:text-foreground data-[state=active]:border-b-2 data-[state=active]:border-primary"
-          >
-            HuggingFace
-          </Tabs.Trigger>
-          <Tabs.Trigger
-            value="bitnet"
-            className="px-4 py-2 text-sm font-medium transition-colors text-muted-foreground hover:text-foreground data-[state=active]:text-foreground data-[state=active]:border-b-2 data-[state=active]:border-primary"
-          >
-            BitNet
-          </Tabs.Trigger>
-          <Tabs.Trigger
-            value="ollama"
-            className="px-4 py-2 text-sm font-medium transition-colors text-muted-foreground hover:text-foreground data-[state=active]:text-foreground data-[state=active]:border-b-2 data-[state=active]:border-primary"
-          >
-            Ollama
-          </Tabs.Trigger>
-        </Tabs.List>
-
-        <Tabs.Content value="hf" className="mt-3 space-y-3">
-          <SearchFilters
-            task={taskFilter}
-            size={sizeFilter}
-            gated={gatedFilter}
-            onTaskChange={setTaskFilter}
-            onSizeChange={setSizeFilter}
-            onGatedChange={setGatedFilter}
-          />
-          {loading ? (
-            <div className="grid gap-3 md:grid-cols-2">
-              {Array.from({ length: 6 }).map((_, idx) => (
-                <div key={`hf-skeleton-${idx}`} className="h-32 animate-pulse rounded-lg bg-muted" />
-              ))}
-            </div>
-          ) : (
-            <div className="grid gap-3 md:grid-cols-2">
-              {hfResults.map((model) => (
-                <HFModelCard
-                  key={model.repoId}
-                  model={model}
-                  onInstall={(item) => {
-                    setInstallTarget({
-                      source: "huggingface",
-                      modelRef: item.repoId,
-                      title: item.modelName,
-                      backendOptions: item.backendOptions,
-                      compatibleBackends: item.compatibleBackends,
-                    })
-                    // Reset so a previous repo's choice never leaks into the
-                    // next install; the selector defaults to options[0].
-                    setSelectedBackendType("")
-                  }}
-                />
-              ))}
-            </div>
-          )}
-        </Tabs.Content>
-
-        
-        <Tabs.Content value="bitnet" className="mt-3 space-y-3">
-          <SearchFilters
-            task={taskFilter}
-            size={sizeFilter}
-            gated={gatedFilter}
-            onTaskChange={setTaskFilter}
-            onSizeChange={setSizeFilter}
-            onGatedChange={setGatedFilter}
-          />
-          {loading ? (
-            <div className="grid gap-3 md:grid-cols-2">
-              {Array.from({ length: 6 }).map((_, idx) => (
-                <div key={`bitnet-skeleton-${idx}`} className="h-32 animate-pulse rounded-lg bg-muted" />
-              ))}
-            </div>
-          ) : (
-            <div className="grid gap-3 md:grid-cols-2">
-              {bitnetResults.map((model) => (
-                <HFModelCard
-                  key={model.repoId}
-                  model={model}
-                  onInstall={(item) =>
-                    setInstallTarget({
-                      source: "bitnet",
-                      modelRef: item.repoId,
-                      title: item.modelName,
-                      compatibleBackends: item.compatibleBackends,
-                    })
-                  }
-                />
-              ))}
-            </div>
-          )}
-        </Tabs.Content>
-
-<Tabs.Content value="ollama" className="mt-3">
-          {loading ? (
-            <div className="grid gap-3 md:grid-cols-2">
-              {Array.from({ length: 6 }).map((_, idx) => (
-                <div key={`ollama-skeleton-${idx}`} className="h-32 animate-pulse rounded-lg bg-muted" />
-              ))}
-            </div>
-          ) : (
-            <div className="grid gap-3 md:grid-cols-2">
-              {ollamaResults.map((model) => (
-                <OllamaModelCard
-                  key={model.name}
-                  model={model}
-                  onInstall={(item) =>
-                    setInstallTarget({
-                      source: "ollama",
-                      modelRef: item.name,
-                      title: item.name,
-                      ollamaBase: item.name,
-                      compatibleBackends: item.compatibleBackends,
-                    })
-                  }
-                />
-              ))}
-            </div>
-          )}
-        </Tabs.Content>
-      </Tabs.Root>
-
-      {jobs.some((j) => j.status === "failed" || j.status === "cancelled" || j.status === "completed") && (
-        <div className="flex justify-end">
+    <div className="space-y-4 pb-32">
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-semibold">Get models</h1>
+          <p className="text-muted-foreground">
+            Busca en Hugging Face y en la biblioteca de Ollama. Cada resultado dice si cabe en este
+            servidor; al instalar se elige la variante que mejor encaja y se preconfigura sola.
+          </p>
+        </div>
+        {jobs.some((j) => j.status === "failed" || j.status === "cancelled" || j.status === "completed") && (
           <button
             type="button"
             onClick={() => void clearHistory()}
             className="rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted"
           >
-            Limpiar historial
+            Limpiar historial de descargas
           </button>
+        )}
+      </div>
+
+      <HardwareStrip gpus={fitGpus} budget={budget} />
+
+      <div className="space-y-3 rounded-lg border border-border bg-card p-3">
+        <div className="relative">
+          {loading ? (
+            <div className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+          ) : (
+            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          )}
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Buscar por nombre: qwen3, gemma, bge-m3, whisper…  (vacío = lo más popular)"
+            aria-label="Buscar modelo"
+            className="w-full rounded-lg border border-border bg-background py-2 pl-10 pr-9 focus:outline-none focus:ring-2 focus:ring-primary/50"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Borrar búsqueda"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Tipo de modelo">
+          {([["", "Todos"], ...Object.entries(KIND_LABELS)] as [ModelKind | "", string][]).map(([value, label]) => (
+            <button
+              key={value || "all"}
+              type="button"
+              aria-pressed={filters.kind === value}
+              onClick={() => setFilter("kind", value)}
+              className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+                filters.kind === value
+                  ? "border-primary bg-primary/15 text-primary"
+                  : "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          <FilterSelect<SourceFilter>
+            label="Repositorio"
+            value={source}
+            onChange={setSource}
+            options={[
+              { value: "all", label: "Todos" },
+              { value: "huggingface", label: "Hugging Face" },
+              { value: "ollama", label: "Ollama" },
+            ]}
+          />
+          <FilterSelect<SizeFilter>
+            label="Tamaño"
+            value={filters.size}
+            onChange={(v) => setFilter("size", v)}
+            options={[
+              { value: "", label: "Cualquiera" },
+              ...Object.entries(SIZE_LABELS).map(([value, label]) => ({ value: value as SizeFilter, label })),
+            ]}
+          />
+          <FilterSelect<FitFilter>
+            label="En este servidor"
+            value={filters.fit}
+            onChange={(v) => setFilter("fit", v)}
+            options={[
+              { value: "", label: "Todo" },
+              { value: "gpu", label: "Cabe en GPU" },
+              { value: "ram", label: "Cabe (con RAM)" },
+            ]}
+          />
+          <FilterSelect<SearchFilterState["format"]>
+            label="Formato"
+            value={filters.format}
+            onChange={(v) => setFilter("format", v)}
+            options={[
+              { value: "", label: "Cualquiera" },
+              { value: "gguf", label: "GGUF (cuantizado)" },
+              { value: "safetensors", label: "Safetensors" },
+            ]}
+          />
+          <FilterSelect<SearchFilterState["backend"]>
+            label="Backend"
+            value={filters.backend}
+            onChange={(v) => setFilter("backend", v)}
+            options={[
+              { value: "", label: "Cualquiera" },
+              { value: "installed", label: "Solo instalados" },
+              ...backendChoices.map((b) => ({ value: b, label: backendLabel(b) })),
+            ]}
+          />
+          <label className="flex items-end gap-2 pb-1.5 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={filters.hideGated}
+              onChange={(event) => setFilter("hideGated", event.target.checked)}
+            />
+            Ocultar gated
+          </label>
+        </div>
+        {activeFilterCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setFilters((prev) => ({ ...EMPTY_FILTERS, kind: prev.kind }))}
+            className="text-xs text-primary hover:underline"
+          >
+            Quitar filtros ({activeFilterCount})
+          </button>
+        )}
+      </div>
+
+      {!query && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+          Prueba:
+          {SUGGESTIONS.map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setQuery(s)}
+              className="rounded-full bg-muted px-2.5 py-0.5 text-foreground hover:bg-muted/70"
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {loading && visible.length === 0 ? (
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div key={`skeleton-${idx}`} className="h-36 animate-pulse rounded-lg bg-muted" />
+          ))}
+        </div>
+      ) : visible.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+          {allResults.length > 0
+            ? `Ningún resultado pasa los filtros (${allResults.length} sin filtrar).`
+            : "Sin resultados para esta búsqueda."}
+        </p>
+      ) : (
+        <div className="space-y-5">
+          {visibleOllama.length > 0 && renderSection("Ollama", visibleOllama)}
+          {visibleHf.length > 0 && renderSection("Hugging Face", visibleHf)}
         </div>
       )}
 
       <Dialog.Root open={Boolean(installTarget)} onOpenChange={(next) => !next && setInstallTarget(null)}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-40 bg-black/60" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[95vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card p-5">
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[90vh] w-[95vw] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border bg-card p-5">
             <Dialog.Title className="text-lg font-semibold">Instalar modelo</Dialog.Title>
             <Dialog.Description className="mt-1 text-sm text-muted-foreground">
               {installTarget?.title}
@@ -752,7 +945,7 @@ export function Explore() {
             <div className="mt-4 space-y-3">
               {installTarget?.source === "ollama" && (
                 <label className="block text-sm text-muted-foreground">
-                  Variante (billones / quant)
+                  Variante (tamaño / cuantización)
                   <select
                     value={selectedVariant}
                     disabled={variantLoading}
@@ -769,31 +962,7 @@ export function Explore() {
                           {variant.name}
                           {variant.sizeGb ? ` · ${variant.sizeGb.toFixed(1)} GB` : ""}
                           {variant.quantization ? ` · ${variant.quantization}` : ""}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </label>
-              )}
-              {installTarget?.source === "bitnet" && (
-                <label className="block text-sm text-muted-foreground">
-                  Variante GGUF BitNet
-                  <select
-                    value={selectedBitnetVariantId}
-                    disabled={variantLoading}
-                    onChange={(event) => setSelectedBitnetVariantId(event.target.value)}
-                    className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2"
-                  >
-                    {variantLoading ? (
-                      <option value="">Cargando variantes...</option>
-                    ) : bitnetVariants.length === 0 ? (
-                      <option value="">Sin variantes compatibles</option>
-                    ) : (
-                      bitnetVariants.map((variant) => (
-                        <option key={variant.variantId} value={variant.variantId}>
-                          {variant.label}
-                          {variant.sizeGb ? ` · ${variant.sizeGb.toFixed(1)} GB` : ""}
-                          {variant.quantization ? ` · ${variant.quantization}` : ""}
+                          {fitLabel(variant.sizeGb)}
                         </option>
                       ))
                     )}
@@ -803,7 +972,7 @@ export function Explore() {
               {installTarget?.source === "huggingface" && (
                 <>
                   <label className="block text-sm text-muted-foreground">
-                    Variante HF
+                    Fichero / variante
                     <select
                       value={selectedHFVariantId}
                       disabled={variantLoading}
@@ -821,7 +990,7 @@ export function Explore() {
                             {variant.sizeGb ? ` · ${variant.sizeGb.toFixed(1)} GB` : ""}
                             {variant.quantization ? ` · ${variant.quantization}` : ""}
                             {variant.backendType ? ` · ${variant.backendType}` : ""}
-                            {variant.installable === false ? " · incompatible" : ""}
+                            {variant.installable === false ? " · incompatible" : fitLabel(variant.sizeGb)}
                           </option>
                         ))
                       )}
@@ -913,6 +1082,21 @@ export function Explore() {
                   <BackendIcons items={compatibleToItems(currentCompat)} />
                 </div>
               )}
+              {(needsLlamaInstall || noBackendInstalled) && (
+                <div
+                  className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-200"
+                  data-testid="backend-missing"
+                >
+                  {needsLlamaInstall
+                    ? "Para este fichero (GGUF) hace falta llama.cpp, que aún no está instalado. "
+                    : "Ningún backend que pueda servir este modelo está instalado. "}
+                  Instálalo en{" "}
+                  <Link to="/backends" className="font-medium underline" onClick={() => setInstallTarget(null)}>
+                    Backends
+                  </Link>{" "}
+                  (descarga ya compilada, unos minutos) y vuelve aquí.
+                </div>
+              )}
               <label className="block text-sm text-muted-foreground">
                 Nombre del modelo
                 <input
@@ -968,14 +1152,6 @@ export function Explore() {
                   </span>
                 </fieldset>
               )}
-              <label className="block text-sm text-muted-foreground">
-                Carpeta destino
-                <input
-                  value={targetDir}
-                  onChange={(event) => setTargetDir(event.target.value)}
-                  className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2"
-                />
-              </label>
               {installTarget?.source !== "ollama" && currentCompat.length === 0 &&
                 (() => {
                   // Options the repo actually supports, falling back to the
@@ -1013,11 +1189,16 @@ export function Explore() {
                 })()}
               {placementApplies && (
                 <DevicePlacementPicker
-                  gpus={gpus}
+                  gpus={fitGpus}
+                  budget={budget}
                   selected={selectedPlaceGpus}
                   cpu={placeCpu}
                   onChange={({ selected, cpu }) => {
                     setPlaceGpus(selected)
+                    if (cpu !== placeCpu) {
+                      setCpuTouched(true)
+                      setCpuAuto(false)
+                    }
                     setPlaceCpu(cpu)
                   }}
                   assessment={placementAssessment}
@@ -1046,10 +1227,9 @@ export function Explore() {
                 onClick={() => void install()}
                 disabled={
                   selectedHFVariant?.installable === false ||
-                  !canInstallBitnet ||
                   (placementApplies && !placementAssessment.canInstall)
                 }
-                className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground"
+                className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
               >
                 Iniciar descarga
               </button>

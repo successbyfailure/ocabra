@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { MemoryRouter } from "react-router"
 import { Settings } from "@/pages/Settings"
+import { useAuthStore } from "@/stores/authStore"
 
 const {
   configGet,
@@ -18,6 +20,8 @@ const {
   modelsList: vi.fn(),
   profilesListAll: vi.fn(),
 }))
+
+vi.mock("@/pages/Agents", () => ({ Agents: () => <div>agents-page</div> }))
 
 vi.mock("sonner", () => ({
   toast: {
@@ -165,7 +169,11 @@ describe("Settings", () => {
 
     const getItemSpy = vi.spyOn(Storage.prototype, "getItem")
 
-    render(<Settings />)
+    render(
+      <MemoryRouter>
+        <Settings />
+      </MemoryRouter>,
+    )
 
     // Radix Tabs cambia de pestana en mousedown, no en click: con
     // fireEvent.click el data-state se quedaba en "inactive" y el contenido
@@ -194,5 +202,17 @@ describe("Settings", () => {
     // Storage.prototype with localStorage.)
     expect(getItemSpy).not.toHaveBeenCalledWith("ocabra.downloadDir")
     expect(getItemSpy).not.toHaveBeenCalledWith("ocabra.maxTemperatureC")
+  })
+
+  it("opens the tab named in the URL; manager tabs only for managers", async () => {
+    const hasRole = (role: string) => role !== "system_admin"
+    useAuthStore.setState({ hasRole } as never)
+    render(
+      <MemoryRouter initialEntries={["/settings?tab=agents"]}>
+        <Settings />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText("agents-page", {}, { timeout: 3000 })).toBeTruthy()
+    expect(screen.getByRole("tab", { name: /MCP Servers/ })).toBeTruthy()
   })
 })

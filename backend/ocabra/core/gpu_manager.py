@@ -106,6 +106,28 @@ class GPUManager:
             detail="pynvml available as fallback; hw-monitor preferred for polling",
         )
 
+    def fix_default_gpu_index(self) -> None:
+        """Point ``settings.default_gpu_index`` at a GPU that exists.
+
+        The shipped default is 1 (the big card of the reference host); on a
+        one-GPU machine only index 0 exists and every model without a GPU
+        preference asked for a missing card (memory previews and estimates
+        ran with no GPU state). An index this host lacks falls back to the
+        GPU with the most VRAM, for this process only (nothing is persisted).
+        """
+        chosen = pick_default_gpu_index(
+            settings.default_gpu_index,
+            {i: int(getattr(s, "total_vram_mb", 0) or 0) for i, s in self._states.items()},
+        )
+        if chosen is not None and chosen != settings.default_gpu_index:
+            logger.warning(
+                "default_gpu_index_missing",
+                configured=settings.default_gpu_index,
+                using=chosen,
+                detail="DEFAULT_GPU_INDEX names a GPU this host does not have",
+            )
+            settings.default_gpu_index = chosen
+
     async def stop(self) -> None:
         if self._poll_task:
             self._poll_task.cancel()
@@ -742,3 +764,13 @@ class GPUManager:
             for key in self._locks.get(gpu_index, {})
             if key.startswith("service:")
         ]
+
+
+def pick_default_gpu_index(configured: int | None, total_mb_by_index: dict[int, int]) -> int | None:
+    """``configured`` if that GPU exists, else the one with the most VRAM
+    (lowest index on a tie); ``None`` when no GPU is known."""
+    if not total_mb_by_index:
+        return None
+    if configured in total_mb_by_index:
+        return configured
+    return max(sorted(total_mb_by_index), key=lambda i: total_mb_by_index[i])

@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { Explore } from "@/pages/Explore"
+import { GetModels } from "@/pages/GetModels"
 import { useDownloadStore } from "@/stores/downloadStore"
+import { useGpuStore } from "@/stores/gpuStore"
+import { MemoryRouter } from "react-router"
+import type { GPUState } from "@/types"
 
 const {
   listDownloads,
@@ -53,9 +56,10 @@ vi.mock("@/api/client", () => ({
   },
 }))
 
-describe("Explore flow", () => {
+describe("Get models flow", () => {
   beforeEach(() => {
     useDownloadStore.setState({ jobs: [] })
+    useGpuStore.setState({ gpus: [] })
     listDownloads.mockResolvedValue([])
     searchHF.mockResolvedValue([
       {
@@ -160,7 +164,7 @@ describe("Explore flow", () => {
   })
 
   it("shows recipe vs probe guidance and enqueues install with persisted probe metadata", async () => {
-    render(<Explore />)
+    render(<GetModels />)
 
     await waitFor(() => {
       expect(screen.getByText("Qwen3-8B-Instruct")).toBeTruthy()
@@ -237,8 +241,8 @@ describe("Explore flow", () => {
       },
     ])
 
-    render(<Explore />)
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Ollama" }))
+    render(<GetModels />)
+    fireEvent.change(screen.getByLabelText("Repositorio"), { target: { value: "ollama" } })
     await waitFor(() => expect(screen.getByText("gemma4")).toBeTruthy(), { timeout: 3000 })
     fireEvent.click(screen.getAllByText("Instalar")[0])
 
@@ -300,7 +304,7 @@ describe("Explore flow", () => {
       },
     ])
 
-    render(<Explore />)
+    render(<GetModels />)
     await waitFor(() => expect(screen.getByText("Qwen3-8B-GGUF")).toBeTruthy(), { timeout: 3000 })
     fireEvent.click(screen.getAllByText("Instalar")[0])
 
@@ -325,5 +329,88 @@ describe("Explore flow", () => {
         backends: ["llama_cpp", "llamacpp_mks"],
       }),
     )
+  }, 10000)
+
+  const ollamaCompat = (installed: boolean) => [
+    { backend: "llamacpp_mks", status: "compatible", installed, reason: "GGUF del tag" },
+    { backend: "ollama", status: "compatible", installed: false, reason: "tag de Ollama" },
+  ]
+  const gpu = (index: number, totalVramMb: number) =>
+    ({ index, name: `NVIDIA GeForce RTX ${index}`, totalVramMb }) as unknown as GPUState
+
+  it("filters by kind: embeddings search both HF tasks and keep only embedding models", async () => {
+    searchHF.mockResolvedValue([])
+    searchOllama.mockResolvedValue([
+      { name: "qwen3", description: "LLM", tags: [], sizeGb: null, pulls: 5, capabilities: ["tools"], sizes: ["8b"] },
+      { name: "nomic-embed-text", description: "Emb", tags: [], sizeGb: null, pulls: 5, capabilities: ["embedding"], sizes: [] },
+    ])
+    render(<GetModels />)
+    await waitFor(() => expect(screen.getByText("qwen3")).toBeTruthy(), { timeout: 3000 })
+    fireEvent.click(screen.getByRole("button", { name: "Embeddings" }))
+    const titles = () => screen.queryAllByTestId("model-result").map((card) => card.querySelector("h3")?.textContent)
+    await waitFor(() => expect(titles()).toEqual(["nomic-embed-text"]), { timeout: 3000 })
+    const tasks = searchHF.mock.calls.map((call) => call[1])
+    expect(tasks).toContain("feature-extraction")
+    expect(tasks).toContain("sentence-similarity")
+  }, 10000)
+
+  it("ticks the CPU when the chosen variant only fits with RAM, and picks the size that fits the GPU", async () => {
+    useGpuStore.setState({ gpus: [gpu(0, 16384)] })
+    searchHF.mockResolvedValue([])
+    searchOllama.mockResolvedValue([
+      { name: "qwen3", description: "", tags: [], sizeGb: null, pulls: 1, compatibleBackends: ollamaCompat(true) },
+    ])
+    getOllamaVariants.mockResolvedValue(
+      [
+        ["latest", 5.2],
+        ["8b", 5.2],
+        ["14b", 9.3],
+        ["32b", 20.2],
+        ["14b-q8_0", 15.7],
+      ].map(([tag, sizeGb]) => ({
+        name: `qwen3:${tag}`,
+        tag,
+        sizeGb,
+        parameterSize: null,
+        quantization: null,
+        contextWindow: null,
+        modality: null,
+        updatedHint: null,
+        compatibleBackends: ollamaCompat(true),
+      })),
+    )
+    render(<GetModels />)
+    await waitFor(() => expect(screen.getByText("qwen3")).toBeTruthy(), { timeout: 3000 })
+    fireEvent.click(screen.getAllByText("Instalar")[0])
+
+    const nameInput = (await screen.findByLabelText("Nombre del modelo")) as HTMLInputElement
+    // 14b (9.3 GB) is the largest plain tag that fits 16 GB with room for context.
+    await waitFor(() => expect(nameInput.value).toBe("qwen3:14b"), { timeout: 3000 })
+    const cpuBox = () => screen.getByLabelText(/CPU \(RAM\)/) as HTMLInputElement
+    expect(cpuBox().checked).toBe(false)
+
+    const variantSelect = screen.getByLabelText(/Variante/) as HTMLSelectElement
+    fireEvent.change(variantSelect, { target: { value: "qwen3:32b" } })
+    await waitFor(() => expect(cpuBox().checked).toBe(true), { timeout: 3000 })
+    fireEvent.change(variantSelect, { target: { value: "qwen3:8b" } })
+    await waitFor(() => expect(cpuBox().checked).toBe(false), { timeout: 3000 })
+  }, 10000)
+
+  it("says llama.cpp is missing and links to Backends", async () => {
+    searchHF.mockResolvedValue([])
+    searchOllama.mockResolvedValue([
+      { name: "gemma4", description: "", tags: [], sizeGb: null, pulls: 1, compatibleBackends: ollamaCompat(false) },
+    ])
+    getOllamaVariants.mockResolvedValue([])
+    render(
+      <MemoryRouter>
+        <GetModels />
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(screen.getByText("gemma4")).toBeTruthy(), { timeout: 3000 })
+    fireEvent.click(screen.getAllByText("Instalar")[0])
+    const notice = await screen.findByTestId("backend-missing")
+    expect(notice.textContent).toContain("llama.cpp")
+    expect(notice.querySelector("a")?.getAttribute("href")).toBe("/backends")
   }, 10000)
 })

@@ -16,6 +16,41 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.160.0 — 2026-11-30
+
+Primera instalación y alta de modelos según el hardware.
+
+- **Nuevo** `GET /ocabra/registry/placement-budget`: lo que un modelo nuevo
+  puede usar en cada GPU (`budget_mb`, el mismo presupuesto con el que se
+  planifican los peldaños) y la RAM disponible. Sirve para saber si un fichero
+  cabe antes de descargarlo.
+- `DownloadJob` gana `setup_warnings` (lista, vacía por defecto): lo que hay
+  que saber al terminar el alta — backend sin instalar, que no cabe ni con la
+  RAM, que no se pudo proyectar la memoria… Antes esos avisos solo iban al
+  log y el modelo parecía bien instalado hasta fallar al cargar.
+- La búsqueda de Hugging Face (`/ocabra/registry/hf/search`) rellena
+  `size_gb` (antes casi siempre vacío: el listado no trae tamaños de fichero;
+  ahora sale de los metadatos del Hub, y en un repo solo GGUF es lo que pesa
+  un Q4_K_M) y añade `parameters_b`, `formats` (`gguf`, `safetensors`) y
+  `context_length`.
+- Un repo solo GGUF de texto, visión o embeddings sugiere `llama_cpp` (o
+  `bitnet` si sus ficheros son ternarios) como `suggested_backend`; antes la
+  etiqueta `text-generation` lo mandaba a vLLM, que no puede cargarlo.
+- La búsqueda de Ollama (`/ocabra/registry/ollama/search`) devuelve
+  `description`, `pulls` y los nuevos `capabilities` (`vision`, `tools`,
+  `thinking`, `embedding`…) y `sizes` (`8b`, `30b`…); antes solo el nombre.
+- Preconfiguración tras la descarga (llama.cpp): un reparto entre GPU y RAM ya
+  no puede pedir más RAM de la que hay libre; con la CPU marcada y un modelo
+  que en la GPU solo llega a un contexto corto, se añade un peldaño `ram`
+  que alcanza 32k dejando parte en RAM.
+- `DEFAULT_GPU_INDEX` que no existe en la máquina (el valor por defecto, 1, en
+  un equipo de una sola GPU) pasa a la GPU con más VRAM en vez de pedir una
+  tarjeta inexistente.
+- **Acción** (solo multi-GPU fuera del hub): `LLAMA_CPP_MULTI_GPU_RESERVE_MB`
+  pasa de `{"0":3300}` a `{}`. Los presets de dos GPU ya no dejan 3,3 GB
+  libres en la GPU 0 por defecto; si tienes allí otro modelo fijo, ponlo en
+  `.env`.
+
 ## 0.159.1 — 2026-11-30
 
 - Los perfiles de carga aplican correctamente un override superior cuando el

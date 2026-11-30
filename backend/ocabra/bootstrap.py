@@ -257,6 +257,7 @@ async def _startup(app: FastAPI, teardown: _Teardown) -> None:
 
     gpu_manager = GPUManager()
     await gpu_manager.start()
+    gpu_manager.fix_default_gpu_index()
     teardown.push("gpu_manager", gpu_manager.stop)
     gpu_scheduler = GPUScheduler(gpu_manager)
     app.state.gpu_manager = gpu_manager

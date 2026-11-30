@@ -80,6 +80,13 @@ class HFModelCard(BaseModel):
     vllm_support: HFVLLMSupport | None = None
     created_at: datetime | None = None
     last_modified: datetime | None = None
+    # Parameter count in billions (Hub metadata of the safetensors or GGUF
+    # files), for size filters; ``None`` when the Hub does not know it.
+    parameters_b: float | None = None
+    # Weight formats in the repo: "gguf", "safetensors" (both can be present).
+    formats: list[str] = Field(default_factory=list)
+    # Native context length when the Hub reads it from the GGUF header.
+    context_length: int | None = None
 
 
 class HFModelDetail(HFModelCard):
@@ -96,7 +103,25 @@ class HFModelVariant(BaseModel):
     size_gb: float | None
     format: str
     quantization: str | None
-    backend_type: Literal["vllm", "acestep", "llama_cpp", "llamacpp_mks", "sglang", "strata", "tensorrt_llm", "bitnet", "diffusers", "whisper", "whisper_cpp", "tts", "chatterbox", "piper", "voxtral", "vibeasr", "ollama"]
+    backend_type: Literal[
+        "vllm",
+        "acestep",
+        "llama_cpp",
+        "llamacpp_mks",
+        "sglang",
+        "strata",
+        "tensorrt_llm",
+        "bitnet",
+        "diffusers",
+        "whisper",
+        "whisper_cpp",
+        "tts",
+        "chatterbox",
+        "piper",
+        "voxtral",
+        "vibeasr",
+        "ollama",
+    ]
     is_default: bool = False
     installable: bool = True
     compatibility: str = "unknown"
@@ -113,6 +138,11 @@ class OllamaModelCard(BaseModel):
     tags: list[str]
     size_gb: float | None
     pulls: int
+    # From ollama.com's search listing: what the model can do (``vision``,
+    # ``tools``, ``thinking``, ``embedding``, ``audio``…) and its published
+    # parameter sizes (``"8b"``, ``"30b"``, ``"e4b"``).
+    capabilities: list[str] = Field(default_factory=list)
+    sizes: list[str] = Field(default_factory=list)
     # Backends que pueden servir este fichero/repo, preferido primero:
     # ``[{backend, status, installed, reason}]`` (ocabra.core.compatibility).
     compatible_backends: list[dict[str, Any]] = Field(default_factory=list)
@@ -136,7 +166,25 @@ class LocalModel(BaseModel):
     model_ref: str
     path: str
     source: Literal["huggingface", "gguf", "ollama", "ollama-shared"]
-    backend_type: Literal["vllm", "acestep", "llama_cpp", "llamacpp_mks", "sglang", "strata", "tensorrt_llm", "bitnet", "diffusers", "whisper", "whisper_cpp", "tts", "chatterbox", "piper", "voxtral", "vibeasr", "ollama"]
+    backend_type: Literal[
+        "vllm",
+        "acestep",
+        "llama_cpp",
+        "llamacpp_mks",
+        "sglang",
+        "strata",
+        "tensorrt_llm",
+        "bitnet",
+        "diffusers",
+        "whisper",
+        "whisper_cpp",
+        "tts",
+        "chatterbox",
+        "piper",
+        "voxtral",
+        "vibeasr",
+        "ollama",
+    ]
     size_gb: float | None
     # GGUF tokenizer fingerprint (Sprint 17.4) — used to validate speculative
     # decoding draft compatibility. Only populated for ``source="gguf"`` entries
@@ -172,3 +220,7 @@ class DownloadJob(BaseModel):
     local_dir: str | None = None
     revision: str | None = None
     register: bool = True
+    # What the user should know after registration: backend not installed,
+    # presets that could not be planned, a plan that needs more RAM… (they
+    # used to reach only the api log).
+    setup_warnings: list[str] = Field(default_factory=list)

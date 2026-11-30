@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
-# oCabra — first-run installation for Linux and Windows/WSL2.
-# Usage: bash setup.sh [--with-services]
+# oCabra — first-run installation (and safe re-run) for Linux and Windows/WSL2.
+#
+#   bash setup.sh                  # published images if this checkout is a release, else build
+#   bash setup.sh --images         # always the published images of this version
+#   bash setup.sh --build          # always build the images from this checkout
+#   bash setup.sh --with-services  # also the optional UI/model services
+#   bash setup.sh --yes            # no questions (defaults; generated admin password)
+#
+# Environment overrides for unattended installs (only used when .env is new):
+#   OCABRA_MODELS_ROOT   host folder for models (absolute path)
+#   OCABRA_ADMIN_USER / OCABRA_ADMIN_PASS
+#   OCABRA_HTTP_PORT     host port of the panel and the API (8484)
+#
+# Re-running it is safe: it keeps every value already in .env and only fills
+# what is missing.
 set -euo pipefail
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -15,18 +28,44 @@ fatal() { err "$@"; exit 1; }
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+IMAGE_REPO="${OCABRA_IMAGE_REPO:-ghcr.io/successbyfailure}"
+MODE=auto
 WITH_SERVICES=false
+ASSUME_YES=false
 for arg in "$@"; do
     case "$arg" in
         --with-services) WITH_SERVICES=true ;;
+        --images) MODE=images ;;
+        --build) MODE=build ;;
+        -y|--yes|--non-interactive) ASSUME_YES=true ;;
         -h|--help)
-            echo "Usage: bash setup.sh [--with-services]"
-            echo "  --with-services  Build and start optional UI/model services whose sources exist."
+            sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
-        *) fatal "Unknown option: $arg" ;;
+        *) fatal "Unknown option: $arg (see bash setup.sh --help)" ;;
     esac
 done
+
+# Questions go to the terminal even under `curl … | bash` (stdin is the pipe).
+TTY=""
+if ! $ASSUME_YES; then
+    if [ -t 0 ]; then TTY=/dev/stdin
+    elif { : </dev/tty; } 2>/dev/null; then TTY=/dev/tty
+    fi
+fi
+# ask VAR "Prompt" default [secret]
+ask() {
+    local __var="$1" prompt="$2" default="$3" secret="${4:-}" reply=""
+    if [ -n "$TTY" ]; then
+        if [ -n "$secret" ]; then
+            read -rsp "$(echo -e "${CYAN}${prompt}${NC} [${default:-generated}]: ")" reply <"$TTY" || true
+            echo
+        else
+            read -rp "$(echo -e "${CYAN}${prompt}${NC} [${default}]: ")" reply <"$TTY" || true
+        fi
+    fi
+    printf -v "$__var" '%s' "${reply:-$default}"
+}
 
 IS_WSL=false
 if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
@@ -35,6 +74,7 @@ fi
 
 env_value() {
     local key="$1"
+    [ -f .env ] || return 0
     awk -v key="$key" 'index($0, key "=") == 1 {sub(/^[^=]*=/, ""); value=$0} END {print value}' .env
 }
 
@@ -72,6 +112,31 @@ urlencode() {
     fi
 }
 
+# Can the current user create (or write) this folder?
+writable_path() {
+    local path="$1"
+    while [ ! -e "$path" ]; do path="$(dirname "$path")"; done
+    [ -w "$path" ] && [ -d "$path" ]
+}
+
+# Is <repo>:<tag> published (anonymous pull, as a fresh install does it)?
+ghcr_has_tag() {
+    local repo="$1" tag="$2" token
+    case "$IMAGE_REPO" in ghcr.io/*) ;; *) return 1 ;; esac
+    local path="${IMAGE_REPO#ghcr.io/}/${repo}"
+    token="$(curl -fsS "https://ghcr.io/token?scope=repository:${path}:pull" 2>/dev/null \
+        | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')" || return 1
+    [ -n "$token" ] || return 1
+    curl -fsSI -o /dev/null \
+        -H "Authorization: Bearer ${token}" \
+        -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json" \
+        "https://ghcr.io/v2/${path}/manifests/${tag}" 2>/dev/null
+}
+
+port_in_use() {
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
 echo -e "\n${BOLD}=== oCabra Setup ===${NC}\n"
 if $IS_WSL; then
     info "WSL2 detected; enabling Windows-compatible installation defaults."
@@ -86,8 +151,15 @@ if $IS_WSL; then
     esac
 fi
 
+# --- Requirements ------------------------------------------------------------
 command -v docker >/dev/null 2>&1 || fatal "Docker is not installed. See https://docs.docker.com/engine/install/"
-docker info >/dev/null 2>&1 || fatal "The Docker daemon is not reachable. Start Docker Desktop or Docker Engine."
+if ! docker info >/dev/null 2>&1; then
+    if [ -S /var/run/docker.sock ] && [ ! -w /var/run/docker.sock ]; then
+        fatal "Your user cannot use Docker. Add it to the docker group and open a new session:
+         sudo usermod -aG docker \$USER && newgrp docker"
+    fi
+    fatal "The Docker daemon is not reachable. Start Docker Desktop or Docker Engine (sudo systemctl start docker)."
+fi
 ok "Docker found: $(docker --version)"
 
 docker compose version >/dev/null 2>&1 \
@@ -105,8 +177,15 @@ NVIDIA_SMI="$(command -v nvidia-smi || true)"
 if [ -z "$NVIDIA_SMI" ] && [ -x /usr/lib/wsl/lib/nvidia-smi ]; then
     NVIDIA_SMI=/usr/lib/wsl/lib/nvidia-smi
 fi
-[ -n "$NVIDIA_SMI" ] || fatal "nvidia-smi not found. Install or update the NVIDIA host driver first."
-ok "NVIDIA driver: $($NVIDIA_SMI --query-gpu=driver_version --format=csv,noheader | head -1)"
+[ -n "$NVIDIA_SMI" ] || fatal "nvidia-smi not found. Install the NVIDIA host driver (R580 or newer) first."
+DRIVER_VERSION="$($NVIDIA_SMI --query-gpu=driver_version --format=csv,noheader | head -1 | tr -d ' ')"
+ok "NVIDIA driver: ${DRIVER_VERSION}"
+# The published backends (llama.cpp, whisper.cpp…) are CUDA 13 builds: an
+# older driver sees the GPU but every model fails to load.
+if [ "${DRIVER_VERSION%%.*}" -lt 580 ] 2>/dev/null; then
+    warn "Driver ${DRIVER_VERSION} is older than R580 (CUDA 13). oCabra will start, but the"
+    warn "inference backends will not run on the GPU until you update the driver."
+fi
 
 # Test the capability instead of looking for Linux-specific toolkit files.
 GPU_TEST_IMAGE="${OCABRA_GPU_TEST_IMAGE:-nvidia/cuda:12.4.1-base-ubuntu22.04}"
@@ -115,19 +194,28 @@ if ! docker run --rm --gpus all "$GPU_TEST_IMAGE" nvidia-smi >/dev/null 2>&1; th
     if $IS_WSL; then
         fatal "Docker cannot access the GPU. Update WSL and the Windows NVIDIA driver, then enable Docker Desktop's WSL2 backend."
     fi
-    fatal "Docker cannot access the GPU. Check NVIDIA Container Toolkit configuration."
+    fatal "Docker cannot access the GPU. Install the NVIDIA Container Toolkit, then:
+         sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker"
 fi
 ok "CUDA is available inside Docker"
 
-info "Detected GPUs:"
-$NVIDIA_SMI --query-gpu=index,name,memory.total --format=csv,noheader | while IFS= read -r line; do
-    echo "      GPU $line"
+# index, MiB, name — NVML order, the one oCabra uses.
+GPU_ROWS="$($NVIDIA_SMI --query-gpu=index,memory.total,name --format=csv,noheader,nounits)"
+GPU_COUNT="$(printf '%s\n' "$GPU_ROWS" | grep -c .)"
+BIGGEST_GPU="$(printf '%s\n' "$GPU_ROWS" | sort -t, -k2 -n -r | head -1 | cut -d, -f1 | tr -d ' ')"
+TOTAL_VRAM_MB="$(printf '%s\n' "$GPU_ROWS" | awk -F, '{s+=$2} END {print s+0}')"
+RAM_MB="$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
+info "Detected hardware:"
+printf '%s\n' "$GPU_ROWS" | while IFS=, read -r idx mem name; do
+    printf '      GPU %s: %s (%s GB)\n' "$(echo "$idx" | tr -d ' ')" "$(echo "$name" | sed 's/^ *//')" "$(( ${mem// /} / 1024 ))"
 done
+echo "      RAM: $(( RAM_MB / 1024 )) GB"
 
-# Create configuration before resolving host paths so .env is authoritative.
+# --- .env --------------------------------------------------------------------
 ENV_CREATED=false
 if [ ! -f .env ]; then
     cp .env.example .env
+    chmod 600 .env
     ENV_CREATED=true
     ok ".env created from .env.example"
 fi
@@ -143,23 +231,56 @@ if $IS_WSL; then
     set_env_value GPU_THROTTLE_ENABLED false
 fi
 
+# Where models go. Asked once, on a new .env: it is the folder that needs the
+# disk space (tens to hundreds of GB) and it is not moved easily later.
+if $ENV_CREATED && ! $IS_WSL; then
+    default_root="${OCABRA_MODELS_ROOT:-}"
+    if [ -z "$default_root" ]; then
+        default_root="$(env_value AI_MODELS_ROOT)"; default_root="${default_root:-/docker/ai-models}"
+        writable_path "$default_root" || default_root="${SCRIPT_DIR}/data/ai-models"
+    fi
+    ask models_root "Folder for models (needs plenty of disk)" "$default_root"
+    case "$models_root" in /*) ;; *) models_root="$(pwd -P)/${models_root}" ;; esac
+    set_env_value AI_MODELS_ROOT "$models_root"
+    if [ "$(env_value ACESTEP_ROOT)" = "/docker/ACE-Step-1.5" ] && ! writable_path /docker/ACE-Step-1.5; then
+        set_env_value ACESTEP_ROOT "$(dirname "$models_root")/ACE-Step-1.5"
+    fi
+fi
+
+if $ENV_CREATED && [ -n "${OCABRA_HTTP_PORT:-}" ]; then
+    set_env_value OCABRA_HTTP_PORT "$OCABRA_HTTP_PORT"
+fi
+
 [ -n "$(env_value JWT_SECRET)" ] || set_env_value JWT_SECRET "$(random_hex 32)"
 [ -n "$(env_value GATEWAY_SERVICE_TOKEN)" ] || set_env_value GATEWAY_SERVICE_TOKEN "$(random_hex 32)"
 [ -n "$(env_value REDIS_PASSWORD)" ] || set_env_value REDIS_PASSWORD "$(random_hex 32)"
 [ -n "$(env_value OCABRA_SECRETS_KEY)" ] || set_env_value OCABRA_SECRETS_KEY "$(random_hex 32)"
 
-if $ENV_CREATED && [ -t 0 ]; then
-    read -rp "$(echo -e "${CYAN}Admin username${NC} [ocabra]: ")" admin_user
-    set_env_value OCABRA_ADMIN_USER "${admin_user:-ocabra}"
-    read -rsp "$(echo -e "${CYAN}Admin password${NC} [generated]: ")" admin_pass
-    echo
-    set_env_value OCABRA_ADMIN_PASS "${admin_pass:-$(random_hex 16)}"
+# First admin: only used while the database has no users. Never left at the
+# compose default (ocabra/ocabra): without a terminal it is generated and
+# shown at the end.
+GENERATED_ADMIN_PASS=""
+if [ -z "$(env_value OCABRA_ADMIN_PASS)" ] && [ -z "$(ls -A ./data/postgres_data 2>/dev/null)" ]; then
+    admin_user_default="${OCABRA_ADMIN_USER:-$(env_value OCABRA_ADMIN_USER)}"
+    ask admin_user "Admin username" "${admin_user_default:-ocabra}"
+    admin_pass="${OCABRA_ADMIN_PASS:-}"
+    [ -n "$admin_pass" ] || ask admin_pass "Admin password" "" secret
+    if [ -z "$admin_pass" ]; then
+        admin_pass="$(random_hex 12)"
+        GENERATED_ADMIN_PASS="$admin_pass"
+    fi
+    set_env_value OCABRA_ADMIN_USER "$admin_user"
+    set_env_value OCABRA_ADMIN_PASS "$admin_pass"
 fi
 
 POSTGRES_USER="$(env_value POSTGRES_USER)"; POSTGRES_USER="${POSTGRES_USER:-ocabra}"
 POSTGRES_DB="$(env_value POSTGRES_DB)"; POSTGRES_DB="${POSTGRES_DB:-ocabra}"
 POSTGRES_PASSWORD="$(env_value POSTGRES_PASSWORD)"
-if [ -z "$POSTGRES_PASSWORD" ] || [ "$POSTGRES_PASSWORD" = "change_me_in_production" ]; then
+# Postgres only takes the password when it creates the database: once
+# data/postgres_data exists, a new one in .env would lock the api out.
+if [ -n "$(ls -A ./data/postgres_data 2>/dev/null)" ]; then
+    POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-ocabra}"   # empty = compose default
+elif [ -z "$POSTGRES_PASSWORD" ] || [ "$POSTGRES_PASSWORD" = "change_me_in_production" ]; then
     POSTGRES_PASSWORD="$(random_hex 24)"
     set_env_value POSTGRES_PASSWORD "$POSTGRES_PASSWORD"
 fi
@@ -167,8 +288,17 @@ ENCODED_POSTGRES_PASSWORD="$(urlencode "$POSTGRES_PASSWORD")"
 set_env_value DATABASE_URL \
     "postgresql+asyncpg://${POSTGRES_USER}:${ENCODED_POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}"
 
+# GPU defaults point at GPU 1 (the 3090 of the reference host). On another
+# machine that GPU may not exist (one GPU = only index 0): use the one with
+# the most VRAM, only for keys .env does not set yet.
+for key in DEFAULT_GPU_INDEX ACESTEP_PREFERRED_GPU UNSLOTH_PREFERRED_GPU \
+           COMFYUI_PREFERRED_GPU A1111_PREFERRED_GPU TRELLIS2_PREFERRED_GPU; do
+    [ -n "$(env_value "$key")" ] || set_env_value "$key" "$BIGGEST_GPU"
+done
+
 AI_MODELS_ROOT="$(env_value AI_MODELS_ROOT)"; AI_MODELS_ROOT="${AI_MODELS_ROOT:-/docker/ai-models}"
 ACESTEP_ROOT="$(env_value ACESTEP_ROOT)"; ACESTEP_ROOT="${ACESTEP_ROOT:-/docker/ACE-Step-1.5}"
+HTTP_PORT="$(env_value OCABRA_HTTP_PORT)"; HTTP_PORT="${HTTP_PORT:-8484}"
 
 # The api runs as this uid (not root, since v0.106.2) and must own what it
 # writes: the folders below, created by this script as the current user.
@@ -177,33 +307,75 @@ if [ -z "$(env_value OCABRA_UID)" ]; then
     set_env_value OCABRA_GID "$(id -g)"
 fi
 OCABRA_UID="$(env_value OCABRA_UID)"
+OCABRA_GID="$(env_value OCABRA_GID)"; OCABRA_GID="${OCABRA_GID:-$OCABRA_UID}"
 
 info "Creating data directories..."
+# Every host folder compose bind-mounts: one Docker has to create itself
+# belongs to root and the api cannot write there.
 dirs=(
-    ./data/postgres_data ./data/openai_files ./data/image_outputs ./data/ollama
+    ./data/postgres_data ./data/openai_files ./data/image_outputs ./data/benchmarks ./data/ollama
     ./caddy/caddy_data ./caddy/caddy_config
     "$AI_MODELS_ROOT/ocabra/models" "$AI_MODELS_ROOT/ocabra/hf_cache"
-    "$AI_MODELS_ROOT/ollama" "$ACESTEP_ROOT/checkpoints"
+    "$AI_MODELS_ROOT/ollama/models" "$ACESTEP_ROOT/checkpoints"
 )
 for directory in "${dirs[@]}"; do
     mkdir -p "$directory" || fatal "Cannot create $directory; choose writable AI_MODELS_ROOT/ACESTEP_ROOT paths in .env."
 done
 foreign=()
 for directory in "${dirs[@]}"; do
-    case "$directory" in ./data/postgres_data|./caddy/*|"$AI_MODELS_ROOT/ollama") continue ;; esac
+    case "$directory" in ./data/postgres_data|./caddy/*|"$AI_MODELS_ROOT/ollama"*) continue ;; esac
     [ "$(stat -c %u "$directory")" = "$OCABRA_UID" ] || foreign+=("$directory")
 done
 if [ "${#foreign[@]}" -gt 0 ]; then
     warn "Not owned by uid $OCABRA_UID, the api cannot write there: ${foreign[*]}"
-    warn "Fix it with: backend/scripts/chown-api-data.sh   (after the first build)"
+    warn "Fix it with: OCABRA_UID=$OCABRA_UID OCABRA_GID=$OCABRA_GID backend/scripts/chown-api-data.sh"
 fi
 ok "Data directories ready"
+FREE_GB="$(df -Pk "$AI_MODELS_ROOT/ocabra/models" | awk 'NR==2 {print int($4/1048576)}')"
+if [ "${FREE_GB:-0}" -lt 50 ]; then
+    warn "Only ${FREE_GB} GB free for models in $AI_MODELS_ROOT (downloads need 30 GB free to start)."
+else
+    ok "${FREE_GB} GB free for models in $AI_MODELS_ROOT"
+fi
+
+# --- Images: published or built ----------------------------------------------
+APP_VERSION="$(sed -n 's/^APP_VERSION = "\(.*\)"$/\1/p' backend/ocabra/config.py)"
+[ -n "$APP_VERSION" ] || fatal "Cannot read APP_VERSION from backend/ocabra/config.py."
+if [ "$MODE" = auto ]; then
+    if [ -n "$(env_value OCABRA_API_IMAGE)" ]; then
+        MODE=images   # already on published images (the updater moves them)
+    elif [ "$(git describe --tags --exact-match HEAD 2>/dev/null || true)" = "v${APP_VERSION}" ] \
+         && [ -z "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] \
+         && ghcr_has_tag ocabra-api "$APP_VERSION" && ghcr_has_tag ocabra-frontend "$APP_VERSION"; then
+        MODE=images
+    else
+        MODE=build
+    fi
+fi
+if [ "$MODE" = images ] && [ -z "$(env_value OCABRA_API_IMAGE)" ]; then
+    ghcr_has_tag ocabra-api "$APP_VERSION" \
+        || fatal "Version ${APP_VERSION} is not published at ${IMAGE_REPO}. Check out a release (git checkout vX.Y.Z) or use --build."
+    set_env_value OCABRA_API_IMAGE "${IMAGE_REPO}/ocabra-api:${APP_VERSION}"
+    set_env_value OCABRA_FRONTEND_IMAGE "${IMAGE_REPO}/ocabra-frontend:${APP_VERSION}"
+fi
+if [ "$MODE" = images ]; then
+    info "Using published images: $(env_value OCABRA_API_IMAGE)"
+else
+    info "Building images from this checkout (${APP_VERSION})."
+fi
 
 "${COMPOSE[@]}" config -q || fatal "docker-compose.yml is not valid with the current .env."
 
 CORE_SERVICES=(api docker-agent frontend postgres redis hw-monitor ollama caddy)
 # ollama is the official image as is (no build:); `up -d` pulls it.
-BUILD_SERVICES=(api frontend hw-monitor)
+# hw-monitor is small and not published: always built here.
+BUILD_SERVICES=(hw-monitor)
+PULL_SERVICES=(postgres redis ollama caddy)
+if [ "$MODE" = images ]; then
+    PULL_SERVICES+=(api docker-agent frontend)
+else
+    BUILD_SERVICES+=(api frontend)
+fi
 START_SERVICES=("${CORE_SERVICES[@]}")
 
 if $WITH_SERVICES; then
@@ -215,18 +387,33 @@ if $WITH_SERVICES; then
     if [ -f "$ACESTEP_ROOT/Dockerfile" ]; then START_SERVICES+=(acestep); BUILD_SERVICES+=(acestep); fi
 fi
 
-info "Building Docker images: ${BUILD_SERVICES[*]}"
+# Port check before pulling gigabytes: only a problem if it isn't ours.
+if port_in_use "$HTTP_PORT" && [ -z "$("${COMPOSE[@]}" ps -q caddy 2>/dev/null)" ]; then
+    fatal "Port ${HTTP_PORT} is already in use. Set another one in .env (OCABRA_HTTP_PORT=8585) and re-run."
+fi
+
+info "Pulling images: ${PULL_SERVICES[*]}"
+"${COMPOSE[@]}" pull "${PULL_SERVICES[@]}"
+info "Building images: ${BUILD_SERVICES[*]}"
 "${COMPOSE[@]}" build "${BUILD_SERVICES[@]}"
-ok "Docker images built"
+ok "Docker images ready"
+
+# The published api image owns /data/backends as uid 1000; the volume copies
+# it on first use. Another uid must own it or no backend can be installed.
+if [ "$MODE" = images ] && [ "$OCABRA_UID" != "1000" ]; then
+    info "Giving the backends volume to uid ${OCABRA_UID}..."
+    "${COMPOSE[@]}" run --rm --no-deps -u 0 --entrypoint chown api -R "${OCABRA_UID}:${OCABRA_GID}" /data/backends \
+        || warn "Could not chown the backends volume; run backend/scripts/chown-api-data.sh"
+fi
 
 info "Starting oCabra services: ${START_SERVICES[*]}"
 "${COMPOSE[@]}" up -d "${START_SERVICES[@]}"
 ok "Containers started"
 
-info "Waiting for API to become healthy..."
-MAX_WAIT=120; ELAPSED=0
+info "Waiting for the API (the first start applies the database migrations)..."
+MAX_WAIT=180; ELAPSED=0
 while [ "$ELAPSED" -lt "$MAX_WAIT" ]; do
-    if curl -sf http://localhost:8484/health >/dev/null 2>&1; then break; fi
+    if curl -sf "http://localhost:${HTTP_PORT}/health" >/dev/null 2>&1; then break; fi
     sleep 3
     ELAPSED=$((ELAPSED + 3))
     printf '.'
@@ -236,7 +423,7 @@ echo
 if [ "$ELAPSED" -ge "$MAX_WAIT" ]; then
     err "API did not become healthy within ${MAX_WAIT}s."
     "${COMPOSE[@]}" ps
-    fatal "Inspect logs with: docker compose logs api hw-monitor"
+    fatal "Inspect logs with: docker compose logs api docker-agent hw-monitor"
 fi
 ok "API is healthy"
 
@@ -245,11 +432,23 @@ if $IS_WSL; then
     warn "Validate GPU ordering before relying on per-GPU placement on a multi-GPU Windows host."
 fi
 
+URL="http://localhost:${HTTP_PORT}"
 echo -e "\n${BOLD}=== oCabra is running ===${NC}\n"
-echo -e "  Dashboard:  ${GREEN}http://localhost:8484${NC}"
-echo -e "  OpenAI API: ${GREEN}http://localhost:8484/v1${NC}"
-echo -e "  Ollama API: ${GREEN}http://localhost:8484/api${NC}"
-echo -e "  API docs:   ${GREEN}http://localhost:8484/docs${NC}\n"
+echo -e "  Panel:      ${GREEN}${URL}${NC}"
+echo -e "  OpenAI API: ${GREEN}${URL}/v1${NC}"
+echo -e "  Ollama API: ${GREEN}${URL}/api${NC}"
+echo -e "  API docs:   ${GREEN}${URL}/docs${NC}\n"
+if [ -n "$GENERATED_ADMIN_PASS" ]; then
+    echo -e "  Login:      ${BOLD}$(env_value OCABRA_ADMIN_USER)${NC} / ${BOLD}${GENERATED_ADMIN_PASS}${NC}   (generated; also in .env as OCABRA_ADMIN_PASS)\n"
+elif [ -n "$(env_value OCABRA_ADMIN_USER)" ]; then
+    echo -e "  Login:      ${BOLD}$(env_value OCABRA_ADMIN_USER)${NC} (password: OCABRA_ADMIN_PASS in .env)\n"
+fi
+echo -e "  ${BOLD}Next steps${NC}"
+echo -e "   1. Log in, open ${BOLD}Backends${NC} and install ${BOLD}llama.cpp${NC} (a pre-built download, a few minutes)."
+echo -e "   2. ${BOLD}Explore${NC}: search a model; each file shows whether it fits this machine"
+echo -e "      ($(( TOTAL_VRAM_MB / 1024 )) GB of VRAM on ${GPU_COUNT} GPU(s), $(( RAM_MB / 1024 )) GB of RAM)."
+echo -e "   3. ${BOLD}API Keys${NC}: create a key and call ${URL}/v1/chat/completions.\n"
+echo -e "  Back up ${BOLD}.env${NC}: OCABRA_SECRETS_KEY encrypts secrets stored in the database.\n"
 echo -e "  ${BOLD}docker compose logs -f api${NC}   Follow API logs"
 echo -e "  ${BOLD}docker compose ps${NC}            Show running services"
 echo -e "  ${BOLD}docker compose down${NC}          Stop all services\n"

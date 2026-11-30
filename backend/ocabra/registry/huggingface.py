@@ -36,6 +36,17 @@ _BACKEND_BY_TASK = {
     "text-to-speech": "tts",
 }
 
+_GGUF_TEXT_TASKS = {
+    "",
+    "text-generation",
+    "text2text-generation",
+    "image-text-to-text",
+    "feature-extraction",
+    "sentence-similarity",
+    "text-ranking",
+    "text-classification",
+}
+
 _BACKEND_BY_LIBRARY = {
     "diffusers": "diffusers",
     "transformers": "vllm",
@@ -121,6 +132,60 @@ class _CompatibilityAssessment:
         return self.compatibility != "unsupported"
 
 
+SEARCH_EXPAND = (
+    "pipeline_tag",
+    "downloads",
+    "likes",
+    "tags",
+    "siblings",
+    "library_name",
+    "gated",
+    "createdAt",
+    "lastModified",
+    "safetensors",
+    "gguf",
+)
+#: Bytes per parameter by safetensors dtype.
+_DTYPE_BYTES = {"F32": 4, "BF16": 2, "F16": 2, "F8_E4M3": 1, "F8_E5M2": 1, "I8": 1, "U8": 1}
+#: Q4_K_M averages ~4.85 bits per weight: the file Explore suggests first.
+GGUF_Q4_BYTES_PER_PARAM = 4.85 / 8
+
+
+def search_size_info(model: Any) -> dict[str, Any]:
+    """Size facts of a search result from the Hub's metadata.
+
+    ``size_bytes`` is what the default download weighs: the safetensors at
+    their dtypes, or for a GGUF-only repo a Q4_K_M file (the quant offered
+    first). ``parameters_b`` in billions. Both ``None``/0 when unknown.
+    """
+    names = [str(getattr(s, "rfilename", "")) for s in (getattr(model, "siblings", None) or [])]
+    formats: list[str] = []
+    st = getattr(model, "safetensors", None)
+    gguf = getattr(model, "gguf", None) or {}
+    if st is not None or any(n.endswith(".safetensors") for n in names):
+        formats.append("safetensors")
+    if gguf or any(n.lower().endswith(".gguf") for n in names):
+        formats.append("gguf")
+    params = int(getattr(st, "total", 0) or 0) if st is not None else 0
+    size = 0
+    if params:
+        by_dtype = getattr(st, "parameters", None) or {}
+        size = sum(int(n) * _DTYPE_BYTES.get(str(d).upper(), 2) for d, n in by_dtype.items())
+        size = size or params * 2
+    if isinstance(gguf, dict) and gguf.get("total"):
+        g_params = int(gguf["total"])
+        params = params or g_params
+        if "safetensors" not in formats:
+            size = int(g_params * GGUF_Q4_BYTES_PER_PARAM)
+    ctx = gguf.get("context_length") if isinstance(gguf, dict) else None
+    return {
+        "size_bytes": size,
+        "parameters_b": round(params / 1e9, 2) if params else None,
+        "formats": formats,
+        "context_length": int(ctx) if isinstance(ctx, int) and ctx > 0 else None,
+    }
+
+
 class HuggingFaceRegistry:
     def __init__(self) -> None:
         # repo_id → result of the lightweight (config + tokenizer) probe. The
@@ -165,6 +230,11 @@ class HuggingFaceRegistry:
                     pipeline_tag=task or None,
                     limit=limit,
                     token=settings.hf_token or None,
+                    # With ``expand`` only these come back. ``safetensors``
+                    # and ``gguf`` carry the parameter count: the search
+                    # listing has no file sizes, so every card said
+                    # «size unknown» before.
+                    expand=list(SEARCH_EXPAND),
                 )
             )
 
@@ -172,12 +242,13 @@ class HuggingFaceRegistry:
         cards: list[HFModelCard] = []
         for model in models:
             siblings = list(getattr(model, "siblings", []) or [])
+            size_info = search_size_info(model)
             size_bytes = sum(
                 int(getattr(s, "size", 0) or 0)
                 for s in siblings
                 if str(getattr(s, "rfilename", "")).endswith(".safetensors")
                 or str(getattr(s, "rfilename", "")).endswith(".bin")
-            )
+            ) or int(size_info["size_bytes"] or 0)
             vllm_support = self._infer_vllm_support(
                 task=getattr(model, "pipeline_tag", None),
                 tags=list(getattr(model, "tags", []) or []),
@@ -223,6 +294,9 @@ class HuggingFaceRegistry:
                     vllm_support=vllm_support,
                     created_at=getattr(model, "created_at", None),
                     last_modified=getattr(model, "last_modified", None),
+                    parameters_b=size_info["parameters_b"],
+                    formats=size_info["formats"],
+                    context_length=size_info["context_length"],
                 )
             )
         return cards
@@ -322,10 +396,7 @@ class HuggingFaceRegistry:
             return nemo_variants
 
         # Standard variant (download config + safetensors/bin tokenizer files).
-        has_standard = any(
-            n.endswith(".safetensors") or n.endswith(".bin")
-            for n in names
-        )
+        has_standard = any(n.endswith(".safetensors") or n.endswith(".bin") for n in names)
         if has_standard:
             total = sum(
                 i["size"]
@@ -409,11 +480,7 @@ class HuggingFaceRegistry:
         ):
             supported = self._supported_payload_hint(backend_hint=backend_hint)
             available_exts = sorted(
-                {
-                    Path(name).suffix.lower()
-                    for name in sibling_names
-                    if Path(name).suffix
-                }
+                {Path(name).suffix.lower() for name in sibling_names if Path(name).suffix}
             )
             raise ValueError(
                 "This Hugging Face repo does not expose supported native weights for oCabra "
@@ -484,9 +551,7 @@ class HuggingFaceRegistry:
         await asyncio.to_thread(target_dir.mkdir, parents=True, exist_ok=True)
         token = settings.hf_token or None
         info = await asyncio.to_thread(
-            lambda: model_info(
-                repo_id=repo_id, revision=revision, files_metadata=True, token=token
-            )
+            lambda: model_info(repo_id=repo_id, revision=revision, files_metadata=True, token=token)
         )
         wanted = [
             s
@@ -525,6 +590,24 @@ class HuggingFaceRegistry:
         normalized_task = (task or "").strip().lower()
         normalized_library = (library_name or "").strip().lower()
         normalized_tags = {str(tag).strip().lower() for tag in (tags or []) if str(tag).strip()}
+        file_names = [str(s.get("rfilename", "")).lower() for s in siblings]
+
+        # A GGUF-only repo of a text/vision/embedding model is llama.cpp's,
+        # whatever its pipeline tag: «text-generation» mapped every *-GGUF
+        # repo to vLLM, which cannot load it.
+        # Ternary/1-bit files (BitNet, Bonsai) are the bitnet backend's.
+        if (
+            normalized_task in _GGUF_TEXT_TASKS
+            and any(name.endswith(".gguf") for name in file_names)
+            and not any(name.endswith((".safetensors", ".bin")) for name in file_names)
+        ):
+            from ocabra.registry.bitnet_registry import _TERNARY_FILE_MARKERS
+
+            ternary = any(
+                name.endswith(".gguf") and any(m in name for m in _TERNARY_FILE_MARKERS)
+                for name in file_names
+            )
+            return "bitnet" if ternary or "bitnet" in (repo_id or "").lower() else "llama_cpp"
 
         if normalized_task in _BACKEND_BY_TASK:
             return _BACKEND_BY_TASK[normalized_task]
@@ -560,9 +643,8 @@ class HuggingFaceRegistry:
         # GGUF-only repos (typical for *-GGUF mirror repos): llama.cpp is the
         # right runtime. Detected as a hint when there are no transformers
         # weights at all but at least one .gguf file is present.
-        if (
-            any(name.endswith(".gguf") for name in names)
-            and not any(name.endswith((".safetensors", ".bin")) for name in names)
+        if any(name.endswith(".gguf") for name in names) and not any(
+            name.endswith((".safetensors", ".bin")) for name in names
         ):
             return "llama_cpp"
         return "vllm"
@@ -582,9 +664,7 @@ class HuggingFaceRegistry:
         lowered = [name.lower() for name in names]
         # If the primary is not llama.cpp but there are .gguf files alongside,
         # surface llama.cpp as an alternative.
-        if not is_llama_cpp_family(primary) and any(
-            name.endswith(".gguf") for name in lowered
-        ):
+        if not is_llama_cpp_family(primary) and any(name.endswith(".gguf") for name in lowered):
             # Offer BOTH llama.cpp backends: upstream and the Makespace fork.
             # The fork is a strict superset (on-demand vision), but upstream
             # stays the inferred primary so a deployment that only has it
@@ -690,9 +770,7 @@ class HuggingFaceRegistry:
             ]
             # Multi-shard GGUF: artifact looks like "model-00001-of-00003.gguf".
             # Add a glob so all shards are downloaded together.
-            shard_match = re.search(
-                r"^(.*)-\d{5}-of-(\d{5})\.gguf$", artifact, re.IGNORECASE
-            )
+            shard_match = re.search(r"^(.*)-\d{5}-of-(\d{5})\.gguf$", artifact, re.IGNORECASE)
             if shard_match:
                 base = shard_match.group(1)
                 shard_total = shard_match.group(2)
@@ -764,9 +842,7 @@ class HuggingFaceRegistry:
         if canonical and canonical.lower() in lowered_to_original:
             return lowered_to_original[canonical.lower()]
 
-        nemo_candidates = sorted(
-            name for name in sibling_names if name.lower().endswith(".nemo")
-        )
+        nemo_candidates = sorted(name for name in sibling_names if name.lower().endswith(".nemo"))
         if nemo_candidates:
             return nemo_candidates[0]
         return None
@@ -807,6 +883,7 @@ class HuggingFaceRegistry:
             groups.setdefault(stem, []).append(item)
 
         variants: list[HFModelVariant] = []
+
         # Sort groups so the most useful quantization tends to come first.
         # Heuristic: prefer Q4_K_M, then by size ascending (lighter quants
         # first). For a typical GGUF mirror the user will want a moderate
@@ -854,9 +931,7 @@ class HuggingFaceRegistry:
                     is_default=is_default,
                     installable=True,
                     compatibility="compatible",
-                    compatibility_reason=(
-                        f"GGUF artifact {primary['name']} for llama.cpp."
-                    ),
+                    compatibility_reason=(f"GGUF artifact {primary['name']} for llama.cpp."),
                     compatible_backends=backends_for_files([primary["name"]]),
                     vllm_support=None,
                 )

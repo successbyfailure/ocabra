@@ -14,6 +14,7 @@ import type {
   LocalModel,
   OllamaModelCard,
   OllamaModelVariant,
+  PlacementBudget,
 } from "@/types"
 
 export function toHFVLLMSupport(raw: unknown): HFModelCard["vllmSupport"] {
@@ -151,6 +152,24 @@ export function toDownloadJob(raw: unknown): DownloadJob {
     kind: (data.kind === "update"
       ? "update"
       : "install") as DownloadJob["kind"],
+    setupWarnings: Array.isArray(data.setup_warnings ?? data.setupWarnings)
+      ? ((data.setup_warnings ?? data.setupWarnings) as unknown[]).map(String)
+      : [],
+  };
+}
+
+export function toPlacementBudget(raw: unknown): PlacementBudget {
+  const data = isRecord(raw) ? raw : {};
+  const gpus = Array.isArray(data.gpus) ? data.gpus : [];
+  return {
+    gpus: gpus.filter(isRecord).map((g) => ({
+      index: Number(g.index ?? 0),
+      name: String(g.name ?? ""),
+      totalMb: Number(g.total_mb ?? g.totalMb ?? 0),
+      budgetMb: Number(g.budget_mb ?? g.budgetMb ?? 0),
+    })),
+    ramTotalMb: Number(data.ram_total_mb ?? data.ramTotalMb ?? 0),
+    ramAvailableMb: Number(data.ram_available_mb ?? data.ramAvailableMb ?? 0),
   };
 }
 
@@ -164,6 +183,8 @@ export function toOllamaModelCard(raw: unknown): OllamaModelCard {
     tags: Array.isArray(data.tags) ? data.tags.map(String) : [],
     sizeGb: size == null ? null : Number(size),
     pulls: Number(data.pulls ?? 0),
+    capabilities: Array.isArray(data.capabilities) ? data.capabilities.map(String) : [],
+    sizes: Array.isArray(data.sizes) ? data.sizes.map(String) : [],
     compatibleBackends: toCompatibleBackends(
       data.compatible_backends ?? data.compatibleBackends,
     ),
@@ -203,6 +224,15 @@ export function toHFModelCard(raw: unknown): HFModelCard {
     compatibleBackends: toCompatibleBackends(
       data.compatible_backends ?? data.compatibleBackends,
     ),
+    parametersB:
+      (data.parameters_b ?? data.parametersB) == null
+        ? null
+        : Number(data.parameters_b ?? data.parametersB),
+    formats: Array.isArray(data.formats) ? data.formats.map(String) : [],
+    contextLength:
+      (data.context_length ?? data.contextLength) == null
+        ? null
+        : Number(data.context_length ?? data.contextLength),
   };
 }
 
@@ -406,6 +436,17 @@ export const registryApiModule = {
           `/ocabra/registry/ollama/${encodeURIComponent(modelName)}/variants`,
         )
       ).map(toOllamaVariant),
+    /** Null when the server predates the endpoint (the dialog falls back to
+     *  judging by total VRAM). */
+    getPlacementBudget: async (): Promise<PlacementBudget | null> => {
+      try {
+        return toPlacementBudget(
+          await request<unknown>("GET", "/ocabra/registry/placement-budget"),
+        );
+      } catch {
+        return null;
+      }
+    },
     listLocal: async (opts: { refresh?: boolean } = {}) =>
       (
         await request<unknown[]>(

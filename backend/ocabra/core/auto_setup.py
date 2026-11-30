@@ -91,6 +91,30 @@ class SetupPlan:
         }
 
 
+PROJECTION_UNAVAILABLE = (
+    "No se pudo proyectar la memoria (falta llama-fit-params en el backend de llama.cpp): "
+    "no se han creado peldaños. Reinstala llama.cpp desde Backends y pulsa «Configurar "
+    "automáticamente» en el editor del modelo."
+)
+
+_GPU_NAME_NOISE = {"nvidia", "geforce", "rtx", "gtx", "laptop", "gpu", "graphics", "tesla"}
+
+
+def _gpu_label(name: str) -> str:
+    """Short card name for a rung label: «NVIDIA GeForce RTX 3090» → «3090»,
+    «… RTX 4060 Laptop GPU» → «4060» (``split()[-1]`` gave «GPU»)."""
+    words = [w for w in str(name or "").split() if w.lower() not in _GPU_NAME_NOISE]
+    if not words:
+        return "GPU"
+    if len(words) > 1 and words[1].lower() in {"ti", "super"}:
+        return f"{words[0]} {words[1]}"
+    return words[0]
+
+
+def _multi_label(gpus: list[int]) -> str:
+    return "Dual" if len(gpus) == 2 else f"{len(gpus)} GPU"
+
+
 def _gpu_value(gpu: Any, name: str, default: Any = 0) -> Any:
     return getattr(gpu, name, None) if not isinstance(gpu, dict) else gpu.get(name, default)
 
@@ -181,6 +205,17 @@ class _Projector:
         self._backend = backend
         self._state = state
         self._extra = materialized_extra(state)
+        #: Set while planning rungs with weights in RAM (from
+        #: ``offload_limit_mb``): a projection whose host side needs more than
+        #: this (see ``ram_need``) does not fit.
+        self.host_limit_mb: int | None = None
+        self.offload_limit_mb: int | None = None
+        #: ``host_mb`` → RAM a load must keep resident (mlock, lookup tables).
+        self.ram_need: Any = lambda host_mb: host_mb
+        #: Some projection came back but went over ``host_limit_mb``.
+        self.hit_ram_limit = False
+        #: The backend returned no projection at all (no llama-fit-params).
+        self.unavailable = False
 
     async def __call__(self, gpus: list[int], overrides: dict[str, Any]) -> dict | None:
         extra = copy.deepcopy(self._extra)
@@ -197,11 +232,20 @@ class _Projector:
                 section.pop(key, None)
         extra["llama_cpp"] = section
         extra.pop("_runtime", None)
-        return await self._backend.project_memory(self._state.backend_model_id, gpus, extra)
+        proj = await self._backend.project_memory(self._state.backend_model_id, gpus, extra)
+        if proj is None:
+            self.unavailable = True
+            return None
+        if self.host_limit_mb is not None:
+            need = int(self.ram_need(int(proj.get("host_mb") or 0)))
+            if need > self.host_limit_mb:
+                self.hit_ram_limit = True
+                return {**proj, "over_ram": True}
+        return proj
 
 
 def _fits(projection: dict | None, budgets: dict[int, int]) -> bool:
-    if not projection:
+    if not projection or projection.get("over_ram"):
         return False
     per_gpu = projection.get("vram_by_gpu") or {}
     if not per_gpu and budgets:
@@ -313,15 +357,45 @@ async def _fit_on(
     ctx, proj = await _max_context(project, gpus, full, budgets, native)
     if ctx or not allow_cpu or layers <= 0:
         return ctx, ({"gpu_layers": None, "n_cpu_moe": None} if ctx else {}), proj
-    target = min(native, TARGET_CONTEXT)
-    found, _ = await min_offload(project, gpus, budgets, target, base=base, layers=layers, moe=moe)
-    n_off = layers if found is None else found
-    over = (
-        {**base, "gpu_layers": 999, "n_cpu_moe": n_off}
-        if moe
-        else {**base, "gpu_layers": max(0, layers - n_off), "n_cpu_moe": None}
+    return await _offload_on(
+        project,
+        gpus,
+        budgets,
+        native,
+        min(native, TARGET_CONTEXT),
+        layers=layers,
+        moe=moe,
+        base=base,
     )
-    ctx, proj = await _max_context(project, gpus, over, budgets, native)
+
+
+async def _offload_on(
+    project: _Projector,
+    gpus: list[int],
+    budgets: dict[int, int],
+    native: int,
+    target: int,
+    *,
+    layers: int,
+    moe: bool,
+    base: dict[str, Any],
+) -> tuple[int, dict[str, Any], dict | None]:
+    """Fewest layers/experts in RAM for ``target``, then the largest context
+    with that split. Only within the RAM the host has free (``offload_limit_mb``)."""
+    project.host_limit_mb = project.offload_limit_mb
+    try:
+        found, _ = await min_offload(
+            project, gpus, budgets, target, base=base, layers=layers, moe=moe
+        )
+        n_off = layers if found is None else found
+        over = (
+            {**base, "gpu_layers": 999, "n_cpu_moe": n_off}
+            if moe
+            else {**base, "gpu_layers": max(0, layers - n_off), "n_cpu_moe": None}
+        )
+        ctx, proj = await _max_context(project, gpus, over, budgets, native)
+    finally:
+        project.host_limit_mb = None
     placement = (
         {"gpu_layers": None, "n_cpu_moe": n_off}
         if moe
@@ -370,21 +444,33 @@ async def plan_setup(
     allow_cpu: bool,
 ) -> SetupPlan:
     """Plan the rungs for ``state`` on the selected devices (nothing written)."""
-    plan = await _plan_setup(model_manager, backend, state, gpus=gpus, allow_cpu=allow_cpu)
-    section = materialized_extra(state).get("llama_cpp") or {}
-    mlock_opt = section.get("mlock") if isinstance(section, dict) else None
     from ocabra.core import host_memory
 
-    warn_ram(
-        plan,
-        mlock=bool(settings.llama_cpp_mlock if mlock_opt is None else mlock_opt),
-        model_file_mb=host_memory.file_mb(
-            section.get("model_path") if isinstance(section, dict) else None
-        ),
-        lookup_mb=host_memory.lookup_tables_mb(
-            section.get("model_path") if isinstance(section, dict) else None
-        ),
+    section = materialized_extra(state).get("llama_cpp") or {}
+    if not isinstance(section, dict):
+        section = {}
+    mlock_opt = section.get("mlock")
+    mlock = bool(settings.llama_cpp_mlock if mlock_opt is None else mlock_opt)
+    model_file_mb = host_memory.file_mb(section.get("model_path"))
+    lookup_mb = host_memory.lookup_tables_mb(section.get("model_path"))
+
+    def ram_need(host_mb: int) -> int:
+        return host_memory.llama_ram_need_mb(
+            host_mb, model_file_mb=model_file_mb, mlock=mlock, lookup_mb=lookup_mb
+        )
+
+    mem = host_memory.read_host_memory() if allow_cpu else None
+    ram_limit = max(0, int(mem["available_mb"]) - host_memory.RAM_MARGIN_MB) if mem else None
+    plan = await _plan_setup(
+        model_manager,
+        backend,
+        state,
+        gpus=gpus,
+        allow_cpu=allow_cpu,
+        ram_limit_mb=ram_limit,
+        ram_need=ram_need,
     )
+    warn_ram(plan, mlock=mlock, model_file_mb=model_file_mb, lookup_mb=lookup_mb)
     return plan
 
 
@@ -395,6 +481,8 @@ async def _plan_setup(
     *,
     gpus: list[int],
     allow_cpu: bool,
+    ram_limit_mb: int | None = None,
+    ram_need: Any = None,
 ) -> SetupPlan:
     from ocabra.core import vram_planner as vp
 
@@ -403,6 +491,9 @@ async def _plan_setup(
     plan.budgets = budgets_list
     budgets = {b.index: b.budget_mb for b in budgets_list}
     project = _Projector(backend, state)
+    project.offload_limit_mb = ram_limit_mb
+    if ram_need is not None:
+        project.ram_need = ram_need
 
     section = materialized_extra(state).get("llama_cpp") or {}
     base_mode = str(section.get("split_mode") or "")
@@ -439,11 +530,17 @@ async def _plan_setup(
     single_ctx, single_place, single_proj = await _fit_on(
         project, [big], budgets, native, layers=layers, moe=moe, allow_cpu=False, mode=mode
     )
+    if project.unavailable:
+        # Without llama-fit-params every projection is None and the plan
+        # would read as «does not fit anywhere»: the model kept its native
+        # context with every layer on the GPU and failed at first load.
+        plan.warnings.append(PROJECTION_UNAVAILABLE)
+        return plan
     if single_ctx:
         plan.rungs.append(
             Rung(
                 key="normal",
-                label=f"{budgets_list[0].name.split()[-1]} · {single_ctx // 1024}k",
+                label=f"{_gpu_label(budgets_list[0].name)} · {single_ctx // 1024}k",
                 gpus=[big],
                 context=single_ctx,
                 placement=single_place,
@@ -467,7 +564,7 @@ async def _plan_setup(
                 plan.rungs.append(
                     Rung(
                         key="extended",
-                        label=f"Dual · {ctx // 1024}k",
+                        label=f"{_multi_label(all_gpus)} · {ctx // 1024}k",
                         gpus=all_gpus,
                         context=ctx,
                         placement={**place, **_split(all_gpus, budgets, mode)},
@@ -476,6 +573,28 @@ async def _plan_setup(
                         probe=await _probe_from_projection(
                             project, all_gpus, overrides, ctx, proj or {}, budgets
                         ),
+                    )
+                )
+        best = max(r.context for r in plan.rungs)
+        target = min(native, TARGET_CONTEXT)
+        if allow_cpu and layers > 0 and best < target:
+            # Fits a GPU only with a short context: with the CPU allowed, also
+            # a rung that moves the fewest layers/experts to RAM to reach
+            # TARGET_CONTEXT (slower, but a usable context on a small card).
+            base = {"parallel_slots": DEFAULT_PARALLEL, **_split([big], budgets, mode)}
+            ctx, place, proj = await _offload_on(
+                project, [big], budgets, native, target, layers=layers, moe=moe, base=base
+            )
+            if ctx > best:
+                plan.rungs.append(
+                    Rung(
+                        key="ram",
+                        label=f"{_gpu_label(budgets_list[0].name)} · {ctx // 1024}k · RAM",
+                        gpus=[big],
+                        context=ctx,
+                        placement=place,
+                        vram_by_gpu=dict((proj or {}).get("vram_by_gpu") or {}),
+                        host_mb=int((proj or {}).get("host_mb") or 0),
                     )
                 )
         return plan
@@ -492,17 +611,27 @@ async def _plan_setup(
                 "No cabe con la decodificación especulativa: su borrador ocupa GPU. "
                 "Quítala en Aceleración y vuelve a calcular."
             )
-        else:
+        elif not allow_cpu:
             plan.warnings.append(
                 "No cabe en las GPU elegidas: marca también la CPU para dejar parte en RAM."
-                if not allow_cpu
-                else "No cabe ni con la CPU: el modelo es demasiado grande para estos dispositivos."
+            )
+        elif project.hit_ram_limit and ram_limit_mb is not None:
+            plan.warnings.append(
+                "No cabe ni repartido entre GPU y RAM: haría falta más RAM libre de la que "
+                f"hay ({ram_limit_mb / 1024:.1f} GB disponibles). Prueba una cuantización "
+                "más pequeña."
+            )
+        else:
+            plan.warnings.append(
+                "No cabe ni con la CPU: el modelo es demasiado grande para estos dispositivos."
             )
         return plan
     multi = len(all_gpus) > 1
     placement = {**place, **(_split(all_gpus, budgets, mode) if multi else {})}
     in_ram = place.get("n_cpu_moe") or (place.get("gpu_layers") is not None)
-    label = ("Dual" if multi else budgets_list[0].name.split()[-1]) + f" · {ctx // 1024}k"
+    label = (_multi_label(all_gpus) if multi else _gpu_label(budgets_list[0].name)) + (
+        f" · {ctx // 1024}k"
+    )
     if in_ram:
         label += " · RAM"
     overrides = {"parallel_slots": DEFAULT_PARALLEL, **_split(all_gpus, budgets, mode)}

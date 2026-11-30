@@ -41,7 +41,11 @@ def _overrides():
     }
 
 
-def test_coordinator_starts_probed_two_gpu_presets_below_their_maximum():
+def test_coordinator_starts_probed_two_gpu_presets_below_their_maximum(monkeypatch):
+    from ocabra.config import settings
+
+    # The hub's reserve (its .env since 2026-11-30; the code default is {}).
+    monkeypatch.setattr(settings, "llama_cpp_multi_gpu_reserve_mb", {"0": 3300})
     overrides = _overrides()
     _apply_multi_gpu_reserve(overrides, {"context_probe": {"extended": PROBE}}, "extended", [0, 1])
 
