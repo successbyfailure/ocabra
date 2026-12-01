@@ -359,6 +359,24 @@ python -m ocabra.benchmarks.regrade            # qué cambiaría
 python -m ocabra.benchmarks.regrade --apply    # aplicarlo (la nota anterior queda en metrics_before)
 ```
 
+### Notas que no valen
+
+Un intento terminado puede tener una nota que no mide el modelo. El API lo
+indica en el `scoringIssue` del intento, la tabla de intentos lo enseña como
+«nota no válida» con el motivo, y el ranking lo salta y usa la medida válida
+anterior. Nada se borra: las capturas de esos intentos se conservan.
+
+- Se detectan solos: Escriba sin nota de calidad (sin `precision`, con error o
+  sin llegar a medir).
+- Los marca `python -m ocabra.benchmarks.invalidate --apply`, comprobando cada
+  caso con sus capturas y artefactos (sin `--apply` solo informa): errores
+  429/5xx de un proveedor externo en más del 2 % de las peticiones; respuestas
+  cortadas por topes que ya no se usan (256 tokens en las suites deterministas
+  antes de la 0.166.0; 4096 en IFEval antes de la 0.167.0, si son más del 5 % y
+  al menos dos); `ollama/gemma4` en IFEval con el tope de 4096; y pods medidos
+  antes de la 0.145.6, que no recibían el muestreo de nuestros perfiles. La
+  marca queda en `result.invalid` con la regla, el motivo y la fecha.
+
 La suite **Velocidad de embeddings** (`ocabra/velocidad_embeddings`) es
 independiente de la evaluación de calidad de Escriba. Calienta el modelo,
 mide tres repeticiones con lotes nativos de 1, 8 y 32 textos y después cuatro

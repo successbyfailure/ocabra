@@ -361,3 +361,42 @@ def supports_api(app: str, suite: str) -> bool:
     return app in {"api", "ocabra", "bfcl", "ifeval", "corrala", "fulcrum"} or (
         app == "escriba" and suite in {"llm", "criba"}
     )
+
+
+def attempt_issue(app: str, suite: str, model: str, result: object) -> dict[str, str] | None:
+    """Por qué la nota de un intento terminado no mide el modelo, si no la mide.
+
+    Dos fuentes: la marca ``result.invalid`` que deja la limpieza de notas
+    (``python -m ocabra.benchmarks.invalidate``) tras comprobar capturas y
+    artefactos, y reglas que se ven en el propio resultado.
+    """
+    if not isinstance(result, dict):
+        return None
+    marked = result.get("invalid")
+    if isinstance(marked, dict) and marked.get("reason"):
+        return {"reason": str(marked["reason"])}
+    if app == "escriba" and suite in {"llm", "criba"}:
+        entry = result.get(model)
+        if isinstance(entry, dict) and not entry.get("quality"):
+            status = entry.get("status")
+            return {
+                "reason": "Escriba no llegó a medir el modelo"
+                + (f" (estado {status})" if status else "")
+                + ": no hay nota de calidad."
+            }
+        quality = entry.get("quality") if isinstance(entry, dict) else None
+        variants = quality.values() if isinstance(quality, dict) else ()
+        for variant in variants:
+            if not isinstance(variant, dict):
+                continue
+            if variant.get("error"):
+                return {
+                    "reason": f"Escriba no obtuvo respuesta del modelo ({variant['error']}); "
+                    "no hay nota de calidad."
+                }
+            if "precision" not in variant:
+                return {
+                    "reason": "Escriba no puntuó la calidad (sin precisión ni cobertura: "
+                    "el evaluador no llegó a sus embeddings). Solo vale la velocidad."
+                }
+    return None

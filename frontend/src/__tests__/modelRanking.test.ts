@@ -180,6 +180,15 @@ describe("global benchmark ranking", () => {
 })
 
 describe("notas invalidadas", () => {
+  it("un intento con nota no válida deja paso a la medida válida anterior", () => {
+    const valid = { ...run("ifeval", "full", "qwen", 0.8), id: "old", createdAt: "2026-11-20T12:00:00Z" }
+    const broken = run("ifeval", "full", "qwen", 0.2)
+    broken.attempts[0] = { ...broken.attempts[0], scoringIssue: { reason: "respuestas cortadas" } }
+    const ranking = buildModelRanking([valid, broken, run("bfcl", "core", "qwen", 0.8), run("corrala", "llm", "qwen", 0.8)], balanced)
+    expect(ranking[0].dimensions).toContain("ifeval")
+    expect(buildModelRanking([broken, run("bfcl", "core", "qwen", 0.8)], balanced)[0].dimensions).not.toContain("ifeval")
+  })
+
   it("una ejecución con scoringIssue no entra en el ranking", () => {
     const broken = { ...run("bfcl", "core", "qwen", 0.2), scoringIssue: { reason: "x", fixedIn: "0.137.0" } }
     const ranking = buildModelRanking([broken, run("ifeval", "full", "qwen", 0.8), run("corrala", "llm", "qwen", 0.8)], balanced)

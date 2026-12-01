@@ -179,6 +179,16 @@ function latestAttempt(run: BenchmarkRun, profile: string): BenchmarkAttempt | u
   ))
 }
 
+/**
+ * La nota de ``run.result[profile]`` es la de su último intento completado: si
+ * ese intento está marcado como no válido (errores del proveedor, respuestas
+ * cortadas por el tope…), la ejecución no cuenta para ese modelo y el ranking
+ * usa la medida válida anterior.
+ */
+function invalidForProfile(run: BenchmarkRun, profile: string): boolean {
+  return Boolean(latestAttempt(run, profile)?.scoringIssue)
+}
+
 /** ``llama_cpp/gemma4:26b`` -> ``["llama_cpp", "gemma4:26b"]``. */
 export function splitBackendPrefix(profile: string): [string | null, string] {
   const slash = profile.indexOf("/")
@@ -344,6 +354,7 @@ function observations(runs: BenchmarkRun[], filters: RankingFilters, unscored: U
     const dimension = dimensionFor(run)
     if (!dimension) return
     Object.keys(run.result).forEach((profile) => {
+      if (invalidForProfile(run, profile)) return
       const attempt = latestAttempt(run, profile)
       const version = attemptVersion(attempt)
       const hardware = attemptHardware(attempt)
@@ -431,6 +442,7 @@ function deploymentMetrics(runs: BenchmarkRun[], suite: string, key: string, fil
   for (const run of [...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
     if (run.status !== "completed" || run.scoringIssue || run.sampling === "recommended" || !["ocabra", "api"].includes(run.app) || run.suite !== suite) continue
     for (const [profile, result] of Object.entries(run.result)) {
+      if (invalidForProfile(run, profile)) continue
       const attempt = latestAttempt(run, profile)
       const hardware = attemptHardware(attempt)
       if (filters.hardware && hardware !== filters.hardware || filters.ocabraVersion && attemptVersion(attempt) !== filters.ocabraVersion) continue

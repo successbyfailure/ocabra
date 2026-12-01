@@ -16,6 +16,22 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.167.0 — 2026-12-01
+
+- **Benchmarks: IFEval sube su tope de salida de 4096 a 16384 tokens** y
+  publica `truncated_rate` y `empty_response_rate`. Con 4096 los modelos que
+  razonan lo agotaban y devolvían la respuesta vacía (nemotron-ultra en la
+  mitad de los casos, nemotron-super en uno de cada cinco), que el scorer
+  cuenta como instrucción no seguida.
+- **Intentos con nota no válida.** Cada intento de
+  `GET /ocabra/benchmarks/runs` trae `scoringIssue` (`{reason}` o `null`)
+  cuando terminó pero su nota no mide el modelo: errores del proveedor
+  puntuados como respuestas malas, respuestas cortadas por un tope que ya no
+  se usa, Escriba sin nota de calidad, `ollama/gemma4` en IFEval o un pod
+  medido sin el muestreo de nuestros perfiles. El ranking los salta y usa la
+  medida válida anterior; no se borra nada (las capturas siguen ahí). La
+  limpieza de lo ya medido: `python -m ocabra.benchmarks.invalidate --apply`.
+
 ## 0.166.1 — 2026-12-01
 
 - **Los perfiles derivados de un mismo modelo llama.cpp ya conservan procesos

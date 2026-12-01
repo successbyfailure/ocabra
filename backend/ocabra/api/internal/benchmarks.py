@@ -17,7 +17,13 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import selectinload
 
 from ocabra.api._deps_auth import UserContext, require_role
-from ocabra.benchmarks.catalog import APPS, catalog_payload, scoring_issue, supports_api
+from ocabra.benchmarks.catalog import (
+    APPS,
+    attempt_issue,
+    catalog_payload,
+    scoring_issue,
+    supports_api,
+)
 from ocabra.benchmarks.manager import list_runs, load_run, next_schedule_occurrence
 from ocabra.benchmarks.models import normalize_models
 from ocabra.benchmarks.models import validate_models as validate_bench_models
@@ -219,7 +225,12 @@ class BenchmarkScheduleCreate(BenchmarkRunCreate):
         return value
 
 
-def _attempt_payload(attempt) -> dict[str, object]:
+def _attempt_payload(attempt, run: BenchmarkRun | None = None) -> dict[str, object]:
+    issue = (
+        attempt_issue(run.app, run.suite, attempt.model, attempt.result)
+        if run is not None and attempt.status == "completed"
+        else None
+    )
     return {
         "id": str(attempt.id),
         "model": attempt.model,
@@ -232,6 +243,7 @@ def _attempt_payload(attempt) -> dict[str, object]:
         "startedAt": attempt.started_at.isoformat(),
         "finishedAt": attempt.finished_at.isoformat() if attempt.finished_at else None,
         "result": attempt.result,
+        "scoringIssue": issue,
     }
 
 
@@ -318,7 +330,9 @@ def _run_payload(run: BenchmarkRun, *, include_attempts: bool = True) -> dict[st
         "createdAt": run.created_at.isoformat(),
         "startedAt": run.started_at.isoformat() if run.started_at else None,
         "finishedAt": run.finished_at.isoformat() if run.finished_at else None,
-        "attempts": [_attempt_payload(item) for item in run.attempts] if include_attempts else [],
+        "attempts": [_attempt_payload(item, run) for item in run.attempts]
+        if include_attempts
+        else [],
         "scoringIssue": _run_scoring_issue(run, include_attempts),
     }
 

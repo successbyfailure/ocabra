@@ -118,11 +118,15 @@ export interface BenchmarkAttempt {
       computeTimeMs?: number | null;
       gpuEnergyWh?: number | null;
       tokenCoverage?: number;
+      /** Reintentos por 429/5xx del proveedor externo. */
+      retries?: number;
     };
   };
   returnCode: number | null;
   externalRequests: Array<Record<string, unknown>>;
   error: string | null;
+  /** El intento terminó pero su nota no mide el modelo (no cuenta en el ranking). */
+  scoringIssue?: { reason: string } | null;
   startedAt: string;
   finishedAt: string | null;
   result: Record<string, unknown> | null;

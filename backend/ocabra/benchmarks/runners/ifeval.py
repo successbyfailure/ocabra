@@ -65,6 +65,13 @@ def _retry_after(exc: urllib.error.HTTPError) -> float:
         return RETRY_DELAY_S
 
 
+# Tope de salida, razonamiento incluido. Con 4096 los modelos que razonan lo
+# agotaban y devolvían la respuesta vacía (nemotron-ultra, 50-58 % de los casos;
+# nemotron-super, 19 % de la final), que el scorer cuenta como instrucción no
+# seguida. Igual que el resto de pruebas de chat de calidad (Escriba usa 16384).
+MAX_OUTPUT_TOKENS = 16384
+
+
 def _request(prompt: str, model: str) -> tuple[str, float, dict[str, object]]:
     base_url = os.environ["OPENAI_COMPATIBLE_URL"].rstrip("/")
     endpoint = f"{base_url}/v1/chat/completions"
@@ -73,7 +80,7 @@ def _request(prompt: str, model: str) -> tuple[str, float, dict[str, object]]:
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0,
-            "max_tokens": 4096,
+            "max_tokens": MAX_OUTPUT_TOKENS,
         }
     ).encode()
     request = urllib.request.Request(
@@ -272,6 +279,7 @@ def main() -> int:
         "status": "completed",
         "cases": len(inputs),
         "concurrency": args.concurrency,
+        "output_limit": MAX_OUTPUT_TOKENS,
         "metrics": {
             "strict_prompt_accuracy": strict[0],
             "strict_instruction_accuracy": strict[1],
@@ -280,6 +288,11 @@ def main() -> int:
             "latency_s_p50": statistics.median(latencies),
             "input_tokens": sum(int(row["input_tokens"]) for row in rows),
             "output_tokens": sum(int(row["output_tokens"]) for row in rows),
+            # Cortadas por el tope o vacías: si son muchas, la nota mide el tope.
+            "truncated_rate": statistics.mean(case["finish_reason"] == "length" for case in cases),
+            "empty_response_rate": statistics.mean(
+                not str(case["response"] or "").strip() for case in cases
+            ),
         },
     }
     (output / "results.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

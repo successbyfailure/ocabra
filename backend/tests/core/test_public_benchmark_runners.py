@@ -19,13 +19,20 @@ def test_bfcl_adds_dependency_omitted_by_the_official_project(monkeypatch) -> No
     command = bfcl._official_environment_command("/usr/bin/uv", Path("/bfcl"))
 
     assert command[:7] == [
-        "/usr/bin/uv", "run", "--project", "/bfcl", "--with", "soundfile", "python"
+        "/usr/bin/uv",
+        "run",
+        "--project",
+        "/bfcl",
+        "--with",
+        "soundfile",
+        "python",
     ]
     assert command[-2:] == ["--models", "model"]
 
 
 def test_bfcl_progress_expands_collections_and_counts_checkpoint_rows(
-    tmp_path: Path, monkeypatch,
+    tmp_path: Path,
+    monkeypatch,
 ) -> None:
     data = tmp_path / "bfcl_eval" / "data"
     data.mkdir(parents=True)
@@ -39,11 +46,16 @@ def test_bfcl_progress_expands_collections_and_counts_checkpoint_rows(
     stop.set()
 
     bfcl._watch_generation_progress(
-        tmp_path, tmp_path / "results", ["simple_python"], "BFCL_v4", stop,
+        tmp_path,
+        tmp_path / "results",
+        ["simple_python"],
+        "BFCL_v4",
+        stop,
     )
 
     assert bfcl._expanded_categories(
-        ["non_live"], {"non_live": ["simple_python", "multiple"]},
+        ["non_live"],
+        {"non_live": ["simple_python", "multiple"]},
     ) == ["simple_python", "multiple"]
     assert json.loads(progress.read_text()) == {
         "completed": 1,
@@ -76,7 +88,9 @@ def test_ifeval_checkpoints_each_response_and_normalizes_official_scores(
         calls.append(prompt)
         if prompt == "dos":
             second.set()
-        return f"respuesta {prompt}", 1.5, {"input_tokens": 10, "output_tokens": 4}
+            return f"respuesta {prompt}", 1.5, {"input_tokens": 10, "output_tokens": 4}
+        # Agotó el tope razonando: vacía y cortada.
+        return "", 1.5, {"input_tokens": 10, "output_tokens": 4, "finish_reason": "length"}
 
     scorer_commands: list[list[str]] = []
 
@@ -91,7 +105,10 @@ def test_ifeval_checkpoints_each_response_and_normalizes_official_scores(
             {"follow_instruction_list": [True]},
             {"follow_instruction_list": [True, True]},
         ]
-        for name, rows in (("eval_results_strict.jsonl", strict), ("eval_results_loose.jsonl", loose)):
+        for name, rows in (
+            ("eval_results_strict.jsonl", strict),
+            ("eval_results_loose.jsonl", loose),
+        ):
             (output / name).write_text(
                 "".join(json.dumps(item) + "\n" for item in rows), encoding="utf-8"
             )
@@ -105,7 +122,16 @@ def test_ifeval_checkpoints_each_response_and_normalizes_official_scores(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["ifeval.py", "--source-root", str(tmp_path), "--models", "model", "--skip-done", "--concurrency", "2"],
+        [
+            "ifeval.py",
+            "--source-root",
+            str(tmp_path),
+            "--models",
+            "model",
+            "--skip-done",
+            "--concurrency",
+            "2",
+        ],
     )
 
     assert ifeval.main() == 0
@@ -118,6 +144,9 @@ def test_ifeval_checkpoints_each_response_and_normalizes_official_scores(
     assert result["metrics"]["strict_prompt_accuracy"] == 0.5
     assert result["metrics"]["strict_instruction_accuracy"] == 2 / 3
     assert result["metrics"]["loose_prompt_accuracy"] == 1
+    assert result["metrics"]["truncated_rate"] == 0.5
+    assert result["metrics"]["empty_response_rate"] == 0.5
+    assert result["output_limit"] == ifeval.MAX_OUTPUT_TOKENS
     assert "nltk.download('punkt_tab'" in scorer_commands[0][scorer_commands[0].index("-c") + 1]
     assert scorer_commands[1][-4] == "instruction_following_eval.evaluation_main"
     assert scorer_commands[1].count("--with") == 4
