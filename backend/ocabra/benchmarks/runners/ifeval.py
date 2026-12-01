@@ -52,7 +52,8 @@ def _write_progress(completed: int, total: int, stage: str) -> None:
     temporary.replace(path)
 
 
-RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
+# 500 y 529 («sobrecargado», kimi en Nvidia NIM): también pasajeros.
+RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504, 529})
 RETRY_DELAY_S = 10.0
 # Lo que puede tardar en volver un nodo (reinicio del hub, túnel reconectando).
 RETRY_WINDOW_S = 900.0
@@ -70,11 +71,14 @@ def _retry_after(exc: urllib.error.HTTPError) -> float:
 # nemotron-super, 19 % de la final), que el scorer cuenta como instrucción no
 # seguida. Igual que el resto de pruebas de chat de calidad (Escriba usa 16384).
 MAX_OUTPUT_TOKENS = 16384
-# Espera máxima por respuesta. Con 16384 tokens de salida un modelo lento que
-# razona (20-30 tok/s) pasa de 10 min, y el hub puede gastar ~2 min más
-# reintentando 429 del proveedor antes de contestar: con 600 s un único caso
-# tumbaba la ejecución entera (minimax, 01/12, tras 27 min de casos hechos).
-REQUEST_TIMEOUT_S = 1800
+# Espera máxima por respuesta y reintentos si se agota. Con 600 s y sin
+# reintento, un único caso colgado tumbaba los 541: el 01/12 falló así IFEval
+# full en 6 de 7 modelos de Nvidia NIM (el proveedor a veces no contesta). 15 min
+# cubren una generación legítima de 16384 tokens a 20-30 tok/s; un cuelgue se
+# repite hasta TIMEOUT_RETRIES veces antes de dar el caso (y la ejecución) por
+# perdidos.
+REQUEST_TIMEOUT_S = 900
+TIMEOUT_RETRIES = 2
 
 
 def _request(prompt: str, model: str) -> tuple[str, float, dict[str, object]]:
@@ -98,6 +102,7 @@ def _request(prompt: str, model: str) -> tuple[str, float, dict[str, object]]:
         method="POST",
     )
     deadline = time.monotonic() + RETRY_WINDOW_S
+    timeouts = 0
     while True:
         started = time.monotonic()
         try:
@@ -111,8 +116,18 @@ def _request(prompt: str, model: str) -> tuple[str, float, dict[str, object]]:
                 continue
             raise RuntimeError(f"IFEval no pudo generar una respuesta: {exc}") from exc
         except urllib.error.URLError as exc:
-            if not isinstance(exc.reason, TimeoutError) and time.monotonic() < deadline:
+            if isinstance(exc.reason, TimeoutError):
+                if timeouts < TIMEOUT_RETRIES:
+                    timeouts += 1
+                    continue
+            elif time.monotonic() < deadline:
                 time.sleep(RETRY_DELAY_S)
+                continue
+            raise RuntimeError(f"IFEval no pudo generar una respuesta: {exc}") from exc
+        except TimeoutError as exc:
+            # La lectura de la respuesta se agota sin pasar por URLError.
+            if timeouts < TIMEOUT_RETRIES:
+                timeouts += 1
                 continue
             raise RuntimeError(f"IFEval no pudo generar una respuesta: {exc}") from exc
         except (OSError, ValueError) as exc:

@@ -579,3 +579,52 @@ async def test_dos_corrala_a_la_vez_no_comparten_base(monkeypatch) -> None:
     manager._running = {"ocabra-bench-a": object(), "ocabra-bench-b": object()}
     assert (await manager._corrala_database_url("ocabra-bench-b")).endswith("/ocabra_bench")
     assert created[-1] == "ocabra_bench"
+
+
+def test_ifeval_reintenta_529_y_casos_colgados(monkeypatch) -> None:
+    import io
+    import json
+    import urllib.error
+
+    import pytest
+
+    from ocabra.benchmarks.runners import ifeval
+
+    monkeypatch.setenv("OPENAI_COMPATIBLE_URL", "http://hub")
+    monkeypatch.setenv("OPENAI_COMPATIBLE_KEY", "sk")
+    monkeypatch.setattr(ifeval.time, "sleep", lambda _s: None)
+
+    class Ok(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    calls = []
+
+    def flaky(request, timeout):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError(request.full_url, 529, "overloaded", {}, None)
+        if len(calls) == 2:
+            raise urllib.error.URLError(TimeoutError("timed out"))
+        if len(calls) == 3:
+            raise TimeoutError("timed out")
+        body = {"choices": [{"message": {"content": "hola"}}], "usage": {}}
+        return Ok(json.dumps(body).encode())
+
+    monkeypatch.setattr(ifeval.urllib.request, "urlopen", flaky)
+    assert ifeval._request("p", "m")[0] == "hola" and len(calls) == 4
+    assert calls[0] == ifeval.REQUEST_TIMEOUT_S
+
+    hung = []
+
+    def always_hung(request, timeout):
+        hung.append(1)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(ifeval.urllib.request, "urlopen", always_hung)
+    with pytest.raises(RuntimeError, match="timed out"):
+        ifeval._request("p", "m")
+    assert len(hung) == 1 + ifeval.TIMEOUT_RETRIES

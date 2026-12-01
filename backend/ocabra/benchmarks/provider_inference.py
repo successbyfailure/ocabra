@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 # pasarela caída): se reintentan aquí, porque los runners no lo hacen y las
 # puntuaban como respuesta mala. Antes, kimi o minimax salían con un 0 % en
 # Corrala que eran 429 del proveedor.
-RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+RETRY_STATUS = frozenset({429, 500, 502, 503, 504, 529})
 RETRY_DELAYS_S = (2.0, 5.0, 10.0, 20.0, 40.0, 60.0)
 MAX_RETRY_AFTER_S = 120.0
 

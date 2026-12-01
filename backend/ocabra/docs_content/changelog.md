@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.168.1 — 2026-12-01
+
+- **Benchmarks: IFEval ya no se cae entera por un caso colgado.** Una
+  petición que no contesta en 15 min se reintenta hasta dos veces antes de
+  dar el caso por perdido (antes, con 10 min y sin reintento, un solo caso
+  tumbaba los 541; le pasó a 6 de 7 modelos de Nvidia NIM). El HTTP 529
+  («sobrecargado») cuenta como pasajero y se reintenta, en IFEval y en el hub
+  hacia los proveedores con API key.
+
 ## 0.168.0 — 2026-12-01
 
 - **Benchmarks: versión del benchmark por intento.** Cada intento de
