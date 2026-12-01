@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.167.1 — 2026-12-01
+
+- **Federación conserva los perfiles derivados al ejecutar en otro nodo.**
+  Antes, si el último heartbeat no enumeraba todavía un perfil CPU/GPU, el
+  proxy sustituía el perfil solicitado por el modelo base. El nodo remoto
+  podía cargar entonces su variante por defecto (por ejemplo GPU) aunque el
+  benchmark y sus resultados indicaran CPU. Ahora se envía primero el perfil
+  exacto y solo se reintenta con el modelo canónico si el peer responde 404.
+
 ## 0.167.0 — 2026-12-01
 
 - **Benchmarks: IFEval sube su tope de salida de 4096 a 16384 tokens** y

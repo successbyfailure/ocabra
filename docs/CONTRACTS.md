@@ -965,6 +965,11 @@ Selección de preset para chat/completions:
    menor preset habilitado suficiente.
 4. El reparto local/remoto lo decide la estrategia de federación del modelo
    (`core/federation_policy.py`), no esta política.
+   Si se delega a otro nodo, el proxy conserva primero el ``profile_id`` o
+   alias público solicitado: sustituirlo por ``base_model_id`` perdería sus
+   ``load_overrides`` (por ejemplo, CPU frente a GPU). El inventario del
+   heartbeat sirve para enrutar, no es autoridad sobre perfiles. Solo si el
+   peer responde 404 se reintenta una vez con el ``base_model_id`` canónico.
 5. Si el perfil configura ``runtime_policy.max_output_tokens`` y un
    ``max_tokens`` o ``max_completion_tokens`` explícito lo supera, responder
    HTTP 400 con

@@ -253,6 +253,48 @@ async def test_body_for_peer_names_the_chosen_target_not_the_router():
     assert profile.base_model_id == BIG  # the canonical retry names it too
 
 
+async def test_body_for_peer_preserves_derived_profile_missing_from_heartbeat():
+    """The heartbeat is not authoritative for execution-profile identity.
+
+    Replacing this CPU profile with its base model makes the peer select its
+    default GPU profile, while all benchmark metadata still claims CPU.
+    """
+    from ocabra.api.openai._federation import body_for_peer
+
+    base = "llamacpp_mks/qwen3-embedding:4b"
+    profile_id = "qwen3-embedding:4b-cpu"
+    profile = SimpleNamespace(
+        profile_id=profile_id,
+        profile_kind="execution",
+        base_model_id=base,
+    )
+
+    class _Registry:
+        async def get(self, requested):
+            return profile if requested == profile_id else None
+
+        async def resolve_alias(self, _requested):
+            return None
+
+    # The peer knows the base model, but its heartbeat has not listed the
+    # recently created derived profile yet.
+    peer = _make_peer(
+        peer_id="mapache",
+        name="Mapache",
+        models=[{"model_id": base, "status": "loaded", "profiles": []}],
+    )
+    body, resolved_profile = await body_for_peer(
+        peer,
+        profile_id,
+        {"model": profile_id, "input": ["hola"]},
+        {"model_id": base},
+        _Registry(),
+    )
+
+    assert body["model"] == profile_id
+    assert resolved_profile is profile
+
+
 async def test_router_validation_accepts_a_peer_only_target():
     from ocabra.core.profile_registry import ProfileRegistry
 

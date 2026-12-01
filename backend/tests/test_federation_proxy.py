@@ -486,12 +486,10 @@ class TestFederationManagerBasics:
 
 @pytest.mark.asyncio
 async def test_try_proxy_json_retries_with_canonical_id_on_404(monkeypatch) -> None:
-    """A peer may advertise a profile_id in its heartbeat but then 404 that
-    same id when hit directly (observed when the peer inserts a profile row
-    without reloading its in-memory profile_registry). The federation helper
-    must retry once with the canonical ``base_model_id`` before falling back
-    to local, otherwise federation silently stops working for every freshly
-    added profile until the peer restarts.
+    """A heartbeat may omit a profile that the peer registry already knows,
+    or list one that its registry has not loaded yet. The federation helper
+    must preserve the requested profile first (including its load overrides),
+    then retry once with the canonical ``base_model_id`` on a real 404.
     """
     from types import SimpleNamespace
 
@@ -509,7 +507,7 @@ async def test_try_proxy_json_retries_with_canonical_id_on_404(monkeypatch) -> N
         name="mapache",
         peer_id="peer-1",
         url="http://peer",
-        models=[{"model_id": base_id, "profiles": [public_id]}],
+        models=[{"model_id": base_id, "profiles": []}],
     )
 
     # proxy_request: first call (with public id) → 404, second (canonical) → 200.
@@ -582,9 +580,8 @@ async def test_try_proxy_json_retries_with_canonical_id_on_404(monkeypatch) -> N
 
 @pytest.mark.asyncio
 async def test_try_proxy_json_does_not_retry_when_already_canonical(monkeypatch) -> None:
-    """When the first proxy already used the canonical id (peer didn't
-    advertise the public profile), a 404 is a real "model missing" — don't
-    double-send, just fall back to local."""
+    """When the request itself is canonical, a 404 is a real "model missing":
+    don't double-send the same id, just fall back to local."""
     from types import SimpleNamespace
 
     from ocabra.api.openai._federation import try_proxy_json

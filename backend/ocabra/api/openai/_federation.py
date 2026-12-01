@@ -98,11 +98,11 @@ async def body_for_peer(
     profile = None
     # ``resolve_federated`` resolves public profile ids to their canonical
     # ``base_model_id`` before inspecting the peer inventory.  Prefer the
-    # original public id when the selected peer explicitly advertises it in
-    # the matching model's ``profiles`` list.  Access control on a peer can
-    # grant a profile id without granting its canonical base id, so blindly
-    # sending the canonical id would produce a misleading 404.  Fall back to
-    # the canonical id only when the peer does not advertise the local alias.
+    # original public id first.  Heartbeats are only a routing snapshot: their
+    # ``profiles`` list can lag behind the peer registry and, more importantly,
+    # replacing an explicit derived profile with its canonical base silently
+    # drops load overrides (CPU/GPU placement, context, etc.).  A real 404 is
+    # handled by ``try_proxy_json``'s canonical-id retry below.
     proxy_body = body
     if profile_registry is not None:
         try:
@@ -114,14 +114,7 @@ async def body_for_peer(
         except Exception:  # noqa: BLE001 -- registry lookup must not break inference
             profile = None
         if profile is not None:
-            remote_model_id = profile.base_model_id
-            for remote_model in getattr(peer, "models", []):
-                if remote_model.get("model_id") != profile.base_model_id:
-                    continue
-                advertised_profiles = remote_model.get("profiles") or []
-                if model_id in advertised_profiles:
-                    remote_model_id = model_id
-                break
+            remote_model_id = model_id
             if remote_model_id != body.get("model"):
                 proxy_body = {**body, "model": remote_model_id}
     # A router: send the target it resolved to (the block above names the
