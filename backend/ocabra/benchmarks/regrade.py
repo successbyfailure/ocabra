@@ -95,6 +95,7 @@ def regraded_result(result: dict, mode: str, rows: list[dict]) -> dict:
 
 
 async def regrade_all(*, apply: bool) -> list[Change]:
+    import ocabra.db.auth  # noqa: F401 — benchmark_runs.created_by → users al escribir
     from ocabra.database import AsyncSessionLocal
     from ocabra.db.benchmarks import BenchmarkArtifact, BenchmarkAttempt, BenchmarkRun
 
