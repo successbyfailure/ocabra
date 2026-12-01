@@ -108,3 +108,88 @@ def test_external_battery_preserves_quality_suite_identity():
     assert not benchmarks.supports_api("escriba", "stt")
     with pytest.raises(benchmarks.HTTPException, match="suites de chat"):
         benchmarks._external_battery(upload_suite)
+
+
+def _inference(client, run_id, **kwargs):
+    async def no_wait(seconds):
+        waits.append(seconds)
+
+    waits = []
+    inference = ProviderInference(
+        ProviderConnection(
+            "Provider", "https://provider.invalid/v1/chat/completions", SecretStr("k")
+        ),
+        "vendor/model",
+        "http://hub.invalid",
+        "local-key",
+        target="api/test",
+        attempt=(run_id, run_id),
+        client=client,
+        sleep=no_wait,
+        **kwargs,
+    )
+    return inference, waits
+
+
+@pytest.mark.asyncio
+async def test_provider_rate_limits_are_retried_before_reaching_the_runner():
+    statuses = iter([429, 503, 200])
+    run_id = uuid.uuid4()
+
+    async def upstream(request: httpx.Request) -> httpx.Response:
+        status = next(statuses)
+        if status == 200:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+        return httpx.Response(status, headers={"Retry-After": "7"} if status == 429 else {})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+        inference, waits = _inference(client, run_id)
+        manager = SimpleNamespace(capture_exchange=lambda **kwargs: None)
+        reply = await inference.forward(
+            "chat/completions", json.dumps({"model": "vendor/model"}).encode(), manager
+        )
+        assert reply.status_code == 200
+        async for _chunk in reply.body_iterator:
+            pass
+    # Retry-After del 429 y la espera progresiva del 503.
+    assert waits == [7.0, 5.0]
+    assert inference.retries == 2 and inference.errors == 0 and inference.successes == 1
+    assert inference.usage()["retries"] == 2
+
+
+@pytest.mark.asyncio
+async def test_provider_that_keeps_failing_is_counted_once_without_rejecting():
+    run_id = uuid.uuid4()
+
+    async def upstream(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"error": {"message": "rate limit"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+        inference, waits = _inference(client, run_id, max_retries=2)
+        manager = SimpleNamespace(capture_exchange=lambda **kwargs: None)
+        reply = await inference.forward(
+            "chat/completions", json.dumps({"model": "vendor/model"}).encode(), manager
+        )
+        assert reply.status_code == 429
+        async for _chunk in reply.body_iterator:
+            pass
+    assert len(waits) == 2 and inference.errors == 1 and inference.rejection is None
+
+
+def test_retry_delay_caps_retry_after_and_ignores_dates():
+    from ocabra.benchmarks.provider_inference import MAX_RETRY_AFTER_S, RETRY_DELAYS_S, retry_delay
+
+    assert retry_delay(0, "3") == 3
+    assert retry_delay(0, "9999") == MAX_RETRY_AFTER_S
+    assert retry_delay(1, "Wed, 21 Oct 2026 07:28:00 GMT") == RETRY_DELAYS_S[1]
+    assert retry_delay(99, None) == RETRY_DELAYS_S[-1]
+
+
+def test_provider_errors_after_retries_invalidate_the_score():
+    from ocabra.benchmarks.manager import provider_failure_message
+
+    assert provider_failure_message({"count": 1391, "errors": 1}) is None
+    assert provider_failure_message({"count": 100, "errors": 2}) is None
+    message = provider_failure_message({"count": 36, "errors": 35, "retries": 210})
+    assert "35 de 36" in message and "210 reintentos" in message
+    assert provider_failure_message({"count": 0, "errors": 0}) is None

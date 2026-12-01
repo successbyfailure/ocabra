@@ -74,6 +74,26 @@ _TRANSIENT_STATUS = frozenset({429, 502, 503, 504})
 _SAFE_COMPONENT = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
+# Peticiones al proveedor externo que pueden seguir fallando tras los
+# reintentos sin invalidar la nota: el runner las puntúa como respuesta mala.
+PROVIDER_ERROR_TOLERANCE = 0.02
+
+
+def provider_failure_message(usage: dict) -> str | None:
+    """Por qué no vale la nota de un modelo externo cuyo proveedor siguió
+    fallando (429/5xx) después de reintentar; None si la nota es válida."""
+    count = int(usage.get("count") or 0)
+    errors = int(usage.get("errors") or 0)
+    if count == 0 or errors < 2 or errors <= count * PROVIDER_ERROR_TOLERANCE:
+        return None
+    return (
+        f"El proveedor falló en {errors} de {count} peticiones incluso tras "
+        f"{usage.get('retries', 0)} reintentos; los runners las puntúan como respuestas "
+        "malas, así que la nota no mediría el modelo. Vuelve a lanzarlo más tarde o "
+        "con menos concurrencia."
+    )
+
+
 def node_base_url(base_url: str, node: str | None) -> str:
     """URL base del runner: ``<base>/_node/<nodo>`` fuerza el nodo de cada petición."""
     from urllib.parse import quote
@@ -1198,6 +1218,13 @@ class BenchmarkManager:
             )
             await self._finish_failed_attempt(attempt.id, outcome.return_code, message, environment)
             await self._model_failed(run_id, model, message)
+            return
+        provider_failures = provider_failure_message(inference.usage()) if inference else None
+        if provider_failures is not None:
+            await self._finish_failed_attempt(
+                attempt.id, outcome.return_code, provider_failures, environment
+            )
+            await self._model_failed(run_id, model, provider_failures)
             return
         failed_requests = (
             None

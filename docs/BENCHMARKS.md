@@ -331,6 +331,34 @@ razonamiento cuantitativo, contexto real, estado conversacional, seguridad
 agéntica y robustez en español. Los casos son deterministas, exigen JSON exacto
 y están versionados como `capacidades-v1`.
 
+### Cómo se puntúan fuentes, capacidades y documentos
+
+Desde la 0.166.0 (`scoring_revision: contenido-v2`) el **contenido** se puntúa
+aparte del **formato**:
+
+- Se acepta el JSON aunque venga en un bloque de código Markdown o rodeado de
+  texto; textos sin distinguir mayúsculas, espacios ni punto final; números con
+  tolerancia de un céntimo; en fuentes, un número donde se pedía texto; en
+  documentos, la clave dentro de una frase. Algunos casos admiten respuestas
+  alternativas igual de correctas (`accept`, p. ej. «ISO 8601» por «ISO»).
+- `strict_format_rate` mide aparte el JSON exacto, sin envoltorio, con los tipos
+  pedidos. `invalid_format_rate` es «no hay JSON utilizable».
+- `truncated_rate`: respuestas cortadas por el tope de salida (4096 tokens,
+  razonamiento incluido). No miden capacidad: con un tope de 256 los modelos que
+  razonan lo agotaban y devolvían la respuesta vacía.
+- La final repite cada caso tres veces con el muestreo del despliegue (la criba,
+  una): `always_passed_rate` y `unstable_case_rate` separan «no sabe» de «a veces
+  falla». Fuentes publica además `over_abstention_rate` (contesta `null` cuando
+  sí había respuesta).
+
+Las respuestas de cada caso se guardan en el `runs.jsonl` de los artefactos del
+intento, así que un cambio de criterio no obliga a repetir ejecuciones:
+
+```bash
+python -m ocabra.benchmarks.regrade            # qué cambiaría
+python -m ocabra.benchmarks.regrade --apply    # aplicarlo (la nota anterior queda en metrics_before)
+```
+
 La suite **Velocidad de embeddings** (`ocabra/velocidad_embeddings`) es
 independiente de la evaluación de calidad de Escriba. Calienta el modelo,
 mide tres repeticiones con lotes nativos de 1, 8 y 32 textos y después cuatro
@@ -398,3 +426,11 @@ evaluador use la misma referencia. BFCL, Corrala y Fulcrum necesitan que
 el modelo elegido admita las llamadas a herramientas de la suite. El
 proveedor debe admitir chat completions, y los
 totales de tokens dependen del campo `usage` que devuelva.
+
+Las respuestas pasajeras del proveedor (429, 500, 502, 503 y 504, y los
+cortes de conexión) se reintentan en el hub hasta seis veces, respetando su
+`Retry-After` (como mucho 120 s) o con esperas de 2 a 60 s; el runner solo ve
+la respuesta final. Los runners puntúan un error como respuesta mala, así que
+si tras los reintentos sigue fallando más del 2 % de las peticiones, el intento
+se da por fallido en vez de publicar una nota que no mide el modelo. Los
+reintentos quedan en `environment.requests.retries`.

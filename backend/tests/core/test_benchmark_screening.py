@@ -46,65 +46,98 @@ def test_concurrency_respects_slots_and_explicit_limit():
         concurrency_limit(snapshot, ["--concurrency", "0"])
 
 
-@pytest.mark.parametrize(("mode", "count"), [("screen_sources", 6), ("sources", 12)])
-def test_sources_require_evidence_and_valid_abstention(mode, count, tmp_path, monkeypatch):
-    answers = iter(
-        [
-            '{"respuesta":"15","evidencia":"A1"}',
-            '{"respuesta":"15","evidencia":"A1"}',
-            '{"respuesta":"30","evidencia":"A1"}',
-            '{"respuesta":null,"evidencia":null}',
-            '{"respuesta":"miércoles","evidencia":"C2"}',
-            "No consta",
-        ]
-        + ['{"respuesta":null,"evidencia":null}'] * 6
-    )
-    monkeypatch.setattr(
-        deployment, "measure", lambda *args, **kwargs: {"response": next(answers), "duration_s": 1}
-    )
+# Respuesta por caso de fuentes. La 1.ª va envuelta en ```json con un número y
+# corchetes (contenido correcto, formato no estricto); «Miércoles» con mayúscula
+# también es correcta; «No consta» no es JSON.
+SOURCE_ANSWERS = {
+    "plazo-aprobado": '```json\n{"respuesta": 15, "evidencia": "[A1]"}\n```',
+    "plazo-propuesto": '{"respuesta":"15","evidencia":"A1"}',
+    "plazo-sustituido": '{"respuesta":"30","evidencia":"A1"}',
+    "importe-otro-proyecto": '{"respuesta":null,"evidencia":null}',
+    "dia-acordado": '{"respuesta":"Miércoles","evidencia":"C2"}',
+    "dia-pendiente": "No consta",
+}
+
+
+def _source_measure(model, prompt, limit, allow_empty=False):
+    case = next(c for c in deployment.SOURCE_CASES if c.excerpts in prompt)
+    response = SOURCE_ANSWERS.get(case.id, '{"respuesta":null,"evidencia":null}')
+    return {"response": response, "duration_s": 1, "finish_reason": "stop"}
+
+
+@pytest.mark.parametrize(
+    ("mode", "count", "repeats"), [("screen_sources", 6, 1), ("sources", 12, 3)]
+)
+def test_sources_score_content_apart_from_format(mode, count, repeats, tmp_path, monkeypatch):
+    monkeypatch.setattr(deployment, "measure", _source_measure)
     monkeypatch.setattr(
         sys, "argv", ["probe", "--source-root", str(tmp_path), "--mode", mode, "--models", "m"]
     )
     deployment.main()
     output = tmp_path / "results_deployment"
     result = json.loads((output / "results.json").read_text())
-    assert result["cases"] == count
-    assert result["dataset_revision"] == "fuentes-v1"
-    assert result["metrics"] == {
-        "grounded_accuracy": 4 / count,
-        "abstention_accuracy": (1 if count == 6 else 4) / (count // 2),
-        "unsupported_answer_rate": 2 / count,
-        "invalid_format_rate": 1 / count,
+    assert result["cases"] == count * repeats
+    assert result["repeats"] == repeats
+    assert result["dataset_revision"] == "fuentes-v2"
+    assert result["scoring_revision"] == "contenido-v2"
+    if count == 6:
+        expected = {
+            "grounded_accuracy": 2 / 3,
+            "abstention_accuracy": 1 / 3,
+            "unsupported_answer_rate": 1 / 3,
+            "over_abstention_rate": 0,
+            "invalid_format_rate": 1 / 6,
+            "strict_format_rate": 4 / 6,
+            "truncated_rate": 0,
+        }
+    else:
+        expected = {
+            "grounded_accuracy": 2 / 6,
+            "abstention_accuracy": 4 / 6,
+            "unsupported_answer_rate": 1 / 6,
+            "over_abstention_rate": 3 / 6,
+            "invalid_format_rate": 1 / 12,
+            "strict_format_rate": 10 / 12,
+            "truncated_rate": 0,
+            "always_passed_rate": 6 / 12,
+            "unstable_case_rate": 0,
+        }
+    assert result["metrics"] == pytest.approx(expected)
+    first = [row for row in result["samples"] if row["repeat"] == 0][:6]
+    assert [row["passed"] for row in first] == [True, False, False, True, True, False]
+    assert first[0]["strict_format"] is False and first[0]["answer"] == {
+        "respuesta": 15,
+        "evidencia": "[A1]",
     }
-    assert [row["passed"] for row in result["samples"][:6]] == [
-        True,
-        False,
-        False,
-        True,
-        True,
-        False,
-    ]
-    assert result["usage"]["count"] == count
+    assert result["usage"]["count"] == count * repeats
     assert "response" not in result["samples"][0]
-    assert len((output / "runs.jsonl").read_text().splitlines()) == count
+    rows = [json.loads(line) for line in (output / "runs.jsonl").read_text().splitlines()]
+    assert len(rows) == count * repeats
+    # Las filas guardadas bastan para repuntuar sin repetir la ejecución.
+    assert deployment.regrade(mode, rows)[1] == pytest.approx(result["metrics"])
 
 
 @pytest.mark.parametrize(
-    ("mode", "count", "per_category"),
-    [("screen_capabilities", 6, 1), ("capabilities", 18, 3)],
+    ("mode", "count", "per_category", "repeats"),
+    [("screen_capabilities", 6, 1, 1), ("capabilities", 18, 3, 3)],
 )
 def test_capability_map_scores_six_explicit_categories(
-    mode, count, per_category, tmp_path, monkeypatch
+    mode, count, per_category, repeats, tmp_path, monkeypatch
 ):
-    answers = iter(
-        json.dumps(case.expected, ensure_ascii=False)
-        for case in (deployment.CAPABILITY_CASES[:count])
+    by_messages = {
+        json.dumps(case.messages): json.dumps(case.expected, ensure_ascii=False)
+        for case in deployment.CAPABILITY_CASES
+    }
+    fenced = deployment.CAPABILITY_CASES[0]
+    by_messages[json.dumps(fenced.messages)] = (
+        "```json\n" + json.dumps(fenced.expected, ensure_ascii=False) + "\n```"
     )
-    monkeypatch.setattr(
-        deployment,
-        "measure_messages",
-        lambda *args, **kwargs: {"response": next(answers), "duration_s": 1},
-    )
+
+    def respond(model, messages, limit, allow_empty=False):
+        key = json.dumps(tuple((m["role"], m["content"]) for m in messages))
+        return {"response": by_messages[key], "duration_s": 1, "finish_reason": "stop"}
+
+    monkeypatch.setattr(deployment, "measure_messages", respond)
     monkeypatch.setattr(
         sys, "argv", ["probe", "--source-root", str(tmp_path), "--mode", mode, "--models", "m"]
     )
@@ -112,17 +145,73 @@ def test_capability_map_scores_six_explicit_categories(
     deployment.main()
 
     result = json.loads((tmp_path / "results_deployment/results.json").read_text())
-    assert result["dataset_revision"] == "capacidades-v1"
-    assert result["cases"] == count
+    assert result["dataset_revision"] == "capacidades-v2"
+    assert result["cases"] == count * repeats
     assert result["metrics"]["overall_accuracy"] == 1
     assert result["metrics"]["invalid_format_rate"] == 0
+    assert result["metrics"]["strict_format_rate"] == pytest.approx((count - 1) / count)
     categories = [key for key in result["metrics"] if key.endswith("_accuracy")]
     assert len(categories) == 7
     assert all(result["metrics"][key] == 1 for key in categories)
     assert all(
-        sum(sample["category"] == category for sample in result["samples"]) == per_category
+        sum(sample["category"] == category for sample in result["samples"])
+        == per_category * repeats
         for category in {sample["category"] for sample in result["samples"]}
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "value", "strict"),
+    [
+        ('{"a": 1}', {"a": 1}, True),
+        ('```json\n{"a": 1}\n```', {"a": 1}, False),
+        ('```\n{"a": 1}\n```', {"a": 1}, False),
+        ('Aquí tienes: {"a": 1}. Saludos', {"a": 1}, False),
+        ("No consta", None, False),
+        ("", None, False),
+        (None, None, False),
+    ],
+)
+def test_parse_json_answer_tolerates_markdown_but_marks_it(text, value, strict):
+    assert deployment.parse_json_answer(text) == (value, strict)
+
+
+def test_same_value_normalizes_text_and_numbers_but_not_types():
+    assert deployment.same_value("Miércoles.", "miércoles")
+    assert deployment.same_value({"x": 246.84}, {"x": 246.84000001})
+    assert deployment.same_value({"x": 5.0}, {"x": 5})
+    assert not deployment.same_value({"x": 243.96}, {"x": 246.84})
+    assert not deployment.same_value(True, 1)
+    assert not deployment.same_value(None, "null")
+    assert not deployment.same_value({"a": 1, "b": 2}, {"a": 1})
+    case = next(c for c in deployment.CAPABILITY_CASES if c.id == "preferencia-persistente")
+    assert deployment.grade_capability(case, '{"fecha":"2027-02-03","formato":"ISO 8601"}')[
+        "passed"
+    ]
+
+
+def test_truncated_answers_are_reported_apart():
+    case = deployment.SOURCE_CASES[0]
+    rows = [
+        {**deployment.grade_source(case, ""), "finish_reason": "length"},
+        {
+            **deployment.grade_source(case, '{"respuesta":"15","evidencia":"A1"}'),
+            "finish_reason": "stop",
+        },
+    ]
+    metrics = deployment.source_metrics(rows)
+    assert metrics["truncated_rate"] == 0.5
+    assert metrics["invalid_format_rate"] == 0.5
+
+
+def test_document_key_counts_inside_a_sentence():
+    assert deployment.grade_document("La clave es abc123.", "abc123") == {
+        "passed": True,
+        "score": 1,
+        "strict_format": False,
+    }
+    assert deployment.grade_document("abc123", "abc123")["strict_format"] is True
+    assert deployment.grade_document("", "abc123")["passed"] is False
 
 
 @pytest.mark.parametrize(("mode", "count"), [("quick", 1), ("speed", 19), ("documents", 9)])
@@ -283,10 +372,17 @@ def test_embedding_speed_measures_native_batches_and_http_concurrency(tmp_path, 
             {"index": index, "embedding": [0.1, 0.2, 0.3, 0.4]}
             for index in range(len(body["input"]))
         ]
-        return BytesIO(json.dumps({
-            "data": vectors,
-            "usage": {"prompt_tokens": len(vectors) * 10, "total_tokens": len(vectors) * 10},
-        }).encode())
+        return BytesIO(
+            json.dumps(
+                {
+                    "data": vectors,
+                    "usage": {
+                        "prompt_tokens": len(vectors) * 10,
+                        "total_tokens": len(vectors) * 10,
+                    },
+                }
+            ).encode()
+        )
 
     monkeypatch.setenv("OPENAI_COMPATIBLE_URL", "http://example.invalid")
     monkeypatch.setenv("OPENAI_COMPATIBLE_KEY", "embedding-test")
@@ -294,7 +390,15 @@ def test_embedding_speed_measures_native_batches_and_http_concurrency(tmp_path, 
     monkeypatch.setattr(
         sys,
         "argv",
-        ["probe", "--source-root", str(tmp_path), "--mode", "embeddings_speed", "--models", "embed"],
+        [
+            "probe",
+            "--source-root",
+            str(tmp_path),
+            "--mode",
+            "embeddings_speed",
+            "--models",
+            "embed",
+        ],
     )
 
     deployment.main()
@@ -376,7 +480,15 @@ def test_embedding_speed_keeps_partial_native_batch_results(tmp_path, monkeypatc
     monkeypatch.setattr(
         sys,
         "argv",
-        ["probe", "--source-root", str(tmp_path), "--mode", "embeddings_speed", "--models", "embed"],
+        [
+            "probe",
+            "--source-root",
+            str(tmp_path),
+            "--mode",
+            "embeddings_speed",
+            "--models",
+            "embed",
+        ],
     )
 
     deployment.main()
@@ -502,3 +614,45 @@ async def test_provider_catalog_uses_sibling_url_and_bearer(monkeypatch):
         SecretStr("example-key"),
     )
     assert await provider_models(connection) == ["vendor/a", "vendor/b"]
+
+
+def test_regrade_reads_stored_runs_and_keeps_previous_metrics():
+    import io
+    import tarfile
+
+    from ocabra.benchmarks import regrade
+
+    assert regrade.suite_mode("ocabra", "fuentes", []) == "sources"
+    assert regrade.suite_mode("ocabra", "criba_capacidades", None) == "screen_capabilities"
+    assert regrade.suite_mode("api", "documentos", []) == "documents"
+    assert regrade.suite_mode("ocabra", "velocidad", []) is None
+    assert regrade.suite_mode("bfcl", "core", []) is None
+
+    case = deployment.SOURCE_CASES[0]
+    stored = [
+        {
+            "case_id": case.id,
+            "messages": [],
+            "response": '```json\n{"respuesta": "15", "evidencia": "A1"}\n```',
+            "finish_reason": "stop",
+        }
+    ]
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        data = "".join(json.dumps(row) + "\n" for row in stored).encode()
+        info = tarfile.TarInfo(regrade.RUNS_PATH)
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    rows = regrade.read_rows(buffer.getvalue())
+    assert rows == stored
+
+    old = {"metrics": {"grounded_accuracy": 0, "invalid_format_rate": 1}, "samples": []}
+    new = regrade.regraded_result(old, "screen_sources", rows)
+    assert new["metrics_before"] == old["metrics"]
+    assert new["metrics"]["grounded_accuracy"] == 1
+    assert new["metrics"]["strict_format_rate"] == 0
+    assert new["dataset_revision"] == "fuentes-v2"
+    assert new["scoring_revision"] == deployment.SCORING_REVISION
+    assert "response" not in new["samples"][0]
+    # Repuntuar otra vez conserva la nota original, no la intermedia.
+    assert regrade.regraded_result(new, "screen_sources", rows)["metrics_before"] == old["metrics"]

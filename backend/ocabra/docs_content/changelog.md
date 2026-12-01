@@ -16,6 +16,35 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.166.0 — 2026-12-01
+
+- **Benchmarks: `ocabra/fuentes`, `capacidades` y `documentos` puntúan el
+  contenido aparte del formato.** Una respuesta correcta envuelta en un
+  bloque de código Markdown, con un número donde se pedía texto, con otra capitalización
+  o, en documentos, con la clave dentro de una frase, ya no cuenta como fallo.
+  Antes esas suites medían sobre todo el envoltorio Markdown: casi todos los
+  modelos, incluidos los de cientos de miles de millones de parámetros, daban
+  «formato inválido». El formato exacto se publica aparte en
+  `strict_format_rate`; `invalid_format_rate` pasa a significar «sin JSON
+  utilizable». Revisiones `fuentes-v2`, `capacidades-v2` y `scoring_revision`
+  `contenido-v2` en el resultado.
+- El tope de salida de esas pruebas sube de 256 (128 en documentos) a 4096
+  tokens. Con el tope anterior los modelos que razonan lo agotaban pensando y
+  devolvían la respuesta vacía. Nueva métrica `truncated_rate` para las
+  respuestas cortadas.
+- La ronda final de fuentes y capacidades repite cada caso tres veces (la criba
+  sigue con una) y publica `always_passed_rate` y `unstable_case_rate`; fuentes
+  añade `over_abstention_rate` (responde `null` cuando sí había respuesta).
+- **Benchmarks contra un proveedor con API key:** los 429 y 5xx del
+  proveedor se reintentan en el hub (respetando `Retry-After`) antes de llegar
+  al runner. Antes los runners los puntuaban como respuestas malas: buena parte
+  de las notas bajas de modelos externos en Corrala, Fulcrum e IFEval eran
+  límites de peticiones del proveedor. Si tras reintentar sigue fallando más
+  del 2 % de las peticiones, el intento sale como fallido con el motivo.
+- Los intentos ya hechos se pueden repuntuar sin repetirlos:
+  `python -m ocabra.benchmarks.regrade --apply` (la nota anterior queda en
+  `metrics_before`).
+
 ## 0.165.0 — 2026-11-30
 
 - **Federación: permisos del panel remoto por nodo.** Las reglas de un peer

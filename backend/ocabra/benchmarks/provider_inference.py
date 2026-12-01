@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 import time
@@ -17,6 +18,26 @@ from ocabra.benchmarks.providers import ProviderConnection
 
 if TYPE_CHECKING:
     from ocabra.benchmarks.manager import BenchmarkManager
+
+# Respuestas del proveedor que no dicen nada del modelo (límite de peticiones,
+# pasarela caída): se reintentan aquí, porque los runners no lo hacen y las
+# puntuaban como respuesta mala. Antes, kimi o minimax salían con un 0 % en
+# Corrala que eran 429 del proveedor.
+RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+RETRY_DELAYS_S = (2.0, 5.0, 10.0, 20.0, 40.0, 60.0)
+MAX_RETRY_AFTER_S = 120.0
+
+
+def retry_delay(attempt: int, retry_after: str | None) -> float:
+    """Espera antes del reintento ``attempt`` (0, 1, …): la que pida el
+    proveedor en ``Retry-After`` (segundos, con tope) o una progresiva."""
+    try:
+        wanted = float(retry_after) if retry_after is not None else None
+    except ValueError:
+        wanted = None
+    if wanted is not None and wanted >= 0:
+        return min(wanted, MAX_RETRY_AFTER_S)
+    return RETRY_DELAYS_S[min(attempt, len(RETRY_DELAYS_S) - 1)]
 
 
 @dataclass
@@ -40,11 +61,17 @@ class ProviderInference:
     output_tokens: int = 0
     token_coverage: int = 0
     auxiliary: bool = False
+    # Reintentos hechos por respuestas pasajeras del proveedor (no cuentan
+    # como error si el reintento acaba bien).
+    retries: int = 0
+    max_retries: int = len(RETRY_DELAYS_S)
+    sleep: object = field(default=asyncio.sleep, repr=False)
 
     def usage(self) -> dict:
         return {
             "count": len(self.durations),
             "errors": self.errors,
+            "retries": self.retries,
             "requestTimeMs": sum(self.durations),
             "inputTokens": self.input_tokens if self.token_coverage else None,
             "outputTokens": self.output_tokens if self.token_coverage else None,
@@ -86,31 +113,47 @@ class ProviderInference:
             )
 
         start = time.monotonic()
-        try:
-            upstream = await self.client.send(
-                self.client.build_request(
-                    "POST",
-                    self.provider.chat_url,
-                    content=body,
-                    headers={
-                        "Authorization": f"Bearer {self.provider.api_key.get_secret_value()}",
-                        "Content-Type": "application/json",
-                    },
-                ),
-                stream=True,
-            )
-        except httpx.RequestError:
-            self.errors += 1
-            self.durations.append(round((time.monotonic() - start) * 1000))
-            return JSONResponse(
-                {"error": {"message": "El proveedor de benchmark no responde"}}, status_code=502
-            )
+        attempt = 0
+        while True:
+            try:
+                upstream = await self.client.send(
+                    self.client.build_request(
+                        "POST",
+                        self.provider.chat_url,
+                        content=body,
+                        headers={
+                            "Authorization": f"Bearer {self.provider.api_key.get_secret_value()}",
+                            "Content-Type": "application/json",
+                        },
+                    ),
+                    stream=True,
+                )
+            except httpx.RequestError:
+                if attempt < self.max_retries:
+                    await self.sleep(retry_delay(attempt, None))
+                    attempt += 1
+                    self.retries += 1
+                    continue
+                self.errors += 1
+                self.durations.append(round((time.monotonic() - start) * 1000))
+                return JSONResponse(
+                    {"error": {"message": "El proveedor de benchmark no responde"}},
+                    status_code=502,
+                )
+            if upstream.status_code in RETRY_STATUS and attempt < self.max_retries:
+                retry_after = upstream.headers.get("retry-after")
+                await upstream.aclose()
+                await self.sleep(retry_delay(attempt, retry_after))
+                attempt += 1
+                self.retries += 1
+                continue
+            break
         content_type = upstream.headers.get("content-type", "application/json")
         status = upstream.status_code
         streamed = "event-stream" in content_type
         if status >= 400:
             self.errors += 1
-            if status not in {429, 502, 503, 504}:
+            if status not in RETRY_STATUS:
                 self.rejection = status
         if 300 <= status < 400:
             await upstream.aclose()

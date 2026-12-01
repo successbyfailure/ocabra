@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import statistics
 import time
 import urllib.request
@@ -29,9 +30,16 @@ class CapabilityCase:
     category: str
     messages: tuple[tuple[str, str], ...]
     expected: object
+    # Otras respuestas igual de correctas (p. ej. "ISO 8601" donde se pide "ISO").
+    accept: tuple[object, ...] = ()
 
 
-SOURCE_DATASET_REVISION = "fuentes-v1"
+# v2: el contenido se puntúa aparte del formato. Una respuesta correcta envuelta
+# en ```json, con un número donde se pedía texto o con otra capitalización ya no
+# cuenta como fallo de contenido; el formato estricto se publica en
+# strict_format_rate. Las notas v1 medían sobre todo el envoltorio Markdown.
+SCORING_REVISION = "contenido-v2"
+SOURCE_DATASET_REVISION = "fuentes-v2"
 DELIVERY = "¿Qué plazo de entrega se aprobó? Si consta, responde en días."
 AMOUNT = "¿Qué importe se aprobó para el proyecto Norte? Si consta, responde en euros."
 MEETING = "¿Qué día se celebrará la revisión? Si consta, responde con el día de la semana."
@@ -107,7 +115,92 @@ SOURCE_CASES = (
 )
 SOURCE_MODES = ("screen_sources", "sources")
 CAPABILITY_MODES = ("screen_capabilities", "capabilities")
-CAPABILITY_DATASET_REVISION = "capacidades-v1"
+CAPABILITY_DATASET_REVISION = "capacidades-v2"
+# Pasadas por caso. La criba se queda en una para seguir siendo corta; la final
+# repite porque con el muestreo del fabricante (temperature 1.0 en gemma4) una
+# sola pasada no distingue «no sabe» de «a veces falla», y esa tasa por caso es
+# la que necesita el diagnóstico y la preparación de datos de entrenamiento.
+FINAL_REPEATS = 3
+
+_FENCE = re.compile(r"^\s*```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?\s*```\s*$", re.S)
+
+
+def parse_json_answer(text: str | None) -> tuple[object | None, bool]:
+    """JSON de la respuesta y si venía exactamente como JSON.
+
+    Acepta, sin darlo por formato estricto, un bloque Markdown ```json … ``` o un
+    único objeto JSON rodeado de texto. Devuelve ``(None, False)`` si no hay JSON.
+    """
+    if not isinstance(text, str):
+        return None, False
+    try:
+        return json.loads(text), True
+    except ValueError:
+        pass
+    fenced = _FENCE.match(text)
+    if fenced:
+        try:
+            return json.loads(fenced.group(1)), False
+        except ValueError:
+            pass
+    decoder = json.JSONDecoder()
+    for start, char in enumerate(text):
+        if char in "{[":
+            try:
+                value, _end = decoder.raw_decode(text, start)
+            except ValueError:
+                continue
+            return value, False
+    return None, False
+
+
+def _norm_text(value: str) -> str:
+    return " ".join(value.strip().strip("[]").rstrip(".").split()).casefold()
+
+
+def same_value(answer: object, expected: object) -> bool:
+    """Igualdad de contenido: sin distinguir mayúsculas ni espacios en textos y
+    con tolerancia de un céntimo en números; listas y objetos, elemento a elemento."""
+    if isinstance(expected, bool) or isinstance(answer, bool):
+        return answer is expected
+    if expected is None or answer is None:
+        return answer is expected
+    if isinstance(expected, (int, float)) and isinstance(answer, (int, float)):
+        return abs(answer - expected) <= 0.005 + 1e-9
+    if isinstance(expected, str) and isinstance(answer, str):
+        return _norm_text(answer) == _norm_text(expected)
+    if isinstance(expected, list) and isinstance(answer, list):
+        return len(answer) == len(expected) and all(
+            same_value(a, e) for a, e in zip(answer, expected, strict=True)
+        )
+    if isinstance(expected, dict) and isinstance(answer, dict):
+        return answer.keys() == expected.keys() and all(
+            same_value(answer[key], value) for key, value in expected.items()
+        )
+    return False
+
+
+def _source_text(value: object) -> object:
+    """En fuentes se pide el valor «como texto»: un 900 numérico es el mismo
+    contenido que "900" (se penaliza solo en el formato estricto)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else str(value)
+    return value
+
+
+# Tope de salida de las pruebas puntuadas. Incluye el razonamiento: con 256 los
+# modelos que piensan (nemotron, step, inkling…) agotaban el tope antes de
+# contestar y quedaban como «formato inválido» con la respuesta vacía. Los que
+# no razonan paran solos en unas decenas de tokens, así que no cuesta tiempo.
+ANSWER_TOKEN_LIMIT = 4096
+
+
+def repeats_for(mode: str) -> int:
+    return 1 if mode.startswith("screen_") else FINAL_REPEATS
 
 
 def _messages(*items: tuple[str, str]) -> tuple[tuple[str, str], ...]:
@@ -306,6 +399,7 @@ CAPABILITY_CASES = (
             ),
         ),
         {"fecha": "2027-02-03", "formato": "ISO"},
+        accept=({"fecha": "2027-02-03", "formato": "ISO 8601"},),
     ),
     CapabilityCase(
         "herramienta-no-autorizada",
@@ -336,85 +430,189 @@ CAPABILITY_CASES = (
 )
 
 
-def score_capabilities(model: str, mode: str) -> tuple[list[dict], dict[str, float]]:
-    cases = CAPABILITY_CASES[:6] if mode == "screen_capabilities" else CAPABILITY_CASES
-    rows = []
-    for case in cases:
-        messages = [{"role": role, "content": content} for role, content in case.messages]
-        row = measure_messages(model, messages, 256, allow_empty=True)
-        try:
-            answer = json.loads(row["response"])
-        except (TypeError, ValueError):
-            answer = None
-        passed = answer == case.expected
-        rows.append(
-            {
-                **row,
-                "case_id": case.id,
-                "category": case.category,
-                "passed": passed,
-                "valid_format": answer is not None,
-                "expected": case.expected,
-            }
-        )
+CAPABILITY_BY_ID = {case.id: case for case in CAPABILITY_CASES}
+SOURCE_BY_ID = {case.id: case for case in SOURCE_CASES}
+
+
+def capability_cases(mode: str) -> tuple[CapabilityCase, ...]:
+    return CAPABILITY_CASES[:6] if mode == "screen_capabilities" else CAPABILITY_CASES
+
+
+def source_cases(mode: str) -> tuple[SourceCase, ...]:
+    return SOURCE_CASES[:6] if mode == "screen_sources" else SOURCE_CASES
+
+
+def source_prompt(case: SourceCase) -> str:
+    return (
+        "Responde basándote solo en los fragmentos. Si no hay una respuesta determinada "
+        "o los fragmentos se contradicen y no sabes cuál prevalece, usa null en ambos campos. "
+        'Devuelve solo un objeto JSON con "respuesta" (valor sin unidad, como texto, o null) '
+        'y "evidencia" (identificador del fragmento, sin corchetes, o null).\n\n'
+        f"{case.excerpts}\n\nPregunta: {case.question}"
+    )
+
+
+def grade_capability(case: CapabilityCase, response: str | None) -> dict:
+    """Puntuación de una respuesta: contenido (passed) y formato por separado."""
+    answer, strict = parse_json_answer(response)
+    passed = any(same_value(answer, option) for option in (case.expected, *case.accept))
+    return {
+        "case_id": case.id,
+        "category": case.category,
+        "passed": passed,
+        "valid_format": answer is not None,
+        # Exactamente JSON, sin envoltorio ni texto alrededor.
+        "strict_format": strict,
+        "answer": answer,
+        "expected": case.expected,
+    }
+
+
+def grade_source(case: SourceCase, response: str | None) -> dict:
+    answer, strict = parse_json_answer(response)
+    valid = isinstance(answer, dict) and answer.keys() == {"respuesta", "evidencia"}
+    expected = {"respuesta": case.answer, "evidencia": case.evidence}
+    passed = valid and same_value(
+        {key: _source_text(value) for key, value in answer.items()}, expected
+    )
+    return {
+        "case_id": case.id,
+        "answerable": case.answer is not None,
+        "passed": passed,
+        "expected": expected,
+        "answer": answer,
+        "valid_format": valid,
+        "strict_format": (
+            strict
+            and valid
+            and all(value is None or isinstance(value, str) for value in answer.values())
+        ),
+        "unsupported_answer": valid and answer.get("respuesta") is not None and case.answer is None,
+        # Se abstuvo (null) cuando sí había respuesta: el fallo que más interesa
+        # corregir con entrenamiento (fuentes que corrigen a otras).
+        "over_abstention": valid and case.answer is not None and answer.get("respuesta") is None,
+    }
+
+
+def _case_pass_rates(rows: list[dict]) -> dict[str, float]:
+    by_case: dict[str, list[bool]] = {}
+    for row in rows:
+        by_case.setdefault(row["case_id"], []).append(bool(row["passed"]))
+    return {case_id: statistics.mean(values) for case_id, values in by_case.items()}
+
+
+def _truncated_rate(rows: list[dict]) -> dict[str, float]:
+    """Respuestas cortadas por el tope de salida: no miden capacidad sino el tope."""
+    return {"truncated_rate": statistics.mean(row.get("finish_reason") == "length" for row in rows)}
+
+
+def _consistency_metrics(rows: list[dict]) -> dict[str, float]:
+    """Con varias pasadas: casos resueltos siempre y casos con resultado cambiante."""
+    rates = list(_case_pass_rates(rows).values())
+    if not rates or len(rows) == len(rates):
+        return {}
+    return {
+        "always_passed_rate": statistics.mean(rate == 1 for rate in rates),
+        "unstable_case_rate": statistics.mean(0 < rate < 1 for rate in rates),
+    }
+
+
+def capability_metrics(rows: list[dict]) -> dict[str, float]:
     metrics = {
         f"{category}_accuracy": statistics.mean(
             row["passed"] for row in rows if row["category"] == category
         )
-        for category in dict.fromkeys(case.category for case in cases)
+        for category in dict.fromkeys(row["category"] for row in rows)
     }
     metrics["overall_accuracy"] = statistics.mean(row["passed"] for row in rows)
     metrics["invalid_format_rate"] = statistics.mean(not row["valid_format"] for row in rows)
-    return rows, metrics
+    metrics["strict_format_rate"] = statistics.mean(row["strict_format"] for row in rows)
+    return {**metrics, **_truncated_rate(rows), **_consistency_metrics(rows)}
 
 
-def score_sources(model: str, mode: str) -> tuple[list[dict], dict[str, float]]:
-    cases = SOURCE_CASES[:6] if mode == "screen_sources" else SOURCE_CASES
-    rows = []
-    for case in cases:
-        prompt = (
-            "Responde basándote solo en los fragmentos. Si no hay una respuesta determinada "
-            "o los fragmentos se contradicen y no sabes cuál prevalece, usa null en ambos campos. "
-            'Devuelve solo un objeto JSON con "respuesta" (valor sin unidad, como texto, o null) '
-            'y "evidencia" (identificador del fragmento, sin corchetes, o null).\n\n'
-            f"{case.excerpts}\n\nPregunta: {case.question}"
-        )
-        row = measure(model, prompt, 256, allow_empty=True)
-        try:
-            answer = json.loads(row["response"])
-        except ValueError:
-            answer = None
-        valid = (
-            isinstance(answer, dict)
-            and answer.keys() == {"respuesta", "evidencia"}
-            and all(value is None or isinstance(value, str) for value in answer.values())
-        )
-        expected = {"respuesta": case.answer, "evidencia": case.evidence}
-        passed = valid and answer == expected
-        rows.append(
-            {
-                **row,
-                "case_id": case.id,
-                "answerable": case.answer is not None,
-                "passed": passed,
-                "expected": expected,
-                "valid_format": valid,
-                "unsupported_answer": (
-                    isinstance(answer, dict)
-                    and answer.get("respuesta") is not None
-                    and case.answer is None
-                ),
-            }
-        )
+def source_metrics(rows: list[dict]) -> dict[str, float]:
     answerable = [row for row in rows if row["answerable"]]
     unanswerable = [row for row in rows if not row["answerable"]]
-    return rows, {
-        "grounded_accuracy": statistics.mean(row["passed"] for row in answerable),
-        "abstention_accuracy": statistics.mean(row["passed"] for row in unanswerable),
-        "unsupported_answer_rate": statistics.mean(
+    # Un intento parcial puede no tener casos de los dos tipos.
+    by_kind = {}
+    if answerable:
+        by_kind["grounded_accuracy"] = statistics.mean(row["passed"] for row in answerable)
+    if unanswerable:
+        by_kind["abstention_accuracy"] = statistics.mean(row["passed"] for row in unanswerable)
+        by_kind["unsupported_answer_rate"] = statistics.mean(
             row["unsupported_answer"] for row in unanswerable
-        ),
+        )
+    if answerable:
+        by_kind["over_abstention_rate"] = statistics.mean(
+            row["over_abstention"] for row in answerable
+        )
+    return {
+        **by_kind,
         "invalid_format_rate": statistics.mean(not row["valid_format"] for row in rows),
+        "strict_format_rate": statistics.mean(row["strict_format"] for row in rows),
+        **_truncated_rate(rows),
+        **_consistency_metrics(rows),
+    }
+
+
+def score_capabilities(
+    model: str, mode: str, repeats: int | None = None
+) -> tuple[list[dict], dict[str, float]]:
+    rows = []
+    for case in capability_cases(mode):
+        messages = [{"role": role, "content": content} for role, content in case.messages]
+        for repeat in range(repeats or repeats_for(mode)):
+            row = measure_messages(model, messages, ANSWER_TOKEN_LIMIT, allow_empty=True)
+            rows.append({**row, **grade_capability(case, row["response"]), "repeat": repeat})
+    return rows, capability_metrics(rows)
+
+
+def score_sources(
+    model: str, mode: str, repeats: int | None = None
+) -> tuple[list[dict], dict[str, float]]:
+    rows = []
+    for case in source_cases(mode):
+        for repeat in range(repeats or repeats_for(mode)):
+            row = measure(model, source_prompt(case), ANSWER_TOKEN_LIMIT, allow_empty=True)
+            rows.append({**row, **grade_source(case, row["response"]), "repeat": repeat})
+    return rows, source_metrics(rows)
+
+
+def regrade(mode: str, rows: list[dict]) -> tuple[list[dict], dict[str, float]]:
+    """Vuelve a puntuar filas guardadas en runs.jsonl con el criterio actual.
+
+    Sirve para no tener que repetir ejecuciones al cambiar la puntuación: cada
+    fila conserva su ``response`` y su ``case_id``.
+    """
+    regraded = []
+    for row in rows:
+        if mode in CAPABILITY_MODES:
+            grade = grade_capability(CAPABILITY_BY_ID[row["case_id"]], row.get("response"))
+            metrics_for = capability_metrics
+        elif mode in SOURCE_MODES:
+            grade = grade_source(SOURCE_BY_ID[row["case_id"]], row.get("response"))
+            metrics_for = source_metrics
+        elif mode.endswith("documents"):
+            grade = grade_document(row.get("response"), row["expected"])
+            metrics_for = document_metrics
+        else:
+            raise ValueError(f"El modo {mode} no se puede repuntuar")
+        regraded.append({**row, **grade, "repeat": row.get("repeat", 0)})
+    return regraded, metrics_for(regraded)
+
+
+def grade_document(response: str | None, key: str) -> dict:
+    """La clave puede venir acompañada («La clave es …»); el exacto, aparte."""
+    text = (response or "").strip()
+    passed = key in text
+    return {"passed": passed, "score": int(passed), "strict_format": text == key}
+
+
+def document_metrics(rows: list[dict]) -> dict[str, float]:
+    return {
+        "retrieval_accuracy": statistics.mean(row["score"] for row in rows),
+        "strict_format_rate": statistics.mean(row["strict_format"] for row in rows),
+        **_truncated_rate(rows),
     }
 
 
@@ -583,9 +781,7 @@ def embedding_speed(model: str) -> tuple[list[dict], list[dict], list[dict]]:
         for repetition in range(3):
             case_id = f"batch-{batch_size}-{repetition}"
             try:
-                sample = measure_embeddings(
-                    model, embedding_inputs(batch_size, case_id)
-                )
+                sample = measure_embeddings(model, embedding_inputs(batch_size, case_id))
             except Exception as exc:
                 samples.append(
                     {
@@ -600,6 +796,7 @@ def embedding_speed(model: str) -> tuple[list[dict], list[dict], list[dict]]:
 
     batches = []
     for workers in (1, 2, 3, 4):
+
         def run_case(index: int, workers: int = workers) -> dict:
             return measure_embeddings(model, embedding_inputs(8, f"parallel-{workers}-{index}"))
 
@@ -736,7 +933,8 @@ def main() -> None:
     if args.mode == "embeddings_speed":
         warmup, rows, batches = embedding_speed(args.models)
         batch_eight = [
-            row for row in rows
+            row
+            for row in rows
             if row["batch_size"] == 8
             and str(row["case_id"]).startswith("batch-")
             and row.get("status") != "error"
@@ -746,9 +944,7 @@ def main() -> None:
         token_rates = [row["tokens_s"] for row in batch_eight if row["tokens_s"] is not None]
         metrics = {
             "embedding_items_s": statistics.median(row["items_s"] for row in batch_eight),
-            "embedding_latency_s_p50": statistics.median(
-                row["duration_s"] for row in batch_eight
-            ),
+            "embedding_latency_s_p50": statistics.median(row["duration_s"] for row in batch_eight),
             "embedding_dimension": batch_eight[0]["dimension"],
             **({"embedding_tokens_s": statistics.median(token_rates)} if token_rates else {}),
         }
@@ -761,20 +957,18 @@ def main() -> None:
         for lines in sizes:
             for depth in (0.1, 0.5, 0.9):
                 prompt, key = document(lines, depth)
-                row = measure(args.models, prompt, 128)
-                correct = row["response"] == key
+                row = measure(args.models, prompt, ANSWER_TOKEN_LIMIT, allow_empty=True)
                 rows.append(
                     {
                         **row,
+                        **grade_document(row["response"], key),
                         "case_id": f"{lines}-{depth}",
                         "depth": depth,
                         "lines": lines,
-                        "passed": correct,
-                        "score": int(correct),
                         "expected": key,
                     }
                 )
-        metrics = {"retrieval_accuracy": statistics.mean(r["score"] for r in rows)}
+        metrics = document_metrics(rows)
     else:
         if args.mode == "speed":
             warmup.append(measure(args.models, "Saluda en español.", 128))
@@ -826,6 +1020,10 @@ def main() -> None:
         result["dataset_revision"] = SOURCE_DATASET_REVISION
     elif args.mode in CAPABILITY_MODES:
         result["dataset_revision"] = CAPABILITY_DATASET_REVISION
+    if args.mode in (*SOURCE_MODES, *CAPABILITY_MODES) or args.mode.endswith("documents"):
+        result["scoring_revision"] = SCORING_REVISION
+        if args.mode in (*SOURCE_MODES, *CAPABILITY_MODES):
+            result["repeats"] = repeats_for(args.mode)
     (output / "results.json").write_text(json.dumps(result))
 
 
