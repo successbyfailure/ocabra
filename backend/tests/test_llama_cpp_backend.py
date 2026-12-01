@@ -133,6 +133,22 @@ async def test_capabilities_use_embedding_flag_and_context() -> None:
     assert caps.context_length == 16384
 
 
+@pytest.mark.asyncio
+async def test_worker_hash_suffix_does_not_trigger_name_heuristics() -> None:
+    """Un hash de worker con «e5» no convierte un modelo de chat en embeddings."""
+    backend = LlamaCppBackend()
+    worker = "bonsai-2:9b::84739778e57b"
+    backend._model_configs[worker] = {"ctx_size": 8192}
+
+    caps = await backend.get_capabilities(worker)
+
+    assert caps.embeddings is False
+    assert caps.chat is True
+    # Un modelo de embeddings de verdad sigue detectándose por su nombre.
+    backend._model_configs["e5-large::0123456789ab"] = {"ctx_size": 512}
+    assert (await backend.get_capabilities("e5-large::0123456789ab")).chat is False
+
+
 # --- Sprint 17.1 — Tier 1 flag wiring ---
 
 

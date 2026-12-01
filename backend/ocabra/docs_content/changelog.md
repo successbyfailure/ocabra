@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.168.2 — 2026-12-01
+
+- **Un modelo llama.cpp servido con un preset podía dejar de aceptar chat.**
+  Desde la 0.166.1, cada runtime derivado (un preset de contexto, un perfil
+  con ajustes de carga) lleva en su identidad un hash hexadecimal. oCabra
+  adivinaba los modelos de embeddings buscando «e5» en el nombre, y un hash que
+  lo contuviera por azar (≈4 % de ellos) convertía ese runtime en «modelo de
+  embeddings»: tras cargarlo, las peticiones de chat recibían 400
+  `model_not_capable` («does not support chat completions»). El nombre se mira
+  ya sin el sufijo del runtime.
+
 ## 0.168.1 — 2026-12-01
 
 - **Benchmarks: IFEval ya no se cae entera por un caso colgado.** Una

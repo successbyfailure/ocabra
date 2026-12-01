@@ -716,7 +716,14 @@ class LlamaCppBackend(BackendInterface):
 
     async def get_capabilities(self, model_id: str) -> BackendCapabilities:
         options = self._model_configs.get(model_id, {})
-        normalized = model_id.lower()
+        # Las heurísticas por nombre miran el modelo, no el sufijo del worker:
+        # desde la 0.166.1 un runtime derivado se carga como
+        # ``<id>::<hash hex>`` y un hash con «e5» (``…84739778e57b``) lo daba
+        # por modelo de embeddings, sin chat (bonsai-2:9b en Mapache, 01/12:
+        # 400 «does not support chat completions» tras cargar).
+        from ocabra.core.model_ids import strip_worker_suffix
+
+        normalized = strip_worker_suffix(model_id).lower()
         embeddings = bool(options.get("embedding")) or any(
             token in normalized for token in ("embed", "embedding", "bge", "e5")
         )
