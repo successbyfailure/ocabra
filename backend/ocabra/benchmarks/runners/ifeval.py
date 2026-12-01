@@ -70,6 +70,11 @@ def _retry_after(exc: urllib.error.HTTPError) -> float:
 # nemotron-super, 19 % de la final), que el scorer cuenta como instrucción no
 # seguida. Igual que el resto de pruebas de chat de calidad (Escriba usa 16384).
 MAX_OUTPUT_TOKENS = 16384
+# Espera máxima por respuesta. Con 16384 tokens de salida un modelo lento que
+# razona (20-30 tok/s) pasa de 10 min, y el hub puede gastar ~2 min más
+# reintentando 429 del proveedor antes de contestar: con 600 s un único caso
+# tumbaba la ejecución entera (minimax, 01/12, tras 27 min de casos hechos).
+REQUEST_TIMEOUT_S = 1800
 
 
 def _request(prompt: str, model: str) -> tuple[str, float, dict[str, object]]:
@@ -96,7 +101,7 @@ def _request(prompt: str, model: str) -> tuple[str, float, dict[str, object]]:
     while True:
         started = time.monotonic()
         try:
-            with urllib.request.urlopen(request, timeout=600) as response:
+            with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_S) as response:
                 payload = json.loads(response.read().decode())
             break
         except urllib.error.HTTPError as exc:

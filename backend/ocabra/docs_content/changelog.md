@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.168.0 — 2026-12-01
+
+- **Benchmarks: versión del benchmark por intento.** Cada intento de
+  `GET /ocabra/benchmarks/runs` trae `benchmarkVersion`: la versión de casos y
+  puntuación con que se midió (`benchmark_version` del `results.json`, o
+  `dataset.version` de Corrala, o la revisión de las suites de oCabra). El
+  ranking solo compara notas de la versión vigente de cada benchmark (la de la
+  medida válida más reciente); las de versiones anteriores no cuentan y su
+  celda dice «v. anterior». Corrala estrena así su dataset 1.0 (74 casos de
+  triage, puntuación nueva): sus notas anteriores dejan de mezclarse con las
+  nuevas.
+- IFEval espera hasta 30 min por respuesta (antes 10). Con el tope de 16384
+  tokens, un modelo lento que razona superaba los 10 min en un solo caso y la
+  ejecución entera fallaba con «timed out».
+
 ## 0.167.1 — 2026-12-01
 
 - **Federación conserva los perfiles derivados al ejecutar en otro nodo.**

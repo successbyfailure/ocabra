@@ -266,7 +266,9 @@ function MatrixTable({ rows, weights, selectedId, onSelect }: {
                     <td key={dimension} className="px-1 py-1 text-center">
                       {cell
                         ? <div title={cellTitle(cell)} className="relative rounded px-1.5 py-1.5 font-mono tabular-nums" style={{ background: heat(cell.quality, min, max) }}>{cell.label}{cell.newerWithoutScore && <span className="absolute right-1 top-0.5 text-[9px] text-amber-300" aria-label="nota anterior">●</span>}</div>
-                        : <div className="py-1.5 text-muted-foreground/50" title="Sin medir">—</div>}
+                        : row.outdated?.[dimension]
+                          ? <div className="py-1.5 text-[10px] text-amber-300/80" title={`Medido con la versión ${row.outdated[dimension]!.measured} del benchmark; la vigente es la ${row.outdated[dimension]!.current} y las notas no se comparan. Vuelve a medirlo.`}>v. anterior</div>
+                          : <div className="py-1.5 text-muted-foreground/50" title="Sin medir">—</div>}
                     </td>
                   )
                 })}
@@ -497,6 +499,9 @@ export function BenchmarkModelRanking({ runs }: { runs: BenchmarkRun[] }) {
           : <>
             <Section icon={<Table2 size={15} />} title="Modelo × prueba" subtitle="Cada celda es el último resultado válido; cuanto más intenso, mejor dentro de su columna. Pulsa una fila para ver el detalle o una cabecera para ordenar.">
               <MatrixTable rows={rows} weights={weights} selectedId={selectedId} onSelect={toggleSelection} />
+              {rows.some((row) => Object.keys(row.outdated ?? {}).length > 0) && (
+                <p className="mt-2 text-[11px] text-muted-foreground"><span className="text-amber-300/80">v. anterior</span>: la única nota de esa prueba es de una versión anterior del benchmark (casos o puntuación distintos) y no cuenta; hay que volver a medirlo.</p>
+              )}
               {rows.some((row) => QUALITY_DIMENSIONS.some((dimension) => row.cells[dimension]?.newerWithoutScore)) && (
                 <p className="mt-2 text-[11px] text-muted-foreground"><span className="text-amber-300">●</span> Hay una ejecución más reciente de esa prueba que no dio nota (Escriba sin cobertura ni precisión, por ejemplo): se muestra la última que sí la dio.</p>
               )}

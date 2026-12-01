@@ -400,3 +400,22 @@ def attempt_issue(app: str, suite: str, model: str, result: object) -> dict[str,
                     "el evaluador no llegó a sus embeddings). Solo vale la velocidad."
                 }
     return None
+
+
+def benchmark_version(result: object) -> str | None:
+    """Versión del benchmark (casos y criterio) con que se midió un intento.
+
+    Dos intentos solo se comparan si coincide. Contrato, por orden:
+    ``benchmark_version`` en la raíz del ``results.json`` (el campo común que
+    pueden publicar las suites), ``dataset.version`` (Corrala, desde su
+    ``data/VERSION.json`` 1.0) y ``dataset_revision`` (las suites deterministas
+    de oCabra). ``None`` si la suite no publica versión.
+    """
+    if not isinstance(result, dict):
+        return None
+    version = result.get("benchmark_version")
+    if version is None and isinstance(result.get("dataset"), dict):
+        version = result["dataset"].get("version")
+    if version is None:
+        version = result.get("dataset_revision")
+    return str(version) if version not in (None, "") else None

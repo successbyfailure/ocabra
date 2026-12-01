@@ -76,6 +76,8 @@ export interface ModelRankingRow {
   cells: Partial<Record<RankingDimension, RankingCell>>
   eligible: boolean
   versions: string[]
+  /** Pruebas cuya única nota es de una versión anterior del benchmark (no cuentan). */
+  outdated: Partial<Record<RankingDimension, OutdatedVersion>>
   hardware: string[]
   nodes: string[]
   sources: RankingSource[]
@@ -345,9 +347,52 @@ function attemptReliability(attempt: BenchmarkAttempt | undefined): number {
 
 /** ``model::backend::dimension`` -> date of the newest run that gave no score. */
 type Unscored = Map<string, string>
+/** Celda con nota de una versión anterior del benchmark: no compara con la actual. */
+export interface OutdatedVersion { measured: string; current: string }
+type Outdated = Map<string, OutdatedVersion & { createdAt: string }>
 
-function observations(runs: BenchmarkRun[], filters: RankingFilters, unscored: Unscored = new Map()): Observation[] {
+/** Un benchmark tiene una versión de casos y puntuación por app (por suite en las de oCabra). */
+function versionFamily(run: BenchmarkRun): string {
+  return ["ocabra", "api"].includes(run.app) ? `${run.app}/${run.suite}` : run.app
+}
+
+/**
+ * La versión vigente de cada benchmark: la de la medida válida más reciente que
+ * la publique. Las notas de otras versiones no se comparan (política de Corrala:
+ * «sólo comparar baterías con la misma versión»).
+ */
+function currentBenchmarkVersions(runs: BenchmarkRun[]): Map<string, string> {
+  const current = new Map<string, string>()
+  for (const run of [...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
+    if (run.status !== "completed" || run.scoringIssue) continue
+    const family = versionFamily(run)
+    if (current.has(family)) continue
+    for (const profile of Object.keys(run.result ?? {})) {
+      const attempt = latestAttempt(run, profile)
+      if (attempt && !attempt.scoringIssue && attempt.benchmarkVersion) {
+        current.set(family, attempt.benchmarkVersion)
+        break
+      }
+    }
+  }
+  return current
+}
+
+/** Versión medida si no es la vigente de su benchmark; null si compara. */
+function staleVersion(run: BenchmarkRun, attempt: BenchmarkAttempt | undefined, current: Map<string, string>): OutdatedVersion | null {
+  const vigente = current.get(versionFamily(run))
+  const measured = attempt?.benchmarkVersion ?? null
+  return vigente && measured !== vigente ? { measured: measured ?? "sin versión", current: vigente } : null
+}
+
+function observations(
+  runs: BenchmarkRun[],
+  filters: RankingFilters,
+  unscored: Unscored = new Map(),
+  outdated: Outdated = new Map(),
+): Observation[] {
   const result: Observation[] = []
+  const current = currentBenchmarkVersions(runs)
   // Una nota invalidada por un fallo conocido del arnés no compara con nada.
   // El muestreo del fabricante es otra condición de medida: no se mezcla.
   runs.filter((run) => run.status === "completed" && !run.scoringIssue && run.sampling !== "recommended" && Object.keys(run.result).length > 0).forEach((run) => {
@@ -366,6 +411,12 @@ function observations(runs: BenchmarkRun[], filters: RankingFilters, unscored: U
       // pod nuevo por batería partía cada modelo en varias filas.
       const model = attempt?.environment.provider ? profile : splitBackendPrefix(profile)[1]
       const identity = `${model}::${attempt?.environment.provider?.id ?? backend}`
+      const stale = staleVersion(run, attempt, current)
+      if (stale) {
+        const key = `${identity}::${dimension}`
+        if ((outdated.get(key)?.createdAt ?? "") < run.createdAt) outdated.set(key, { ...stale, createdAt: run.createdAt })
+        return
+      }
       if (measured === null) {
         // Se ve en la celda: si no, la nota antigua parecía la actual.
         const key = `${identity}::${dimension}`
@@ -439,11 +490,13 @@ export function normalizeWeights(weights: RankingWeights): RankingWeights {
 
 function deploymentMetrics(runs: BenchmarkRun[], suite: string, key: string, filters: RankingFilters) {
   const latest = new Map<string, { value: number, hardware: string, profile: string }>()
+  const current = currentBenchmarkVersions(runs)
   for (const run of [...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
     if (run.status !== "completed" || run.scoringIssue || run.sampling === "recommended" || !["ocabra", "api"].includes(run.app) || run.suite !== suite) continue
     for (const [profile, result] of Object.entries(run.result)) {
       if (invalidForProfile(run, profile)) continue
       const attempt = latestAttempt(run, profile)
+      if (staleVersion(run, attempt, current)) continue
       const hardware = attemptHardware(attempt)
       if (filters.hardware && hardware !== filters.hardware || filters.ocabraVersion && attemptVersion(attempt) !== filters.ocabraVersion) continue
       const model = attempt?.environment.provider ? profile : splitBackendPrefix(profile)[1]
@@ -488,7 +541,8 @@ export function buildModelRanking(
   const normalized = normalizeWeights(weights)
   const grouped = new Map<string, Observation[]>()
   const unscored: Unscored = new Map()
-  observations(runs, filters, unscored).forEach((item) => grouped.set(item.identity, [...(grouped.get(item.identity) ?? []), item]))
+  const outdated: Outdated = new Map()
+  observations(runs, filters, unscored, outdated).forEach((item) => grouped.set(item.identity, [...(grouped.get(item.identity) ?? []), item]))
 
   const speedRuns = deploymentMetrics(runs, "velocidad", "decode_tok_s", filters)
   const partial = [...grouped.entries()].map(([id, allItems]) => {
@@ -550,6 +604,13 @@ export function buildModelRanking(
       cells,
       eligible: dimensions.length >= MIN_DIMENSIONS,
       versions: Array.from(new Set(items.map((item) => item.version))),
+      outdated: Object.fromEntries(
+        QUALITY_DIMENSIONS.flatMap((dimension) => {
+          if (cells[dimension]) return []
+          const found = outdated.get(`${id}::${dimension}`)
+          return found ? [[dimension, { measured: found.measured, current: found.current }]] : []
+        }),
+      ) as Partial<Record<RankingDimension, OutdatedVersion>>,
       hardware: Array.from(new Set(items.map((item) => item.hardware))),
       nodes: Array.from(new Set(items.map((item) => item.attempt?.environment.provider?.name ?? item.run.node ?? "hub"))),
       sources: items.map((item) => ({

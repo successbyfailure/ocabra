@@ -127,6 +127,8 @@ export interface BenchmarkAttempt {
   error: string | null;
   /** El intento terminó pero su nota no mide el modelo (no cuenta en el ranking). */
   scoringIssue?: { reason: string } | null;
+  /** Versión del benchmark (casos y puntuación); solo se comparan notas de la misma. */
+  benchmarkVersion?: string | null;
   startedAt: string;
   finishedAt: string | null;
   result: Record<string, unknown> | null;

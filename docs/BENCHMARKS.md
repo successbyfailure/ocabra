@@ -359,6 +359,26 @@ python -m ocabra.benchmarks.regrade            # qué cambiaría
 python -m ocabra.benchmarks.regrade --apply    # aplicarlo (la nota anterior queda en metrics_before)
 ```
 
+### Versión del benchmark
+
+Dos notas de la misma prueba solo se comparan si se midieron con la misma
+versión de casos y puntuación. Cada intento la publica como
+`benchmarkVersion`, que sale del `results.json` de la suite por este orden:
+
+1. `benchmark_version` en la raíz: **el campo común**. Una suite nueva, o una
+   que no tenga ya su propio campo, debe publicarlo y subirlo con cualquier
+   cambio que pueda alterar la nota (casos, etiquetas, prompts, puntuación);
+   no por cambios que no la toquen. Es distinto de `schema_version`, que es la
+   versión del formato del fichero.
+2. `dataset.version`: Corrala (su `data/VERSION.json`; 1.x se arregla
+   repuntuando, 2.0 obliga a repetir).
+3. `dataset_revision`: las suites deterministas de oCabra (`fuentes-v2`…).
+
+El ranking toma como vigente la versión de la medida válida más reciente de
+cada benchmark (por app; por suite en las de oCabra) y deja fuera las notas de
+versiones anteriores: la celda muestra «v. anterior» con la versión medida y la
+vigente. Las suites que no publican versión siguen comparándose como antes.
+
 ### Notas que no valen
 
 Un intento terminado puede tener una nota que no mide el modelo. El API lo

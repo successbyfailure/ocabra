@@ -20,6 +20,7 @@ from ocabra.api._deps_auth import UserContext, require_role
 from ocabra.benchmarks.catalog import (
     APPS,
     attempt_issue,
+    benchmark_version,
     catalog_payload,
     scoring_issue,
     supports_api,
@@ -244,6 +245,7 @@ def _attempt_payload(attempt, run: BenchmarkRun | None = None) -> dict[str, obje
         "finishedAt": attempt.finished_at.isoformat() if attempt.finished_at else None,
         "result": attempt.result,
         "scoringIssue": issue,
+        "benchmarkVersion": benchmark_version(attempt.result),
     }
 
 

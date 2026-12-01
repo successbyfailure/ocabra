@@ -1076,7 +1076,8 @@ function ExecutionEnvironment({ attempt }: { attempt?: BenchmarkAttempt }) {
           software.scorer ? `Scorer ${software.scorer}` : null,
           software.python ? `Python ${software.python}` : null,
           ...(software.backends ?? []).map(backendVersionLabel),
-          benchmark.commit ? `Dataset ${benchmark.commit.slice(0, 12)}` : null,
+          attempt.benchmarkVersion ? `Versión del benchmark ${attempt.benchmarkVersion}` : null,
+          benchmark.commit ? `Commit ${benchmark.commit.slice(0, 12)}` : null,
         ]} />
         <EnvironmentBlock icon={<Cpu size={13} />} title="Modelo" lines={[
           model.profile ?? attempt.model,

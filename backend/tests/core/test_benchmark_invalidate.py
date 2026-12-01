@@ -95,3 +95,14 @@ def test_attempt_issue_reads_the_mark_and_escriba_without_quality():
     assert attempt_issue("escriba", "llm", "m", good) is None
     assert attempt_issue("bfcl", "core", "m", {"metrics": {}}) is None
     assert attempt_issue("bfcl", "core", "m", None) is None
+
+
+def test_benchmark_version_reads_the_common_field_then_corrala_then_ours():
+    from ocabra.benchmarks.catalog import benchmark_version
+
+    assert benchmark_version({"benchmark_version": "2.1", "dataset": {"version": "1.0"}}) == "2.1"
+    assert benchmark_version({"dataset": {"version": "1.0", "fingerprint": "x"}}) == "1.0"
+    assert benchmark_version({"dataset_revision": "fuentes-v2"}) == "fuentes-v2"
+    assert benchmark_version({"dataset": {"fingerprint": "x"}}) is None
+    assert benchmark_version({"benchmark_version": ""}) is None
+    assert benchmark_version(None) is None

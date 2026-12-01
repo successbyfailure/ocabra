@@ -157,7 +157,7 @@ describe("global benchmark ranking", () => {
     const row = (id: string, measuredQuality: number, speedTokS: number): ModelRankingRow => ({
       id, model: id, profile: id, backend: "test", score: 0, quality: measuredQuality, measuredQuality,
       speedTokS, speedHardware: null, speed: 0, reliability: 100, coverage: 1, dimensions: ["bfcl", "ifeval", "corrala"],
-      cells: {}, eligible: true, versions: [], hardware: [], nodes: [], sources: [],
+      cells: {}, eligible: true, versions: [], outdated: {}, hardware: [], nodes: [], sources: [],
       contributions: { corrala: 0, escriba: 0, bfcl: 0, ifeval: 0, fulcrum: 0, mapa: 0, speed: 0 },
     })
     expect([...paretoIds([row("balanced", 80, 80), row("slow", 90, 60), row("dominated", 70, 70)])].sort()).toEqual(["balanced", "slow"])
@@ -187,6 +187,21 @@ describe("notas invalidadas", () => {
     const ranking = buildModelRanking([valid, broken, run("bfcl", "core", "qwen", 0.8), run("corrala", "llm", "qwen", 0.8)], balanced)
     expect(ranking[0].dimensions).toContain("ifeval")
     expect(buildModelRanking([broken, run("bfcl", "core", "qwen", 0.8)], balanced)[0].dimensions).not.toContain("ifeval")
+  })
+
+  it("solo compara notas de la versión vigente de cada benchmark", () => {
+    const old = { ...run("corrala", "llm", "local", 0.9), id: "old", createdAt: "2026-11-20T12:00:00Z" }
+    const nueva = { ...run("corrala", "llm", "nvidia", 0.7), id: "new", createdAt: "2026-12-01T12:00:00Z" }
+    nueva.attempts[0] = { ...nueva.attempts[0], benchmarkVersion: "1.0" }
+    const others = ["local", "nvidia"].flatMap((profile) => [run("ifeval", "full", profile, 0.8), run("bfcl", "core", profile, 0.8)])
+    const ranking = buildModelRanking([old, nueva, ...others], balanced)
+    const local = ranking.find((row) => row.model === "local")!
+    const nvidia = ranking.find((row) => row.model === "nvidia")!
+    expect(nvidia.dimensions).toContain("corrala")
+    expect(local.dimensions).not.toContain("corrala")
+    expect(local.outdated.corrala).toEqual({ measured: "sin versión", current: "1.0" })
+    // Sin ninguna versión publicada todo sigue comparando como antes.
+    expect(buildModelRanking([old, ...others], balanced).find((row) => row.model === "local")!.dimensions).toContain("corrala")
   })
 
   it("una ejecución con scoringIssue no entra en el ranking", () => {
