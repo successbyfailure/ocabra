@@ -1310,10 +1310,14 @@ class LlamaCppBackend(BackendInterface):
             path = Path(str(explicit))
             if path.is_file():
                 return path
-            raise FileNotFoundError(
-                f"llama.cpp model_path for '{model_id}' does not exist: {path}"
-            )
+            raise FileNotFoundError(f"llama.cpp model_path for '{model_id}' does not exist: {path}")
 
+        # Derived runtimes use ``<native-id>::<worker-hash>`` as their backend
+        # lifecycle identity. The suffix distinguishes their process/port; it
+        # is not part of the GGUF reference.
+        from ocabra.core.model_ids import strip_worker_suffix
+
+        model_id = strip_worker_suffix(model_id)
         direct = Path(model_id)
         if direct.is_file():
             return direct

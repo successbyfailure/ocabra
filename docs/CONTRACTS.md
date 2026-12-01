@@ -800,6 +800,10 @@ El interruptor de diarización no forma parte de la clave
 - `load_overrides` vacío o idéntico entre perfiles → mismo worker (compartido).
 - `load_overrides` diferente → worker separado (dedicado).
 - Esto permite que perfiles como `chat` y `chat-creative` (que solo difieren en `request_defaults`) compartan worker, mientras que `chat` y `chat-long` (que difieren en `load_overrides`) usen workers separados.
+- En la familia llama.cpp, el estado derivado añade el sufijo hash de este
+  `worker_key` a su `backend_model_id`: sus backends mantienen procesos,
+  puertos y opciones por esa identidad. El sufijo se retira al resolver el
+  GGUF. Los backends con daemon compartido conservan su identificador nativo.
 
 ### 8.4 Assets de perfil (ProfileRegistry → filesystem)
 

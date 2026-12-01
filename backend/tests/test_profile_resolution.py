@@ -42,6 +42,7 @@ class _FakeModelState:
     backend_model_id: str = ""
     status: Any = None  # will be set in fixture
     load_policy: Any = None
+    pin_permanent: bool = False
     auto_reload: bool = False
     preferred_gpu: int | None = None
     current_gpu: list[int] = field(default_factory=list)
@@ -127,9 +128,12 @@ class _FakeModelManager:
         state = _FakeModelState(
             model_id=model_id,
             backend_type=backend_type,
+            backend_model_id=kwargs.get("backend_model_id_override", ""),
             display_name=kwargs.get("display_name", model_id),
             status=ModelStatus.CONFIGURED,
             load_policy=LoadPolicy(kwargs.get("load_policy", "on_demand")),
+            pin_permanent=kwargs.get("pin_permanent", False),
+            preferred_gpu=kwargs.get("preferred_gpu"),
             extra_config=kwargs.get("extra_config", {}),
         )
         self._states[model_id] = state
@@ -260,9 +264,7 @@ async def test_canonical_model_id_resolves_default_profile(model_manager, enable
 
 
 @pytest.mark.asyncio
-async def test_canonical_model_id_ignores_legacy_alias_switch(
-    model_manager, enabled_profile
-):
+async def test_canonical_model_id_ignores_legacy_alias_switch(model_manager, enabled_profile):
     """Desactivar alias legacy no debe romper el identificador canónico estable."""
     from ocabra.api.openai._deps import resolve_profile
 
@@ -416,6 +418,62 @@ async def test_worker_key_deterministic():
     assert key1 == key2
 
 
+@pytest.mark.asyncio
+async def test_llama_derived_workers_keep_distinct_backend_lifecycle_ids(model_status, load_policy):
+    """CPU/GPU variants of one GGUF must not overwrite each other's process."""
+    from ocabra.core.inference.loading import prepare_worker_state
+    from ocabra.core.model_ids import compute_worker_key
+
+    base_id = "llamacpp_mks/qwen3-embedding:4b"
+    base = _FakeModelState(
+        model_id=base_id,
+        backend_type="llamacpp_mks",
+        backend_model_id="qwen3-embedding:4b",
+        status=model_status.CONFIGURED,
+        load_policy=load_policy.ON_DEMAND,
+        extra_config={"llama_cpp": {"model_path": "/models/qwen3-embedding-4b.gguf"}},
+    )
+    manager = _FakeModelManager({base_id: base})
+    gpu_overrides = {"llama_cpp": {"gpu_layers": 99}}
+    cpu_overrides = {"llama_cpp": {"gpu_layers": 0}}
+    gpu_key = compute_worker_key(base_id, gpu_overrides)
+    cpu_key = compute_worker_key(base_id, cpu_overrides)
+
+    gpu = await prepare_worker_state(manager, base_id, gpu_key, gpu_overrides)
+    cpu = await prepare_worker_state(manager, base_id, cpu_key, cpu_overrides)
+
+    assert gpu is not None and cpu is not None
+    assert gpu.backend_model_id == f"qwen3-embedding:4b::{gpu_key.rpartition('::')[2]}"
+    assert cpu.backend_model_id == f"qwen3-embedding:4b::{cpu_key.rpartition('::')[2]}"
+    assert gpu.backend_model_id != cpu.backend_model_id
+
+
+@pytest.mark.asyncio
+async def test_shared_daemon_derived_worker_keeps_native_backend_model_id(
+    model_status, load_policy
+):
+    """The llama.cpp lifecycle fix must not rename models in shared daemons."""
+    from ocabra.core.inference.loading import prepare_worker_state
+    from ocabra.core.model_ids import compute_worker_key
+
+    base_id = "vllm/Qwen/Qwen3-8B"
+    base = _FakeModelState(
+        model_id=base_id,
+        backend_type="vllm",
+        backend_model_id="Qwen/Qwen3-8B",
+        status=model_status.CONFIGURED,
+        load_policy=load_policy.ON_DEMAND,
+    )
+    manager = _FakeModelManager({base_id: base})
+    overrides = {"vllm": {"max_model_len": 8192}}
+    worker_key = compute_worker_key(base_id, overrides)
+
+    state = await prepare_worker_state(manager, base_id, worker_key, overrides)
+
+    assert state is not None
+    assert state.backend_model_id == "Qwen/Qwen3-8B"
+
+
 # ---------------------------------------------------------------------------
 # Ollama profile resolution
 # ---------------------------------------------------------------------------
@@ -451,9 +509,7 @@ async def test_ollama_resolve_profile_with_user_access(model_manager, enabled_pr
         role="user",
         accessible_model_ids={"chat"},
     )
-    profile, state = await resolve_profile(
-        "chat", model_manager, registry, user=user_ok
-    )
+    profile, state = await resolve_profile("chat", model_manager, registry, user=user_ok)
     assert profile.profile_id == "chat"
 
     # User without access
@@ -482,9 +538,7 @@ async def test_ollama_resolve_profile_admin_bypass(model_manager, enabled_profil
         role="system_admin",
         accessible_model_ids=set(),
     )
-    profile, state = await resolve_profile(
-        "chat", model_manager, registry, user=admin_user
-    )
+    profile, state = await resolve_profile("chat", model_manager, registry, user=admin_user)
     assert profile.profile_id == "chat"
 
 

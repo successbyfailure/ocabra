@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.166.1 — 2026-12-01
+
+- **Los perfiles derivados de un mismo modelo llama.cpp ya conservan procesos
+  independientes.** Antes, alternar entre presets o perfiles CPU/GPU del mismo
+  GGUF podía dejar un perfil apuntando al puerto reciclado de otro worker; la
+  petición llegaba entonces a otra variante e incluso a otro modelo. Cada
+  runtime llama.cpp incorpora ahora el hash de su `worker_key` a la identidad
+  de ciclo de vida, también al descargarlo y comprobar su estado.
+
 ## 0.166.0 — 2026-12-01
 
 - **Benchmarks: `ocabra/fuentes`, `capacidades` y `documentos` puntúan el

@@ -32,6 +32,18 @@ def _stub_settings(mock_settings: MagicMock, models_dir: str) -> None:
     mock_settings.cuda_device_order = "PCI_BUS_ID"
 
 
+def test_resolve_model_file_ignores_derived_worker_suffix(tmp_path: Path) -> None:
+    gguf = tmp_path / "qwen-embed.gguf"
+    gguf.write_bytes(b"GGUF")
+    backend = LlamaCppBackend()
+
+    with patch("ocabra.backends.llama_cpp_backend.settings") as mock_settings:
+        mock_settings.models_dir = str(tmp_path)
+        resolved = backend._resolve_model_file("qwen-embed::0123456789ab", {})
+
+    assert resolved == gguf
+
+
 async def _capture_load_cmd(
     tmp_path: Path,
     extra_config: dict[str, Any],
@@ -1188,7 +1200,13 @@ async def test_the_preset_can_pin_the_projector_card(tmp_path: Path) -> None:
     mmproj.write_bytes(b"GGUF" * 512)
     args, _ = await _capture_two_gpu_load(
         tmp_path,
-        {"llama_cpp": {"mmproj_model_id": str(mmproj), "vision_mode": "on_demand", "mmproj_gpu": 0}},
+        {
+            "llama_cpp": {
+                "mmproj_model_id": str(mmproj),
+                "vision_mode": "on_demand",
+                "mmproj_gpu": 0,
+            }
+        },
     )
     assert args[args.index("--mmproj-device") + 1] == "CUDA0"
 

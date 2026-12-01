@@ -22,6 +22,7 @@ import structlog
 from ocabra.core.artifacts import config_section_for
 from ocabra.core.inference.errors import _openai_error
 from ocabra.core.model_manager_helpers import strip_diarization_overrides
+from ocabra.core.model_ref import is_llama_cpp_family
 from ocabra.core.request_telemetry import current_runtime_telemetry
 
 if TYPE_CHECKING:
@@ -530,6 +531,19 @@ async def prepare_worker_state(
         # row would just show up as a phantom "(override)" entry in the
         # model list. Restart drops these — that's fine, they get recreated
         # by the next request that resolves the profile.
+        # llama.cpp keeps its process/config registries keyed by the id passed
+        # to ``BackendInterface.load``.  Reusing the base backend id here made
+        # every derived runtime of the same GGUF overwrite that registry entry:
+        # unloading a CPU profile could leave the GPU profile pointing at a
+        # recycled port (and, eventually, at another model). Keep the native
+        # model id, but append the same runtime suffix as the real worker key;
+        # this stays resolvable even for legacy configs without ``model_path``.
+        # Shared-daemon backends such as Ollama/vLLM keep their native id.
+        if is_llama_cpp_family(base_state.backend_type):
+            runtime_suffix = worker_key.removeprefix(base_model_id)
+            backend_model_id = f"{base_state.backend_model_id}{runtime_suffix}"
+        else:
+            backend_model_id = base_state.backend_model_id
         await model_manager.add_model(
             model_id=worker_key,
             backend_type=base_state.backend_type,
@@ -541,7 +555,7 @@ async def prepare_worker_state(
             ),
             extra_config=merged_extra,
             persist=False,
-            backend_model_id_override=base_state.backend_model_id,
+            backend_model_id_override=backend_model_id,
         )
     except Exception:
         # May already exist from concurrent request
