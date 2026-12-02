@@ -1669,6 +1669,68 @@ async def auto_setup_model(
     }
 
 
+class AutoPlacementRequest(BaseModel):
+    gpus: list[int] = Field(default_factory=list)
+    cpu: bool = True
+    context: int = Field(ge=1024, le=4_194_304)
+    slots: int = Field(default=1, ge=1, le=64)
+    kv: str = "q8"
+
+
+@router.post(
+    "/models/{model_id:path}/auto-placement",
+    summary="Best layer distribution for one chosen configuration",
+    responses={
+        400: {"description": "Not a llama.cpp model"},
+        404: {"description": "Model not found"},
+    },
+)
+async def auto_placement(
+    model_id: str,
+    body: AutoPlacementRequest,
+    request: Request,
+    _user: UserContext = Depends(require_role("model_manager")),
+) -> dict:
+    """The editor's «Auto» layer distribution, from llama.cpp's projection.
+
+    Body: ``gpus`` the model may use, ``cpu`` (RAM allowed), ``context`` (total
+    tokens of KV: the pool, or per-request × slots), ``slots`` and ``kv``
+    (``q8``/``q4``/``fp16``). Response: ``fits``, ``placement`` (``gpu_layers``,
+    ``n_cpu_moe``, ``split_mode``, ``tensor_split``: what the rung should
+    store), ``vramByGpu`` and ``hostMb`` (projected), ``maxContext`` (the
+    largest that placement holds) and ``estimated`` (formula, no llama-fit).
+    """
+    from ocabra.core.auto_setup import plan_placement
+
+    mm = request.app.state.model_manager
+    state = await mm.get_state(model_id)
+    if not state:
+        raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
+    if not is_llama_cpp_family(state.backend_type):
+        raise HTTPException(status_code=400, detail="Automatic placement is for llama.cpp models")
+    backend = await request.app.state.worker_pool.get_backend(state.backend_type)
+    if not callable(getattr(backend, "project_memory", None)):
+        raise HTTPException(status_code=400, detail="This backend cannot project memory")
+    out = await plan_placement(
+        mm,
+        backend,
+        state,
+        gpus=list(body.gpus),
+        allow_cpu=body.cpu,
+        context=body.context,
+        slots=body.slots,
+        kv=body.kv,
+    )
+    return {
+        "fits": out["fits"],
+        "placement": out["placement"],
+        "vramByGpu": {str(g): mb for g, mb in out["vram_by_gpu"].items()},
+        "hostMb": out["host_mb"],
+        "maxContext": out["max_context"],
+        "estimated": out["estimated"],
+    }
+
+
 _FIT_PART_KEYS = {"model": "weights", "context": "kv", "compute": "overhead", "cuda": "overhead"}
 
 

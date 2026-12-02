@@ -41,6 +41,10 @@ GRANULARITY = 4096
 MIN_CONTEXT = 8192
 #: Context a rung with weights in RAM aims for before trading speed for more.
 TARGET_CONTEXT = 32768
+#: Ceiling of any rung: a model's native context can be 1M, but a 256k window
+#: is what the clients use and what the cards here hold (user, 2026-12-02:
+#: «llegar a 250k o el máximo del modelo»).
+MAX_CONTEXT = 262144
 DEFAULT_PARALLEL = 4
 
 
@@ -564,7 +568,7 @@ async def _plan_setup(
     layers = int(getattr(arch, "layers", 0) or 0)
     moe = bool(getattr(arch, "expert_mb_by_layer", ()))
     native = int(getattr(arch, "context_length", 0) or section.get("ctx_size") or 32768)
-    native = max(MIN_CONTEXT, native // GRANULARITY * GRANULARITY)
+    native = max(MIN_CONTEXT, min(native, MAX_CONTEXT) // GRANULARITY * GRANULARITY)
 
     if not budgets_list:
         if not allow_cpu:
@@ -783,7 +787,7 @@ async def apply_setup(registry: Any, profile: Any, plan: SetupPlan) -> list[str]
                     "enabled": True,
                     "is_default": priority == 1,
                     "priority": priority * 10,
-                    "placement": placement or None,
+                    "placement": {**placement, "auto": True} if rung.gpus else (placement or None),
                 },
             )
         await session.commit()
@@ -802,3 +806,176 @@ async def apply_setup(registry: Any, profile: Any, plan: SetupPlan) -> list[str]
         rungs=[r.as_dict() for r in plan.rungs],
     )
     return [r.key for r in plan.rungs]
+
+
+_KV_TYPES = {"q8": "q8_0", "q4": "q4_0", "fp16": "f16", "bf16": "bf16", "fp8": "q8_0"}
+
+
+async def plan_placement(
+    model_manager: Any,
+    backend: Any,
+    state: Any,
+    *,
+    gpus: list[int],
+    allow_cpu: bool,
+    context: int,
+    slots: int,
+    kv: str = "q8",
+) -> dict[str, Any]:
+    """Best layer distribution for one chosen configuration (the editor's «Auto»).
+
+    Same rules as the rungs: everything on the selected GPUs (split in
+    proportion to what each can give) when it fits; otherwise, with the CPU
+    allowed, the fewest MoE experts or layers in RAM. Also the largest
+    context that placement holds, for the editor's slider. Projections are
+    llama.cpp's own (or the formula without ``llama-fit-params``), so the
+    editor shows the same numbers the planner and the load use.
+
+    Returns ``{fits, placement, vram_by_gpu, host_mb, max_context, estimated}``.
+    """
+    from ocabra.core import host_memory
+    from ocabra.core import vram_planner as vp
+
+    budgets_list = await gpu_budgets(model_manager, list(gpus))
+    budgets = {b.index: b.budget_mb for b in budgets_list}
+    project = _Projector(backend, state)
+    section = materialized_extra(state).get("llama_cpp") or {}
+    if not isinstance(section, dict):
+        section = {}
+    mlock_opt = section.get("mlock")
+    mlock = bool(settings.llama_cpp_mlock if mlock_opt is None else mlock_opt)
+    model_file_mb = host_memory.file_mb(section.get("model_path"))
+    lookup_mb = host_memory.lookup_tables_mb(section.get("model_path"))
+    project.ram_need = lambda host_mb: host_memory.llama_ram_need_mb(
+        host_mb, model_file_mb=model_file_mb, mlock=mlock, lookup_mb=lookup_mb
+    )
+    mem = host_memory.read_host_memory() if allow_cpu else None
+    project.offload_limit_mb = (
+        max(0, int(mem["available_mb"]) - host_memory.RAM_MARGIN_MB) if mem else None
+    )
+    arch = vp.arch_from_gguf(section.get("model_path")) if section.get("model_path") else None
+    layers = int(getattr(arch, "layers", 0) or 0)
+    moe = bool(getattr(arch, "expert_mb_by_layer", ()))
+    native = int(getattr(arch, "context_length", 0) or section.get("ctx_size") or 32768)
+    native = max(MIN_CONTEXT, min(native, MAX_CONTEXT) // GRANULARITY * GRANULARITY)
+    base_mode = str(section.get("split_mode") or "")
+    mode = base_mode if base_mode in {"layer", "row", "tensor"} else "layer"
+    order = [b.index for b in budgets_list]
+    kv_type = _KV_TYPES.get(str(kv), "q8_0")
+    base = {
+        "parallel_slots": max(1, int(slots)),
+        "cache_type_k": kv_type,
+        "cache_type_v": kv_type,
+        **_split(order, budgets, mode),
+    }
+    context = max(GRANULARITY, int(context) // GRANULARITY * GRANULARITY)
+
+    def _out(fits: bool, placement: dict[str, Any], proj: dict | None, max_ctx: int) -> dict:
+        return {
+            "fits": fits,
+            "placement": placement,
+            "vram_by_gpu": {
+                int(g): int(mb) for g, mb in ((proj or {}).get("vram_by_gpu") or {}).items()
+            },
+            "host_mb": int((proj or {}).get("host_mb") or 0),
+            "max_context": max_ctx,
+            "estimated": project.unavailable,
+        }
+
+    if not order:
+        if not allow_cpu:
+            return _out(False, {}, None, 0)
+        proj = await project([], {**base, "gpu_layers": 0, "ctx_size": context})
+        return _out(proj is not None, {"gpu_layers": 0}, proj, native)
+
+    split = {k: v for k, v in _split(order, budgets, mode).items() if v is not None}
+    full = {**base, "gpu_layers": 999, "n_cpu_moe": None}
+    proj = await project(order, {**full, "ctx_size": context})
+    if _fits(proj, budgets):
+        max_ctx, _ = await _max_context(project, order, full, budgets, native)
+        return _out(True, {"gpu_layers": None, "n_cpu_moe": None, **split}, proj, max_ctx)
+    if not allow_cpu or layers <= 0:
+        max_ctx, _ = await _max_context(project, order, full, budgets, native)
+        return _out(False, {"gpu_layers": None, "n_cpu_moe": None, **split}, proj, max_ctx)
+    project.host_limit_mb = project.offload_limit_mb
+    try:
+        found, best = await min_offload(
+            project, order, budgets, context, base=base, layers=layers, moe=moe
+        )
+        n_off = layers if found is None else found
+        over = {**base, **offload_overrides(n_off, layers=layers, moe=moe)}
+        max_ctx, _ = await _max_context(project, order, over, budgets, native)
+    finally:
+        project.host_limit_mb = None
+    placement = (
+        {"gpu_layers": None, "n_cpu_moe": n_off, **split}
+        if moe
+        else {"gpu_layers": max(0, layers - n_off), "n_cpu_moe": None, **split}
+    )
+    return _out(found is not None, placement, best, max_ctx)
+
+
+async def auto_configure(
+    app_state: Any,
+    model_id: str,
+    *,
+    gpus: list[int] | None = None,
+    allow_cpu: bool = True,
+) -> list[str]:
+    """Plan and write the rungs of a freshly registered llama.cpp model.
+
+    The single entry every registration path goes through (downloads from any
+    source, local files, pods, replicas), so a model is ready to serve well
+    whatever brought it here. ``gpus=None`` = every GPU of this node, and the
+    CPU (RAM) is allowed unless told otherwise: on one card that fits it gets
+    the largest context (up to ``MAX_CONTEXT``); on two, also a rung on both
+    to reach it; when it does not fit, the fewest layers/experts in RAM.
+
+    Best effort: returns the plan's warnings (or why nothing was planned),
+    never raises. Embedding and rerank models get no rungs (their requests
+    never go through presets), nor non-llama.cpp backends.
+    """
+    from ocabra.core.model_ref import is_llama_cpp_family
+
+    mm = getattr(app_state, "model_manager", None)
+    pool = getattr(app_state, "worker_pool", None)
+    registry = getattr(app_state, "profile_registry", None)
+    if mm is None or pool is None or registry is None:
+        return []
+    try:
+        state = await mm.get_state(model_id)
+        if state is None or not is_llama_cpp_family(state.backend_type):
+            return []
+        backend = await pool.get_backend(state.backend_type)
+        if not callable(getattr(backend, "project_memory", None)):
+            return []
+        profiles = await registry.list_by_model(model_id)
+        default = next((p for p in profiles if getattr(p, "is_default", False)), None)
+        if default is None or getattr(default, "category", None) in {"embedding", "rerank"}:
+            return []
+        if gpus is None:
+            gm = getattr(mm, "_gpu_manager", None)
+            gpus = (
+                [int(getattr(g, "index", 0)) for g in await gm.get_all_states()]
+                if gm is not None
+                else []
+            )
+        plan = await plan_setup(mm, backend, state, gpus=list(gpus), allow_cpu=allow_cpu)
+        if plan.rungs:
+            await apply_setup(registry, default, plan)
+        if plan.warnings:
+            logger.warning("auto_configure_warnings", model_id=model_id, warnings=plan.warnings)
+        logger.info(
+            "auto_configured",
+            model_id=model_id,
+            rungs=[r.label for r in plan.rungs],
+            gpus=list(gpus),
+            cpu=allow_cpu,
+        )
+        return list(plan.warnings)
+    except Exception:  # noqa: BLE001 — the model is registered and usable anyway
+        logger.warning("auto_configure_failed", model_id=model_id, exc_info=True)
+        return [
+            "No se pudieron calcular los peldaños de contexto; usa «Configurar "
+            "automáticamente» en el editor del modelo."
+        ]

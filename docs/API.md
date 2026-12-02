@@ -259,6 +259,7 @@ Formato de Ollama sobre cualquier backend de oCabra, no solo sobre el daemon Oll
 | PATCH | `/ocabra/models/{model_id:path}` | Update model configuration | `model_manager` |
 | POST | `/ocabra/models/{model_id:path}/preview` | Preview a draft configuration without saving or loading | `user` |
 | POST | `/ocabra/models/{model_id:path}/auto-setup` | Plan (and optionally write) runtime presets for the chosen devices | `model_manager` |
+| POST | `/ocabra/models/{model_id:path}/auto-placement` | Best layer distribution for one chosen configuration | `model_manager` |
 | POST | `/ocabra/models/{model_id:path}/memory-estimate` | Estimate model memory requirements | `user` |
 | POST | `/ocabra/models/refresh-tokenizer-fingerprints` | Backfill llama.cpp tokenizer fingerprints | `model_manager` |
 | DELETE | `/ocabra/models/{model_id:path}` | Delete a model | `model_manager` |
@@ -552,6 +553,7 @@ Un agente se usa como modelo `agent/<slug>` en `/v1/chat/completions`.
 | POST | `/ocabra/cloud/nodes` | Launch a cloud node | `system_admin` |
 | POST | `/ocabra/cloud/requests` | Request a cloud node and retry until there is capacity | `system_admin` |
 | GET | `/ocabra/cloud/requests` | List cloud node requests | `system_admin` |
+| DELETE | `/ocabra/cloud/requests/{request_id}` | Remove a finished cloud node request | `system_admin` |
 | POST | `/ocabra/cloud/requests/{request_id}/cancel` | Cancel a cloud node request | `system_admin` |
 | DELETE | `/ocabra/cloud/nodes/{node_id}` | Terminate a cloud node | `system_admin` |
 | POST | `/ocabra/cloud/nodes/{node_id}/update-image` | Restart a cloud node on another ocabra-node image | `system_admin` |

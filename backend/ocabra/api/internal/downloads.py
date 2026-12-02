@@ -533,61 +533,27 @@ class DownloadManager:
         return warnings
 
     async def _auto_setup(self, model_id: str, register_config: dict, registry: Any) -> list[str]:
-        """Presets for the devices chosen at download (``register_config.placement``:
-        ``{"gpus": [...], "cpu": bool}``), planned from llama.cpp's projection.
-
-        Best effort: without a placement, for non-llama.cpp models or on any
-        failure the model keeps the default ``normal`` preset. Returns the
-        plan's warnings (they used to go only to the log: a model that needed
-        the CPU, or more RAM, looked like a clean install and failed to load).
+        """Rungs for the new model, planned from llama.cpp's projection
+        (``core.auto_setup.auto_configure``): on the devices chosen at download
+        (``register_config.placement``: ``{"gpus": [...], "cpu": bool}``) or,
+        without a choice, on every GPU here with RAM allowed. Before, a
+        download without placement (Ollama ``/api/pull``, pods, replicas) kept
+        a generic «normal» preset, or none when it did not fit. Returns the
+        plan's warnings, shown on the job.
         """
         placement = _rc_get(register_config, "placement")
-        if not isinstance(placement, dict):
-            return []
-        try:
-            from ocabra.core.auto_setup import apply_setup, plan_setup
+        from ocabra.core.auto_setup import auto_configure
 
-            mm = self._app.state.model_manager
-            state = await mm.get_state(model_id)
-            if state is None or not is_llama_cpp_family(state.backend_type):
-                return []
-            backend = await self._app.state.worker_pool.get_backend(state.backend_type)
-            if not callable(getattr(backend, "project_memory", None)):
-                return []
-            # Embedding and rerank requests never go through presets: a rung
-            # would only be noise in the editor (qwen3-embedding:4b on Mapache).
-            owner = next(
-                (
-                    p
-                    for p in await registry.list_by_model(model_id)
-                    if getattr(p, "is_default", False)
-                ),
-                None,
-            )
-            if getattr(owner, "category", None) in {"embedding", "rerank"}:
-                return []
-            plan = await plan_setup(
-                mm,
-                backend,
-                state,
-                gpus=[int(g) for g in placement.get("gpus") or []],
-                allow_cpu=bool(placement.get("cpu")),
-            )
-            profiles = await registry.list_by_model(model_id)
-            default = next((p for p in profiles if getattr(p, "is_default", False)), None)
-            if default is not None and plan.rungs:
-                await apply_setup(registry, default, plan)
-            if plan.warnings:
-                logger.warning(
-                    "download_auto_setup_warnings", model_id=model_id, warnings=plan.warnings
-                )
-            return list(plan.warnings)
-        except Exception:  # noqa: BLE001 — the model is registered and usable anyway
-            logger.warning("download_auto_setup_failed", model_id=model_id, exc_info=True)
-            return [
-                "No se pudieron calcular los peldaños de contexto; usa «Configurar "
-                "automáticamente» en el editor del modelo."
-            ]
+        if not isinstance(placement, dict):
+            # No devices chosen (Ollama /api/pull, a pod, a replica, the API):
+            # every GPU here, and RAM if it does not fit them.
+            return await auto_configure(self._app.state, model_id)
+        return await auto_configure(
+            self._app.state,
+            model_id,
+            gpus=[int(g) for g in placement.get("gpus") or []],
+            allow_cpu=bool(placement.get("cpu")),
+        )
 
     async def _resolve_job_backend(self, job: DownloadJob) -> str:
         """Backend a finished download is registered under.

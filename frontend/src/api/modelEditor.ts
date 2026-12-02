@@ -23,6 +23,18 @@ export interface AutoSetupRung {
   host_mb: number
 }
 
+export interface AutoPlacementResult {
+  fits: boolean
+  /** Lo que guarda el peldaño: gpu_layers, n_cpu_moe, split_mode, tensor_split. */
+  placement: { gpu_layers?: number | null; n_cpu_moe?: number | null; split_mode?: "layer" | "row" | "tensor" | null; tensor_split?: number[] | null }
+  vramByGpu: Record<string, number>
+  hostMb: number
+  /** El mayor contexto total que aguanta ese reparto. */
+  maxContext: number
+  /** Sin llama-fit-params: estimación por fórmula. */
+  estimated: boolean
+}
+
 export interface AutoSetupResult {
   rungs: AutoSetupRung[]
   needsCpu: boolean
@@ -101,6 +113,13 @@ export const modelEditorApi = {
    *  `apply` reemplaza los presets del perfil por defecto. */
   autoSetup: (modelId: string, body: { gpus: number[]; cpu: boolean; apply: boolean }) =>
     request<AutoSetupResult>("POST", `/ocabra/models/${enc(modelId)}/auto-setup`, body),
+
+  /** El mejor reparto de capas para una configuración (editor en
+   *  «Automático»): con la proyección de llama.cpp, como el planificador. */
+  autoPlacement: (
+    modelId: string,
+    body: { gpus: number[]; cpu: boolean; context: number; slots: number; kv: string },
+  ) => request<AutoPlacementResult>("POST", `/ocabra/models/${enc(modelId)}/auto-placement`, body),
 
   setMaintenance: (modelId: string, enabled: boolean) =>
     request<unknown>("POST", `/ocabra/models/${enc(modelId)}/maintenance`, { enabled }),

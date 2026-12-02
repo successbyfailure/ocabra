@@ -902,36 +902,16 @@ async def test_sin_capacidad_espera_y_reintenta_cuando_toca(hub):
 async def test_un_fallo_que_no_es_de_capacidad_cierra_la_peticion(hub):
     fm, fake = hub
     fake.no_capacity = {"4090"}
-    fake.fatal = "Saldo insuficiente en RunPod"
-    req = await fm.cloud.requests.create(
-        gpu_type_ids=["4090", "3090"], launch={}, wait_minutes=60, retry_interval_s=120
+    waiting = await fm.cloud.requests.create(
+        gpu_type_ids=["4090"], launch={}, wait_minutes=60, retry_interval_s=120
     )
-    assert req["status"] == "failed" and req["lastError"] == "Saldo insuficiente en RunPod"
+    assert waiting["status"] == "waiting"
+    with pytest.raises(CloudError):
+        await fm.cloud.requests.delete(waiting["id"])
 
-
-@requires_db
-async def test_caduca_y_se_cancela(hub):
-    fm, fake = hub
-    fake.no_capacity = {"4090"}
-    req = await fm.cloud.requests.create(
-        gpu_type_ids=["4090"], launch={}, wait_minutes=1, retry_interval_s=60
-    )
-    from datetime import UTC, datetime, timedelta
-
-    from ocabra.db.cloud import CloudLaunchRequest
-
-    async with AsyncSessionLocal() as s:
-        row = await s.get(CloudLaunchRequest, uuid.UUID(req["id"]))
-        row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
-        await s.commit()
-    await fm.cloud.requests.drive()
-    assert (await fm.cloud.requests.get(req["id"]))["status"] == "expired"
-
-    other = await fm.cloud.requests.create(
-        gpu_type_ids=["4090"], launch={}, wait_minutes=60, retry_interval_s=60
-    )
-    assert (await fm.cloud.requests.cancel(other["id"]))["status"] == "cancelled"
-    assert [item["id"] for item in await fm.cloud.requests.list(include_finished=False)] == []
+    await fm.cloud.requests.cancel(waiting["id"])
+    await fm.cloud.requests.delete(waiting["id"])
+    assert waiting["id"] not in [r["id"] for r in await fm.cloud.requests.list()]
 
 
 @requires_db

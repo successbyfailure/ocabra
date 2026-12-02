@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import * as Dialog from "@radix-ui/react-dialog"
-import { AlertTriangle, ArrowUpCircle, Ban, Clock, Cloud, Cpu, KeyRound, Loader2, PackagePlus, Power, RefreshCw, Rocket, Settings2, Trash2 } from "lucide-react"
+import { AlertTriangle, ArrowUpCircle, Ban, Clock, Cloud, Cpu, KeyRound, Loader2, PackagePlus, Power, RefreshCw, Rocket, Settings2, Trash2, X } from "lucide-react"
 import { toast } from "sonner"
 import { api, request } from "@/api/client"
 import { formatSeconds, podReadinessParts } from "@/lib/format"
@@ -1045,6 +1045,23 @@ function PendingRequests({ requests, onChanged }: { requests: CloudLaunchRequest
               }}
             >
               <Ban size={12} /> Cancelar
+            </button>
+          )}
+          {r.status !== "waiting" && (
+            <button
+              type="button"
+              className={btnCls}
+              title="Quitar esta petición de la lista"
+              onClick={async () => {
+                try {
+                  await api.federation.cloud.requests.remove(r.id)
+                  onChanged()
+                } catch (err) {
+                  toast.error(errMsg(err))
+                }
+              }}
+            >
+              <X size={12} /> Quitar
             </button>
           )}
         </div>

@@ -80,7 +80,7 @@ def test_create_update_and_out_carry_placement():
     out = RuntimePresetOut.model_validate(row).model_dump(mode="json")
     assert out["placement"] == {
         "split_policy": None, "split_mode": None, "tensor_split": None,
-        "gpu_layers": 20, "n_cpu_moe": None,
+        "gpu_layers": 20, "n_cpu_moe": None, "auto": None,
     }
     row.placement = None
     assert RuntimePresetOut.model_validate(row).model_dump(mode="json")["placement"] is None

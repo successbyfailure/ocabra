@@ -137,6 +137,23 @@ class LaunchRequestQueue:
                 await session.commit()
             return request_out(row)
 
+    async def delete(self, request_id: str) -> None:
+        """Forget a finished request (failed, expired, cancelled, launched).
+
+        Failed ones stayed in the cloud panel for good: only waiting requests
+        could be cancelled, and nothing removed a finished one.
+        """
+        from ocabra.db.cloud import CloudLaunchRequest
+
+        async with self._sessions() as session:
+            row = await session.get(CloudLaunchRequest, uuid.UUID(request_id))
+            if row is None:
+                raise CloudError("Petición no encontrada", 404)
+            if row.status in ACTIVE:
+                raise CloudError("La petición sigue esperando: cancélala antes de quitarla", 409)
+            await session.delete(row)
+            await session.commit()
+
     async def _stamp_requested(self, node_id: str, requested_at, attempts: int) -> None:
         """El pod salió de una petición: su línea de tiempo empieza al pedirlo."""
         from ocabra.db.cloud import CloudNode

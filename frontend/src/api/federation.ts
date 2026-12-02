@@ -294,6 +294,8 @@ export const federationApiModule = {
           request<CloudLaunchRequest>("POST", "/ocabra/cloud/requests", data),
         cancel: (id: string) =>
           request<CloudLaunchRequest>("POST", `/ocabra/cloud/requests/${encodeURIComponent(id)}/cancel`),
+        remove: (id: string) =>
+          request<void>("DELETE", `/ocabra/cloud/requests/${encodeURIComponent(id)}`),
       },
       terminate: async (id: string): Promise<CloudNode> =>
         request<CloudNode>("DELETE", `/ocabra/cloud/nodes/${encodeURIComponent(id)}`),

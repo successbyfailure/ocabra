@@ -219,18 +219,20 @@ function ContextKnobs({
         staticMb={staticMb}
         targetGpus={targetGpus}
         usableMb={usableMb}
+        kvControl={
+          <div data-testid="kv-precision">
+            <p className="mb-1 text-xs font-medium">Precisión de la caché (KV)</p>
+            <Segmented
+              size="sm"
+              disabled={readOnly}
+              value={value.kv === "bf16" ? "fp16" : value.kv === "fp8" ? "q8" : value.kv}
+              options={KV_OPTIONS.map((k) => ({ value: k.value, label: k.label, title: k.hint }))}
+              onChange={(v) => onChange({ kv: v })}
+            />
+          </div>
+        }
       />
       <div className="flex flex-wrap items-start gap-6">
-        <div>
-          <p className="mb-1 text-xs font-medium">Precisión de la KV</p>
-          <Segmented
-            size="sm"
-            disabled={readOnly}
-            value={value.kv === "bf16" ? "fp16" : value.kv === "fp8" ? "q8" : value.kv}
-            options={KV_OPTIONS.map((k) => ({ value: k.value, label: k.label, title: k.hint }))}
-            onChange={(v) => onChange({ kv: v })}
-          />
-        </div>
         <div>
           <p className="mb-1 text-xs font-medium">Memoria de contexto</p>
           <Segmented
@@ -268,12 +270,15 @@ export function ContextControl({
   staticMb,
   targetGpus,
   usableMb,
+  kvControl,
 }: {
   value: WorkbenchState
   onChange: (patch: Partial<WorkbenchState>) => void
   readOnly: boolean
   native: number | null
   allowMax: boolean
+  /** Precisión de la KV: va justo debajo del contexto, que es lo que mueve. */
+  kvControl?: ReactNode
   cap: CapacityInfo | null
   gpus: GPUState[]
   measured: number | null
@@ -420,6 +425,8 @@ export function ContextControl({
         <Hint tone="warn">Por encima del contexto nativo ({fmtContext(nativeCtx)}): el modelo degradará.</Hint>
       )}
 
+      {kvControl}
+
       <div className="pt-1">
         <p className="mb-1 text-xs font-medium">Peticiones simultáneas</p>
         <div className="inline-flex flex-wrap gap-1 rounded-lg border border-border bg-muted/30 p-0.5" data-testid="slots-picker">
@@ -452,6 +459,10 @@ export function ContextControl({
         </div>
       </div>
 
+      {(!value.maxMode || fit != null) && (
+        <details className="text-[11.5px] text-muted-foreground" data-testid="context-help">
+          <summary className="cursor-pointer select-none hover:text-foreground">¿Cómo leer esto?</summary>
+          <div className="mt-1 space-y-1">
       {!value.maxMode && (
         <Hint>
           {value.pool
@@ -467,6 +478,9 @@ export function ContextControl({
           {measured ? " La violeta, lo medido de verdad con el sondeo." : ""}
           {model ? ` ${fmtMb(model.base)} son fijos (pesos y demás) y cada 1k tokens de contexto ocupa ${model.kvPer1k.toFixed(1)} MB.` : ""}
         </Hint>
+      )}
+          </div>
+        </details>
       )}
     </div>
   )

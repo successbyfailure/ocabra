@@ -10,7 +10,11 @@ import { getPath } from "../../draft"
 import type { Json } from "../../types"
 import type { ModelEditorState } from "../../useModelEditor"
 import { Callout, Hint, Toggle, inputCls } from "../../ui"
-import { modelEditorApi } from "@/api/modelEditor"
+import { modelEditorApi, type AutoPlacementResult } from "@/api/modelEditor"
+import { shortGpuName } from "@/components/dashboard/gpuNames"
+import { fmtContext } from "@/components/dashboard/format"
+import { fmtMb } from "../../PreviewPanel"
+import { describeOffload } from "./AutoSetup"
 import { AliasList } from "../presets/PresetParts"
 import { EMPTY_PRESET, PRESET_KEY_RE, presetToForm } from "../presets/presetLogic"
 import type { SectionProps } from "../types"
@@ -241,6 +245,49 @@ export function BaseLlamaWorkbench(props: SectionProps & { onCreatePreset?: () =
 
 // ── Un preset ───────────────────────────────────────────────────────────────
 
+/** Contexto con el que se elige el reparto de un peldaño «lo que quepa». */
+const AUTO_MAX_MODE_CONTEXT = 65536
+
+/** El peldaño en «Automático» con los dispositivos marcados y, si ya está,
+ *  el reparto calculado. Varias GPUs marcadas = repartido entre ellas. */
+function writeAutoPlacement(form: RuntimePresetCreate, marked: number[], res: AutoPlacementResult | null): RuntimePresetCreate {
+  if (!marked.length) {
+    return { ...form, placementPolicy: "auto", preferredGpus: null, placement: { splitPolicy: null, splitMode: null, tensorSplit: null, gpuLayers: 0, nCpuMoe: null, auto: true } }
+  }
+  const multi = marked.length > 1
+  const pl = res?.placement ?? {}
+  return {
+    ...form,
+    placementPolicy: "forced",
+    preferredGpus: marked,
+    placement: {
+      splitPolicy: multi ? "always" : null,
+      splitMode: multi ? pl.split_mode ?? null : null,
+      tensorSplit: multi && pl.tensor_split?.length === marked.length ? pl.tensor_split : null,
+      gpuLayers: pl.gpu_layers ?? null,
+      nCpuMoe: pl.n_cpu_moe ?? null,
+      auto: true,
+    },
+  }
+}
+
+function describeAuto(res: AutoPlacementResult, marked: number[], cpu: boolean, gpus: GPUState[]): string {
+  const name = (i: number) => `#${i} ${shortGpuName(gpus.find((g) => g.index === i)?.name)}`
+  if (!res.fits) {
+    return cpu || !marked.length
+      ? "No cabe así ni dejando en la RAM todo lo posible: baja el contexto, las peticiones o la precisión de la KV."
+      : "No cabe solo en las GPUs marcadas: marca la CPU para dejar parte en la RAM (más lento) o baja el contexto."
+  }
+  const where = !marked.length ? "Solo en CPU" : marked.length === 1 ? `En la ${name(marked[0])}` : `Repartido entre ${marked.map(name).join(" y ")}`
+  const offload = describeOffload(res.placement as Record<string, unknown>, marked) ?? "todo en GPU"
+  const mem = [
+    ...Object.entries(res.vramByGpu).map(([g, mb]) => `#${g} ${fmtMb(mb)}`),
+    ...(res.hostMb > 0 ? [`RAM ${fmtMb(res.hostMb)}`] : []),
+  ].join(" · ")
+  const max = res.maxContext > 0 ? ` Con este reparto cabe hasta ${fmtContext(res.maxContext)} en total.` : ""
+  return `${where}, ${offload}. ${res.estimated ? "Estimado" : "Según llama.cpp"}: ${mem}.${max}`
+}
+
 function formToState(form: RuntimePresetCreate, pool: boolean, slotsFallback: number, placement: Placement): WorkbenchState {
   return {
     context: form.contextTokens ?? 65536,
@@ -278,7 +325,14 @@ export function PresetWorkbench({
 }) {
   const preset = presetKey ? profile.runtimePresets.find((p) => p.presetKey === presetKey) ?? null : null
   const initial = useMemo<RuntimePresetCreate>(
-    () => (preset ? presetToForm(preset) : { ...EMPTY_PRESET, isDefault: profile.runtimePresets.length === 0 }),
+    () =>
+      preset
+        ? presetToForm(preset)
+        : {
+            ...EMPTY_PRESET,
+            isDefault: profile.runtimePresets.length === 0,
+            placement: { splitPolicy: null, splitMode: null, tensorSplit: null, gpuLayers: null, nCpuMoe: null, auto: true },
+          },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [presetKey, preset?.updatedAt],
   )
@@ -302,6 +356,43 @@ export function PresetWorkbench({
   const value = formToState(form, pool, 2, placement)
   const [result, setResult] = useState<string | null>(null)
   const mks = editor.model?.backend_type === "llamacpp_mks"
+
+  // Reparto «Automático»: el usuario marca dispositivos; el reparto de capas
+  // lo calcula el servidor con llama.cpp para el contexto/peticiones/KV.
+  const autoLayout = sec !== "bitnet" && form.placement?.auto === true
+  const [autoCpu, setAutoCpu] = useState(true)
+  const [autoRes, setAutoRes] = useState<AutoPlacementResult | null>(null)
+  const [autoBusy, setAutoBusy] = useState(false)
+  const autoMarked = placement.marked
+  const autoKey = JSON.stringify([autoMarked, autoCpu, value.maxMode ? 0 : value.pool ? value.context : value.context * value.slots, value.slots, value.kv])
+  useEffect(() => {
+    const modelId = editor.model?.model_id
+    if (!autoLayout || !modelId || (!value.maxMode && !value.context)) return
+    let cancelled = false
+    setAutoBusy(true)
+    const t = window.setTimeout(() => {
+      modelEditorApi
+        .autoPlacement(modelId, {
+          gpus: autoMarked,
+          cpu: autoCpu,
+          context: value.maxMode ? AUTO_MAX_MODE_CONTEXT : value.pool ? value.context : value.context * value.slots,
+          slots: value.slots,
+          kv: value.kv,
+        })
+        .then((r) => {
+          if (cancelled) return
+          setAutoRes(r)
+          setForm((f) => (f.placement?.auto ? writeAutoPlacement(f, autoMarked, r) : f))
+        })
+        .catch(() => !cancelled && setAutoRes(null))
+        .finally(() => !cancelled && setAutoBusy(false))
+    }, 400)
+    return () => {
+      cancelled = true
+      window.clearTimeout(t)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoLayout, autoKey, editor.model?.model_id])
 
   useEffect(() => {
     if (form.contextMode === "fixed" && !form.contextTokens) return
@@ -422,8 +513,9 @@ export function PresetWorkbench({
           </div>
         )}
       </div>
-      {shown && !shown.fits && <Callout tone="error">No cabe: {shown.warnings.join(" · ") || "el planificador no encuentra sitio"}.</Callout>}
-      {shown?.fits && shown.warnings.length > 0 && <Callout tone="warn">{shown.warnings.join(" · ")}</Callout>}
+      {autoLayout && autoRes && !autoRes.fits && <Callout tone="error">{describeAuto(autoRes, autoMarked, autoCpu, gpus)}</Callout>}
+      {!autoLayout && shown && !shown.fits && <Callout tone="error">No cabe: {shown.warnings.join(" · ") || "el planificador no encuentra sitio"}.</Callout>}
+      {(autoLayout ? autoRes?.fits !== false : shown?.fits) && shown && shown.warnings.length > 0 && <Callout tone="warn">{shown.warnings.join(" · ")}</Callout>}
     </div>
   )
 
@@ -478,12 +570,47 @@ export function PresetWorkbench({
         allowMax
         poolEditable={false}
         measured={measured}
-        planned={shown?.hardwareMax ? Math.min(shown.hardwareMax, shown.modelMax ?? shown.hardwareMax) : null}
+        planned={
+          autoLayout && autoRes?.fits && autoRes.maxContext > 0
+            ? value.pool
+              ? autoRes.maxContext
+              : Math.floor(autoRes.maxContext / Math.max(1, value.slots))
+            : shown?.hardwareMax
+              ? Math.min(shown.hardwareMax, shown.modelMax ?? shown.hardwareMax)
+              : null
+        }
         actions={actions}
         devices={
           <DevicePlacement
-            value={placement}
-            onChange={(patch) => setForm((f) => writePresetPlacement(f, { ...readPresetPlacement(f, gpuIndices, layers), ...patch }, gpuIndices))}
+            value={autoLayout ? { ...placement, cpu: autoCpu } : placement}
+            onChange={(patch) => {
+              if (autoLayout) {
+                if ("cpu" in patch) setAutoCpu(Boolean(patch.cpu))
+                if (patch.marked) {
+                  const marked = patch.marked
+                  setForm((f) => writeAutoPlacement(f, marked, null))
+                }
+                return
+              }
+              setForm((f) => writePresetPlacement(f, { ...readPresetPlacement(f, gpuIndices, layers), ...patch }, gpuIndices))
+            }}
+            layout={
+              sec === "bitnet"
+                ? undefined
+                : {
+                    auto: autoLayout,
+                    busy: autoBusy,
+                    summary: autoRes ? describeAuto(autoRes, autoMarked, autoCpu, gpus) : null,
+                    onChange: (on) => {
+                      setAutoRes(null)
+                      setForm((f) =>
+                        on
+                          ? writeAutoPlacement(f, readPresetPlacement(f, gpuIndices, layers).marked, null)
+                          : { ...f, placement: f.placement ? { ...f.placement, auto: null } : null },
+                      )
+                    },
+                  }
+            }
             gpus={gpus}
             readOnly={readOnly}
             liveVramByGpu={liveVramByGpu}

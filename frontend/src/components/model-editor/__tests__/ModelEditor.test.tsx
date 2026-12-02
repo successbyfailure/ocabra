@@ -21,6 +21,7 @@ const modelEditorApi = vi.hoisted(() => ({
   createAlias: vi.fn(),
   deleteAlias: vi.fn(),
   autoSetup: vi.fn(),
+  autoPlacement: vi.fn(),
 }))
 const api = vi.hoisted(() => ({
   logicalModels: { get: vi.fn(), patch: vi.fn(), addDeployment: vi.fn(), removeDeployment: vi.fn() },
@@ -32,7 +33,7 @@ const api = vi.hoisted(() => ({
     downsize: vi.fn(),
     speculativeCandidates: vi.fn(),
   },
-  profiles: { listByModel: vi.fn(), listAll: vi.fn(), resolveRuntimePresets: vi.fn() },
+  profiles: { listByModel: vi.fn(), listAll: vi.fn(), resolveRuntimePresets: vi.fn(), previewRuntimePreset: vi.fn(async () => null) },
   groups: { list: vi.fn(), listModels: vi.fn() },
   stats: { recent: vi.fn() },
 }))
@@ -374,10 +375,11 @@ describe("ModelEditor", () => {
     renderEditor("capacity")
     fireEvent.click(await screen.findByTestId("auto-setup-open"))
     const panel = screen.getByTestId("auto-setup")
-    // Una casilla por GPU (todas marcadas) y la CPU, desmarcada.
+    // Al abrir ya calcula con todo (todas las GPUs y la CPU), como al descargar.
+    await waitFor(() => expect(modelEditorApi.autoSetup).toHaveBeenLastCalledWith("llamacpp_mks/m", { gpus: [0, 1], cpu: true, apply: false }))
     expect((within(panel).getByLabelText("Calcular con GPU 0") as HTMLInputElement).checked).toBe(true)
+    expect((within(panel).getByLabelText("Calcular con CPU") as HTMLInputElement).checked).toBe(true)
     fireEvent.click(within(panel).getByLabelText("Calcular con GPU 0"))
-    fireEvent.click(within(panel).getByLabelText("Calcular con CPU"))
     fireEvent.click(screen.getByTestId("auto-setup-calculate"))
     const result = await screen.findByTestId("auto-setup-result")
     expect(modelEditorApi.autoSetup).toHaveBeenLastCalledWith("llamacpp_mks/m", { gpus: [1], cpu: true, apply: false })
@@ -391,7 +393,7 @@ describe("ModelEditor", () => {
     // Aplicar pide confirmación, llama con apply y recarga los peldaños.
     const reloadsBefore = api.profiles.listByModel.mock.calls.length
     fireEvent.click(screen.getByTestId("auto-setup-apply"))
-    expect(modelEditorApi.autoSetup).toHaveBeenCalledTimes(1)
+    expect(modelEditorApi.autoSetup).toHaveBeenCalledTimes(2)
     fireEvent.click(await screen.findByRole("button", { name: "Reemplazar" }))
     await waitFor(() => expect(modelEditorApi.autoSetup).toHaveBeenLastCalledWith("llamacpp_mks/m", { gpus: [1], cpu: true, apply: true }))
     await waitFor(() => expect(api.profiles.listByModel.mock.calls.length).toBeGreaterThan(reloadsBefore))
@@ -401,7 +403,10 @@ describe("ModelEditor", () => {
     modelEditorApi.autoSetup.mockResolvedValue({ rungs: [], needsCpu: true, warnings: [], budgets: [], applied: [] })
     renderEditor("capacity")
     fireEvent.click(await screen.findByTestId("auto-setup-open"))
+    await screen.findByTestId("auto-setup-result")
+    fireEvent.click(within(screen.getByTestId("auto-setup")).getByLabelText("Calcular con CPU"))
     fireEvent.click(screen.getByTestId("auto-setup-calculate"))
+    await waitFor(() => expect(modelEditorApi.autoSetup).toHaveBeenLastCalledWith("llamacpp_mks/m", { gpus: [0, 1], cpu: false, apply: false }))
     const result = await screen.findByTestId("auto-setup-result")
     expect(result.textContent).toContain("marca la CPU")
     expect(screen.queryByTestId("auto-setup-apply")).toBeNull()
@@ -449,6 +454,43 @@ describe("ModelEditor", () => {
     // Lo que fija cada preset no aparece en lo común.
     expect(shared.querySelector('[data-field="llama_cpp.ctx_size"]')).toBeNull()
     expect(shared.querySelector('[data-field="llama_cpp.split_mode"]')).toBeNull()
+  })
+
+  it("an automatic preset only asks for devices and shows the llama.cpp placement", async () => {
+    const preset = {
+      id: "normal", profileId: "m", presetKey: "normal", label: "normal", contextMode: "fixed", contextTokens: 65536, parallelism: 1,
+      kvCacheDtype: "q8", placementPolicy: "forced", preferredGpus: [1], enabled: true, isDefault: true, priority: 10,
+      createdAt: null, updatedAt: null,
+      placement: { splitPolicy: null, splitMode: null, tensorSplit: null, gpuLayers: null, nCpuMoe: 4, auto: true },
+    }
+    api.profiles.listByModel.mockResolvedValue([
+      { profileId: "m", profileKind: "execution", baseModelId: "llamacpp_mks/m", displayName: "m", description: null, category: "llm",
+        loadOverrides: null, requestDefaults: null, assets: null, enabled: true, isDefault: true, routingTargets: null,
+        runtimePolicy: null, runtimePresets: [preset], aliases: [], createdAt: null, updatedAt: null },
+    ])
+    modelEditorApi.autoPlacement.mockResolvedValue({
+      fits: true, placement: { gpu_layers: null, n_cpu_moe: 4 }, vramByGpu: { "1": 22000 }, hostMb: 3072, maxContext: 98304, estimated: false,
+    })
+    renderEditor("capacity")
+    expect(await screen.findByText("Peldaño «normal»")).toBeTruthy()
+    await waitFor(() =>
+      expect(modelEditorApi.autoPlacement).toHaveBeenLastCalledWith("llamacpp_mks/m", { gpus: [1], cpu: true, context: 65536, slots: 1, kv: "q8" }),
+    )
+    const devices = screen.getByTestId("device-placement")
+    await waitFor(() => expect(devices.textContent).toContain("Según llama.cpp"), { timeout: 3000 }).catch(() => {
+      throw new Error(devices.textContent ?? "")
+    })
+    expect(devices.textContent).toContain("#1 21 GB · RAM 3.0 GB")
+    expect(devices.textContent).toContain("expertos de 4 capas en RAM")
+    // Sin controles manuales: ni ★ ni barra de reparto.
+    expect(within(devices).queryByLabelText("Preferida GPU 1")).toBeNull()
+    expect(within(devices).queryByTestId("segment-bar")).toBeNull()
+    // La precisión de la KV recalcula el reparto.
+    fireEvent.click(within(screen.getByTestId("kv-precision")).getByText("q4"))
+    await waitFor(() => expect(modelEditorApi.autoPlacement).toHaveBeenLastCalledWith("llamacpp_mks/m", expect.objectContaining({ kv: "q4" })))
+    // Manual devuelve los controles de siempre.
+    fireEvent.click(within(screen.getByTestId("placement-layout")).getByText("Manual"))
+    expect(within(screen.getByTestId("device-placement")).getByLabelText("Preferida GPU 1")).toBeTruthy()
   })
 
   it("embedding models get the encoder canvas and no preset ladder", async () => {

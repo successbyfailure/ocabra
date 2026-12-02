@@ -540,5 +540,9 @@ async def register_local_model(
     profile_registry = getattr(request.app.state, "profile_registry", None)
     if profile_registry is not None:
         await profile_registry.on_model_added(state.model_id)
+        # Like a download: rungs planned for this node's GPUs (RAM if needed).
+        from ocabra.core.auto_setup import auto_configure
+
+        await auto_configure(request.app.state, state.model_id)
     invalidate_local_scan()
     return state.to_dict()

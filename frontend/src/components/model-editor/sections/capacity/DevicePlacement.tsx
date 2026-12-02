@@ -61,6 +61,7 @@ export function DevicePlacement({
   layers,
   cpuEditable = true,
   preferOnly = false,
+  layout,
 }: {
   value: Placement
   onChange: (patch: Partial<Placement>) => void
@@ -74,8 +75,13 @@ export function DevicePlacement({
   /** Backends que no reparten entre GPUs ni excluyen ninguna (bitnet): solo
    *  la ★ (GPU preferida) y la parte en CPU por capas. */
   preferOnly?: boolean
+  /** Reparto de capas automático (peldaños de llama.cpp): el usuario solo
+   *  marca dispositivos y oCabra calcula el reparto con llama.cpp para el
+   *  contexto, las peticiones y la KV elegidos. `summary` lo describe. */
+  layout?: { auto: boolean; onChange: (auto: boolean) => void; summary?: string | null; busy?: boolean }
 }) {
-  const multi = value.marked.length > 1 && !preferOnly
+  const auto = layout?.auto === true
+  const multi = value.marked.length > 1 && !preferOnly && !auto
   const mine = new Map((memory ?? []).map((m) => [m.gpu, Object.values(m.parts).reduce((a, b) => a + b, 0)]))
   const toggle = (index: number) => {
     const marked = value.marked.includes(index) ? value.marked.filter((g) => g !== index) : [...value.marked, index].sort((a, b) => a - b)
@@ -132,7 +138,25 @@ export function DevicePlacement({
     <div className="space-y-3" data-testid="device-placement">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="text-xs font-medium">Dónde corre</p>
-        <span className="text-[11px] text-muted-foreground">{preferOnly ? "★: la GPU preferida (si no cabe, otra)" : "casilla: puede usarla · ★: la que prueba primero"}</span>
+        {layout && (
+          <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+            reparto de capas:
+            <Segmented
+              size="sm"
+              disabled={readOnly}
+              value={auto ? "auto" : "manual"}
+              options={[
+                { value: "auto", label: "Automático", title: "oCabra elige con llama.cpp el mejor reparto para lo marcado, el contexto y la KV" },
+                { value: "manual", label: "Manual", title: "Tú decides la GPU preferida, el reparto entre GPUs y lo que va a la CPU" },
+              ]}
+              onChange={(v) => layout.onChange(v === "auto")}
+              testId="placement-layout"
+            />
+          </div>
+        )}
+        <span className="text-[11px] text-muted-foreground">
+          {auto ? "marca lo que puede usar" : preferOnly ? "★: la GPU preferida (si no cabe, otra)" : "casilla: puede usarla · ★: la que prueba primero"}
+        </span>
       </div>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2">
         {gpus.map((g) => {
@@ -160,7 +184,7 @@ export function DevicePlacement({
                     #{g.index} {shortGpuName(g.name)}
                   </span>
                 </button>
-                {on && (
+                {on && !auto && (
                   <button
                     type="button"
                     disabled={readOnly}
@@ -185,10 +209,12 @@ export function DevicePlacement({
         <div className={cn("rounded-xl border px-2.5 py-2 text-xs", value.cpu ? "border-slate-400/60 bg-slate-500/10" : "border-border opacity-70")} data-gpu-card="cpu">
           <button
             type="button"
-            disabled={readOnly || !cpuEditable || !layers}
+            disabled={readOnly || !cpuEditable || (!layers && !auto)}
             onClick={() =>
               onChange(
-                value.cpu
+                auto
+                  ? { cpu: !value.cpu }
+                  : value.cpu
                   ? { cpu: false, gpuLayers: null, nCpuMoe: null }
                   : { cpu: true, gpuLayers: layers ? Math.max(0, layers - Math.max(1, Math.round(layers * 0.1))) : null },
               )
@@ -198,7 +224,7 @@ export function DevicePlacement({
             <input type="checkbox" readOnly checked={value.cpu} className="pointer-events-none" aria-label="Usar CPU" />
             <Cpu size={13} /> CPU
           </button>
-          <p className="mt-1 text-[10.5px] text-muted-foreground">{layers ? "parte del modelo en RAM (más lento)" : "sin datos de capas"}</p>
+          <p className="mt-1 text-[10.5px] text-muted-foreground">{auto ? "si no cabe, lo mínimo a la RAM" : layers ? "parte del modelo en RAM (más lento)" : "sin datos de capas"}</p>
         </div>
       </div>
 
@@ -224,7 +250,7 @@ export function DevicePlacement({
         </div>
       )}
 
-      {showBar && (
+      {showBar && !auto && (
         <div className="space-y-1.5">
           <SegmentBar segments={segments} editable={!readOnly} onChange={onBar} />
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
@@ -271,7 +297,9 @@ export function DevicePlacement({
           </div>
         </div>
       )}
-      <Hint tone="info">{placementSummary(value, gpus, layers)}</Hint>
+      <Hint tone="info">
+        {auto ? (layout?.busy ? "Calculando el reparto…" : layout?.summary ?? "Calculando el reparto…") : placementSummary(value, gpus, layers)}
+      </Hint>
     </div>
   )
 }

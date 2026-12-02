@@ -721,6 +721,8 @@ export interface PresetPlacement {
   gpuLayers: number | null;
   /** Capas MoE cuyos expertos van a la CPU. */
   nCpuMoe: number | null;
+  /** Reparto calculado por oCabra (editor en «Automático»). */
+  auto?: boolean | null;
 }
 
 export interface RuntimePreset {

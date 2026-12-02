@@ -341,3 +341,96 @@ def test_cuda_driver_available_lee_libcuda(monkeypatch):
 
     monkeypatch.setattr(ctypes, "CDLL", _missing)
     assert bi.cuda_driver_available() is False
+
+
+def test_ningun_peldano_pasa_de_256k_aunque_el_modelo_admita_1m():
+    # Contexto nativo de 1M y KV barata: antes «extended» pedía el millón.
+    plan = _plan(RTX, _Backend(weights=8000, kv_per_1k=4), [0, 1], False, native=1048576)
+    assert plan.rungs
+    assert all(r.context <= au.MAX_CONTEXT for r in plan.rungs)
+
+
+def test_dos_gpus_una_tarjeta_y_las_dos_hasta_256k():
+    # Cabe en la 3090 con contexto corto; con las dos llega al tope.
+    plan = _plan(RTX, _Backend(weights=16000, kv_per_1k=40, compute=600), [0, 1], False)
+    normal, ext = plan.rungs
+    assert normal.gpus == [1] and normal.context < au.MAX_CONTEXT
+    assert ext.gpus == [1, 0] and ext.context > normal.context
+
+
+@pytest.mark.asyncio
+async def test_auto_configure_usa_todas_las_gpus_y_la_cpu_por_defecto(monkeypatch):
+    seen = {}
+
+    async def fake_plan(mm, backend, state, *, gpus, allow_cpu):
+        seen.update(gpus=gpus, cpu=allow_cpu)
+        return au.SetupPlan(rungs=[au.Rung("normal", "3090 · 96k", [1], 98304)])
+
+    applied = []
+
+    async def fake_apply(registry, profile, plan):
+        applied.append(profile.profile_id)
+        return ["normal"]
+
+    monkeypatch.setattr(au, "plan_setup", fake_plan)
+    monkeypatch.setattr(au, "apply_setup", fake_apply)
+    gm = SimpleNamespace(get_all_states=lambda: _aw([SimpleNamespace(index=0), SimpleNamespace(index=1)]))
+    state = SimpleNamespace(model_id="llamacpp_mks/m", backend_type="llamacpp_mks")
+    mm = SimpleNamespace(get_state=lambda mid: _aw(state), _gpu_manager=gm)
+    backend = SimpleNamespace(project_memory=lambda *a: None)
+    pool = SimpleNamespace(get_backend=lambda bt: _aw(backend))
+    llm = SimpleNamespace(profile_id="m", is_default=True, category="llm")
+    registry = SimpleNamespace(list_by_model=lambda mid: _aw([llm]))
+    app_state = SimpleNamespace(model_manager=mm, worker_pool=pool, profile_registry=registry)
+
+    assert await au.auto_configure(app_state, "llamacpp_mks/m") == []
+    assert seen == {"gpus": [0, 1], "cpu": True} and applied == ["m"]
+
+    applied.clear()
+    llm.category = "embedding"
+    assert await au.auto_configure(app_state, "llamacpp_mks/m") == []
+    assert applied == []  # sin peldaños para embeddings
+
+
+def _placement(budgets, backend, gpus, cpu, context, *, slots=1, kv="q8", moe=True):
+    state = SimpleNamespace(
+        backend_model_id="m", extra_config={"llama_cpp": {"model_path": "/m.gguf"}}
+    )
+    arch = SimpleNamespace(
+        layers=30, expert_mb_by_layer=(1.0,) if moe else (), context_length=262144
+    )
+    blist = [au.GpuBudget(i, n, b, b) for i, n, b in budgets if i in gpus]
+    with (
+        patch.object(au, "gpu_budgets", return_value=sorted(blist, key=lambda x: -x.budget_mb)),
+        patch("ocabra.core.vram_planner.arch_from_gguf", return_value=arch),
+        _with_ram(64000),
+    ):
+        import asyncio
+
+        return asyncio.get_event_loop().run_until_complete(
+            au.plan_placement(
+                None, backend, state, gpus=gpus, allow_cpu=cpu, context=context, slots=slots, kv=kv
+            )
+        )
+
+
+def test_reparto_auto_todo_en_gpu_si_cabe():
+    out = _placement(RTX, _Backend(), [1], True, 32768)
+    assert out["fits"] and out["placement"]["n_cpu_moe"] is None
+    assert out["vram_by_gpu"][1] <= 22500 and out["max_context"] >= 32768
+
+
+def test_reparto_auto_saca_expertos_a_ram_si_no_cabe():
+    backend = _Backend(weights=15000, kv_per_1k=20, compute=500, expert=450)
+    out = _placement([(0, "GTX 1660", 4500)], backend, [0], True, 32768)
+    assert out["fits"] and 0 < out["placement"]["n_cpu_moe"] <= 30 and out["host_mb"] > 0
+
+
+def test_reparto_auto_sin_cpu_no_cabe_y_lo_dice():
+    out = _placement([(0, "GTX 1660", 4500)], _Backend(weights=15000), [0], False, 32768)
+    assert not out["fits"]
+
+
+def test_reparto_auto_dos_gpus_reparte_por_presupuesto():
+    out = _placement(RTX, _Backend(weights=28000, kv_per_1k=5), [0, 1], False, 32768)
+    assert out["fits"] and out["placement"]["tensor_split"] == [22500.0, 11000.0]

@@ -16,6 +16,28 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.171.0 — 2026-12-02
+
+- **Todo modelo llama.cpp queda configurado según el hardware al darse de
+  alta, por cualquier vía.** Antes solo lo hacían las descargas desde «Get
+  models»: un `POST /api/pull` de Ollama, un modelo registrado desde una ruta
+  local o el que precarga un pod para un benchmark se quedaban con la
+  configuración genérica. Ahora todos calculan sus peldaños con la proyección
+  de memoria de llama.cpp sobre todas las GPUs y la CPU del nodo: si cabe en
+  una tarjeta, el mayor contexto que entra; si no, lo mínimo en la RAM; y con
+  varias, otro peldaño que las usa a la vez.
+- **Ningún peldaño automático pasa de 256k de contexto**, aunque el modelo
+  admita 1M: reservaba memoria que casi nadie usa. Puedes subirlo a mano.
+- **`POST /ocabra/models/{model_id}/auto-placement`** (nuevo, `model_manager`):
+  el mejor reparto de capas (GPUs, expertos o capas en RAM) para unas GPUs,
+  CPU, contexto, peticiones simultáneas y precisión de KV dadas, con la
+  memoria que ocupa por GPU y en RAM y el mayor contexto que aguanta.
+- **`DELETE /ocabra/cloud/requests/{request_id}`** (nuevo, `system_admin`):
+  quita una petición de nodo en la nube que ya terminó (fallida, caducada,
+  cancelada o lanzada). Las fallidas se quedaban para siempre en la lista.
+- Los peldaños llevan un campo nuevo `placement.auto` (`true` = reparto
+  calculado por oCabra). Si lees o escribes peldaños por la API, consérvalo.
+
 ## 0.170.0 — 2026-12-02
 
 - **Benchmarks: cada medida guarda con qué pesos y en qué máquina se hizo.**

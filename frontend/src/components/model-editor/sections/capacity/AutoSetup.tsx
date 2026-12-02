@@ -38,7 +38,7 @@ export function AutoSetupCard({
 }) {
   const [open, setOpen] = useState(false)
   const [marked, setMarked] = useState<number[]>(() => gpus.map((g) => g.index))
-  const [cpu, setCpu] = useState(false)
+  const [cpu, setCpu] = useState(true)
   const [busy, setBusy] = useState<"plan" | "apply" | null>(null)
   const [plan, setPlan] = useState<AutoSetupResult | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -49,12 +49,12 @@ export function AutoSetupCard({
     setPlan(null)
   }
   const body = { gpus: marked, cpu }
-  const calculate = async () => {
+  const calculate = async (over?: { gpus: number[]; cpu: boolean }) => {
     setBusy("plan")
     setError(null)
     setPlan(null)
     try {
-      setPlan(await modelEditorApi.autoSetup(modelId, { ...body, apply: false }))
+      setPlan(await modelEditorApi.autoSetup(modelId, { ...(over ?? body), apply: false }))
     } catch (e) {
       setError(e instanceof Error ? e.message : "No se pudo calcular")
     } finally {
@@ -83,13 +83,18 @@ export function AutoSetupCard({
         type="button"
         disabled={readOnly}
         onClick={() => {
-          setMarked(gpus.map((g) => g.index))
+          // Todo lo que hay, de entrada: es lo mismo que hace el servidor al
+          // descargar el modelo. Se calcula al abrir; el usuario solo confirma.
+          const all = gpus.map((g) => g.index)
+          setMarked(all)
+          setCpu(true)
           setOpen(true)
+          void calculate({ gpus: all, cpu: true })
         }}
         className="inline-flex items-center gap-1.5 rounded-md border border-violet-500/50 px-3 py-1.5 text-xs hover:bg-violet-500/10 disabled:opacity-40"
         data-testid="auto-setup-open"
       >
-        <Wand2 size={13} /> Calcular peldaños automáticamente
+        <Wand2 size={13} /> Configurar automáticamente
       </button>
     )
   }
@@ -97,15 +102,15 @@ export function AutoSetupCard({
   return (
     <div className="space-y-3 rounded-xl border border-violet-500/40 bg-violet-500/5 p-3" data-testid="auto-setup">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <p className="text-sm font-semibold">Calcular peldaños automáticamente</p>
+        <p className="text-sm font-semibold">Configurar automáticamente</p>
         <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setOpen(false)}>
           Cerrar
         </button>
       </div>
       <Hint>
-        Marca dónde puede correr el modelo. Se calcula con lo que el propio llama.cpp dice que ocupa: un peldaño «normal» en la GPU más grande con
-        el mayor contexto que cabe y otro «extendido» con todas las marcadas. Si no cabe, se reparte entre GPUs o, con la CPU marcada, deja parte
-        en la RAM (más lento).
+        Con lo que el propio llama.cpp dice que ocupa: si cabe en una tarjeta, un peldaño en la más grande con el mayor contexto que entra;
+        con varias, otro que las usa todas hasta 256k (o el máximo del modelo). Si no cabe, deja en la RAM lo mínimo (más lento). Desmarca lo
+        que no quieras que use y vuelve a calcular.
       </Hint>
       <div className="flex flex-wrap gap-2">
         {gpus.map((g) => (
@@ -134,7 +139,7 @@ export function AutoSetupCard({
         className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-40"
         data-testid="auto-setup-calculate"
       >
-        {busy === "plan" ? "Calculando…" : "Calcular"}
+        {busy === "plan" ? "Calculando…" : "Volver a calcular"}
       </button>
       {error && <Callout tone="error">{error}</Callout>}
 

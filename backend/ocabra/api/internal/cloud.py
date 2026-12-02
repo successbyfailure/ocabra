@@ -223,6 +223,30 @@ async def list_launch_requests(
         raise _err(exc) from exc
 
 
+@router.delete(
+    "/cloud/requests/{request_id}",
+    status_code=204,
+    summary="Remove a finished cloud node request",
+)
+async def delete_launch_request(
+    request_id: str,
+    request: Request,
+    _user: UserContext = Depends(require_role("system_admin")),
+) -> None:
+    """Quita una petición de máquina ya terminada (fallida, caducada, cancelada o lanzada).
+
+    Args:
+        request_id: id de la petición.
+
+    Returns:
+        Nada (204). 409 si aún espera capacidad (hay que cancelarla antes).
+    """
+    try:
+        await _cloud(request).requests.delete(request_id)
+    except Exception as exc:
+        raise _err(exc) from exc
+
+
 @router.post("/cloud/requests/{request_id}/cancel", summary="Cancel a cloud node request")
 async def cancel_launch_request(
     request_id: str,

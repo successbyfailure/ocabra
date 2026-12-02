@@ -117,6 +117,11 @@ class PresetPlacement(BaseModel):
     gpu_layers: int | None = Field(default=None, ge=0)
     # MoE expert layers kept on CPU (--n-cpu-moe).
     n_cpu_moe: int | None = Field(default=None, ge=0)
+    # The layer distribution above was computed by oCabra for the preset's
+    # devices, context, slots and KV (editor «Reparto: Automático», and the
+    # rungs of «Configurar automáticamente»): the editor recomputes it when any
+    # of those change instead of offering the manual controls.
+    auto: bool | None = None
 
     @field_validator("tensor_split")
     @classmethod
