@@ -16,6 +16,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.169.3 — 2026-12-02
+
+- **Benchmarks: reintentar una prueba de proveedor que ya tenía todas sus
+  respuestas ya no la da por fallida.** Al reanudarla no hacía ninguna
+  petición y se tomaba como «el proveedor no completó peticiones».
+
 ## 0.169.2 — 2026-12-02
 
 - **Benchmarks: unos pocos errores del proveedor ya no tiran un intento

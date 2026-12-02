@@ -156,3 +156,17 @@ def test_proxy_error_rule_only_for_runners_that_score_errors():
     assert (
         not {"ifeval", "bfcl", "fulcrum", "escriba", "ocabra"} & PROVIDER_ERRORS_SCORED_AS_ANSWERS
     )
+
+
+def test_resumed_attempt_without_requests_is_not_a_provider_failure():
+    from types import SimpleNamespace
+
+    from ocabra.benchmarks.manager import provider_rejection_message
+
+    def inference(durations, successes, rejection=None):
+        return SimpleNamespace(durations=durations, successes=successes, rejection=rejection)
+
+    assert provider_rejection_message(inference([], 0)) is None
+    assert provider_rejection_message(inference([10, 20], 1)) is None
+    assert "no completó" in provider_rejection_message(inference([10], 0))
+    assert "HTTP 403" in provider_rejection_message(inference([10], 5, 403))

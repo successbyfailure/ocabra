@@ -80,6 +80,19 @@ PROVIDER_ERROR_TOLERANCE = 0.02
 PROVIDER_ERRORS_SCORED_AS_ANSWERS = frozenset({"corrala"})
 
 
+def provider_rejection_message(inference) -> str | None:
+    """Por qué el proveedor invalida el intento entero, o ``None``.
+
+    Un intento reanudado que ya tenía todas sus respuestas no hace ninguna
+    petición: eso no es que el proveedor fallara (pasó al reintentar el IFEval
+    de step-5 tras la 0.169.2)."""
+    if inference.rejection is not None:
+        return f"El proveedor rechazó peticiones del benchmark (HTTP {inference.rejection})"
+    if inference.durations and not inference.successes:
+        return "El proveedor no completó peticiones del benchmark"
+    return None
+
+
 def provider_failure_message(usage: dict) -> str | None:
     """Por qué no vale la nota de un modelo externo cuyo proveedor siguió
     fallando (429/5xx) después de reintentar; None si la nota es válida."""
@@ -1265,12 +1278,8 @@ class BenchmarkManager:
             await self._finish_failed_attempt(attempt.id, outcome.return_code, message, environment)
             await self._model_failed(run_id, model, message)
             return
-        if inference and (not inference.successes or inference.rejection is not None):
-            message = (
-                f"El proveedor rechazó peticiones del benchmark (HTTP {inference.rejection})"
-                if inference.rejection
-                else "El proveedor no completó peticiones del benchmark"
-            )
+        message = provider_rejection_message(inference) if inference else None
+        if message:
             await self._finish_failed_attempt(attempt.id, outcome.return_code, message, environment)
             await self._model_failed(run_id, model, message)
             return
