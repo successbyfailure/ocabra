@@ -106,3 +106,9 @@ def test_benchmark_version_reads_the_common_field_then_corrala_then_ours():
     assert benchmark_version({"dataset": {"fingerprint": "x"}}) is None
     assert benchmark_version({"benchmark_version": ""}) is None
     assert benchmark_version(None) is None
+
+
+def test_attempt_issue_flags_too_many_timeouts():
+    assert attempt_issue("ifeval", "full", "m", {"metrics": {"timeout_rate": 0.002}}) is None
+    issue = attempt_issue("ocabra", "documentos", "m", {"metrics": {"timeout_rate": 0.25}})
+    assert "25%" in issue["reason"]

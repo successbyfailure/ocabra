@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.168.3 — 2026-12-02
+
+- **Benchmarks: un caso que no contesta cuenta como fallado y la prueba
+  sigue.** En IFEval (tras sus reintentos de 15 min) y en fuentes, capacidades
+  y documentos (900 s con un reintento; antes 600 s sin reintento), un caso sin
+  respuesta queda con `finish_reason: "timeout"` y se puntúa como no superado,
+  en vez de tumbar la suite entera (step-5 perdió así una hora de IFEval y
+  nemotron-ultra la suite de documentos). Nueva métrica `timeout_rate`; si
+  pasa del 5 %, el intento sale con `scoringIssue` porque la nota mediría al
+  proveedor.
+
 ## 0.168.2 — 2026-12-01
 
 - **Un modelo llama.cpp servido con un preset podía dejar de aceptar chat.**

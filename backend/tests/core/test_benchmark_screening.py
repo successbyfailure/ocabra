@@ -59,7 +59,8 @@ SOURCE_ANSWERS = {
 }
 
 
-def _source_measure(model, prompt, limit, allow_empty=False):
+def _source_measure(model, messages, limit):
+    prompt = messages[0]["content"]
     case = next(c for c in deployment.SOURCE_CASES if c.excerpts in prompt)
     response = SOURCE_ANSWERS.get(case.id, '{"respuesta":null,"evidencia":null}')
     return {"response": response, "duration_s": 1, "finish_reason": "stop"}
@@ -69,7 +70,7 @@ def _source_measure(model, prompt, limit, allow_empty=False):
     ("mode", "count", "repeats"), [("screen_sources", 6, 1), ("sources", 12, 3)]
 )
 def test_sources_score_content_apart_from_format(mode, count, repeats, tmp_path, monkeypatch):
-    monkeypatch.setattr(deployment, "measure", _source_measure)
+    monkeypatch.setattr(deployment, "measure_case", _source_measure)
     monkeypatch.setattr(
         sys, "argv", ["probe", "--source-root", str(tmp_path), "--mode", mode, "--models", "m"]
     )
@@ -89,6 +90,7 @@ def test_sources_score_content_apart_from_format(mode, count, repeats, tmp_path,
             "invalid_format_rate": 1 / 6,
             "strict_format_rate": 4 / 6,
             "truncated_rate": 0,
+            "timeout_rate": 0,
         }
     else:
         expected = {
@@ -99,6 +101,7 @@ def test_sources_score_content_apart_from_format(mode, count, repeats, tmp_path,
             "invalid_format_rate": 1 / 12,
             "strict_format_rate": 10 / 12,
             "truncated_rate": 0,
+            "timeout_rate": 0,
             "always_passed_rate": 6 / 12,
             "unstable_case_rate": 0,
         }
@@ -133,11 +136,11 @@ def test_capability_map_scores_six_explicit_categories(
         "```json\n" + json.dumps(fenced.expected, ensure_ascii=False) + "\n```"
     )
 
-    def respond(model, messages, limit, allow_empty=False):
+    def respond(model, messages, limit):
         key = json.dumps(tuple((m["role"], m["content"]) for m in messages))
         return {"response": by_messages[key], "duration_s": 1, "finish_reason": "stop"}
 
-    monkeypatch.setattr(deployment, "measure_messages", respond)
+    monkeypatch.setattr(deployment, "measure_case", respond)
     monkeypatch.setattr(
         sys, "argv", ["probe", "--source-root", str(tmp_path), "--mode", mode, "--models", "m"]
     )
@@ -656,3 +659,26 @@ def test_regrade_reads_stored_runs_and_keeps_previous_metrics():
     assert "response" not in new["samples"][0]
     # Repuntuar otra vez conserva la nota original, no la intermedia.
     assert regrade.regraded_result(new, "screen_sources", rows)["metrics_before"] == old["metrics"]
+
+
+def test_case_that_never_answers_counts_as_failed_without_killing_the_suite(monkeypatch):
+    calls = []
+
+    def hung(model, messages, limit, *, allow_empty=False, timeout=600):
+        calls.append(timeout)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(deployment, "measure_messages", hung)
+    row = deployment.measure_case("m", [{"role": "user", "content": "x"}], 10)
+    assert row["finish_reason"] == "timeout" and row["response"] == ""
+    assert calls == [deployment.CASE_TIMEOUT_S] * (1 + deployment.CASE_TIMEOUT_RETRIES)
+    grade = deployment.grade_source(deployment.SOURCE_CASES[0], row["response"])
+    metrics = deployment.source_metrics([{**grade, "finish_reason": "timeout"}])
+    assert metrics["timeout_rate"] == 1 and metrics["grounded_accuracy"] == 0
+
+    def other_error(model, messages, limit, *, allow_empty=False, timeout=600):
+        raise RuntimeError("El servidor devolvió un error durante el streaming")
+
+    monkeypatch.setattr(deployment, "measure_messages", other_error)
+    with pytest.raises(RuntimeError):
+        deployment.measure_case("m", [{"role": "user", "content": "x"}], 10)

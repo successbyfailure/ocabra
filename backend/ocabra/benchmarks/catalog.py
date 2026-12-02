@@ -363,6 +363,10 @@ def supports_api(app: str, suite: str) -> bool:
     )
 
 
+# Casos perdidos por timeout que una nota tolera (se cuentan como fallados).
+TIMEOUT_TOLERANCE = 0.05
+
+
 def attempt_issue(app: str, suite: str, model: str, result: object) -> dict[str, str] | None:
     """Por qué la nota de un intento terminado no mide el modelo, si no la mide.
 
@@ -375,6 +379,13 @@ def attempt_issue(app: str, suite: str, model: str, result: object) -> dict[str,
     marked = result.get("invalid")
     if isinstance(marked, dict) and marked.get("reason"):
         return {"reason": str(marked["reason"])}
+    metrics = result.get("metrics") if isinstance(result.get("metrics"), dict) else {}
+    timeouts = metrics.get("timeout_rate")
+    if isinstance(timeouts, (int, float)) and timeouts > TIMEOUT_TOLERANCE:
+        return {
+            "reason": f"El {timeouts:.0%} de los casos no obtuvo respuesta ni tras reintentar "
+            "(timeout): la nota mide al proveedor, no al modelo. Relánzalo."
+        }
     if app == "escriba" and suite in {"llm", "criba"}:
         entry = result.get(model)
         if isinstance(entry, dict) and not entry.get("quality"):

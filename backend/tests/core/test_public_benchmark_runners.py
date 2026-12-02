@@ -89,8 +89,8 @@ def test_ifeval_checkpoints_each_response_and_normalizes_official_scores(
         if prompt == "dos":
             second.set()
             return f"respuesta {prompt}", 1.5, {"input_tokens": 10, "output_tokens": 4}
-        # Agotó el tope razonando: vacía y cortada.
-        return "", 1.5, {"input_tokens": 10, "output_tokens": 4, "finish_reason": "length"}
+        # No contesta ni tras los reintentos: cuenta como fallado y la ejecución sigue.
+        raise ifeval.CaseTimeout("timed out")
 
     scorer_commands: list[list[str]] = []
 
@@ -144,8 +144,9 @@ def test_ifeval_checkpoints_each_response_and_normalizes_official_scores(
     assert result["metrics"]["strict_prompt_accuracy"] == 0.5
     assert result["metrics"]["strict_instruction_accuracy"] == 2 / 3
     assert result["metrics"]["loose_prompt_accuracy"] == 1
-    assert result["metrics"]["truncated_rate"] == 0.5
+    assert result["metrics"]["truncated_rate"] == 0
     assert result["metrics"]["empty_response_rate"] == 0.5
+    assert result["metrics"]["timeout_rate"] == 0.5
     assert result["output_limit"] == ifeval.MAX_OUTPUT_TOKENS
     assert "nltk.download('punkt_tab'" in scorer_commands[0][scorer_commands[0].index("-c") + 1]
     assert scorer_commands[1][-4] == "instruction_following_eval.evaluation_main"

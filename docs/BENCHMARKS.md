@@ -387,7 +387,9 @@ indica en el `scoringIssue` del intento, la tabla de intentos lo enseña como
 anterior. Nada se borra: las capturas de esos intentos se conservan.
 
 - Se detectan solos: Escriba sin nota de calidad (sin `precision`, con error o
-  sin llegar a medir).
+  sin llegar a medir) y más del 5 % de casos perdidos por timeout
+  (`timeout_rate`: el proveedor no contestó ni tras reintentar; esos casos se
+  cuentan como fallados en vez de tumbar la suite).
 - Los marca `python -m ocabra.benchmarks.invalidate --apply`, comprobando cada
   caso con sus capturas y artefactos (sin `--apply` solo informa): errores
   429/5xx de un proveedor externo en más del 2 % de las peticiones; respuestas

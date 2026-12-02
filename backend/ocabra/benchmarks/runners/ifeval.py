@@ -59,6 +59,11 @@ RETRY_DELAY_S = 10.0
 RETRY_WINDOW_S = 900.0
 
 
+class CaseTimeout(RuntimeError):
+    """Un caso que no contestó ni tras los reintentos: cuenta como fallado, no
+    tumba la ejecución (si son muchos, ``timeout_rate`` invalida la nota)."""
+
+
 def _retry_after(exc: urllib.error.HTTPError) -> float:
     try:
         return min(60.0, max(1.0, float(exc.headers.get("Retry-After") or RETRY_DELAY_S)))
@@ -120,6 +125,7 @@ def _request(prompt: str, model: str) -> tuple[str, float, dict[str, object]]:
                 if timeouts < TIMEOUT_RETRIES:
                     timeouts += 1
                     continue
+                raise CaseTimeout(f"IFEval no pudo generar una respuesta: {exc}") from exc
             elif time.monotonic() < deadline:
                 time.sleep(RETRY_DELAY_S)
                 continue
@@ -129,7 +135,7 @@ def _request(prompt: str, model: str) -> tuple[str, float, dict[str, object]]:
             if timeouts < TIMEOUT_RETRIES:
                 timeouts += 1
                 continue
-            raise RuntimeError(f"IFEval no pudo generar una respuesta: {exc}") from exc
+            raise CaseTimeout(f"IFEval no pudo generar una respuesta: {exc}") from exc
         except (OSError, ValueError) as exc:
             raise RuntimeError(f"IFEval no pudo generar una respuesta: {exc}") from exc
     elapsed = time.monotonic() - started
@@ -216,7 +222,12 @@ def main() -> int:
         try:
             for future in as_completed(pending):
                 prompt = pending[future]
-                response, latency, usage = future.result()
+                try:
+                    response, latency, usage = future.result()
+                except CaseTimeout:
+                    # El caso cuenta como no seguido; la ejecución sigue.
+                    response, latency = "", float(REQUEST_TIMEOUT_S * (1 + TIMEOUT_RETRIES))
+                    usage = {"finish_reason": "timeout", "input_tokens": 0, "output_tokens": 0}
                 completed[prompt] = {
                     "prompt": prompt,
                     "response": response,
@@ -313,6 +324,8 @@ def main() -> int:
             "empty_response_rate": statistics.mean(
                 not str(case["response"] or "").strip() for case in cases
             ),
+            # Casos sin respuesta del proveedor tras los reintentos.
+            "timeout_rate": statistics.mean(case["finish_reason"] == "timeout" for case in cases),
         },
     }
     (output / "results.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

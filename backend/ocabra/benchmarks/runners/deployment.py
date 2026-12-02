@@ -9,6 +9,7 @@ import os
 import re
 import statistics
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -197,6 +198,39 @@ def _source_text(value: object) -> object:
 # contestar y quedaban como «formato inválido» con la respuesta vacía. Los que
 # no razonan paran solos en unas decenas de tokens, así que no cuesta tiempo.
 ANSWER_TOKEN_LIMIT = 4096
+
+
+# Espera por respuesta en las suites puntuadas y reintentos si se agota. Antes
+# 600 s sin reintento: un caso colgado (nemotron-ultra en documentos, 01/12)
+# tumbaba la suite entera. Agotados los reintentos, el caso cuenta como fallado
+# (finish_reason «timeout») y la suite sigue; timeout_rate lo publica.
+CASE_TIMEOUT_S = 900
+CASE_TIMEOUT_RETRIES = 1
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    return isinstance(exc, TimeoutError) or (
+        isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError)
+    )
+
+
+def measure_case(model: str, messages: list[dict[str, str]], limit: int) -> dict:
+    """``measure_messages`` de un caso puntuado, sin tumbar la suite si no contesta."""
+    started = time.monotonic()
+    for _attempt in range(CASE_TIMEOUT_RETRIES + 1):
+        try:
+            return measure_messages(
+                model, messages, limit, allow_empty=True, timeout=CASE_TIMEOUT_S
+            )
+        except (TimeoutError, urllib.error.URLError) as exc:
+            if not _is_timeout(exc):
+                raise
+    return {
+        "messages": messages,
+        "response": "",
+        "finish_reason": "timeout",
+        "duration_s": time.monotonic() - started,
+    }
 
 
 def repeats_for(mode: str) -> int:
@@ -503,7 +537,10 @@ def _case_pass_rates(rows: list[dict]) -> dict[str, float]:
 
 def _truncated_rate(rows: list[dict]) -> dict[str, float]:
     """Respuestas cortadas por el tope de salida: no miden capacidad sino el tope."""
-    return {"truncated_rate": statistics.mean(row.get("finish_reason") == "length" for row in rows)}
+    return {
+        "truncated_rate": statistics.mean(row.get("finish_reason") == "length" for row in rows),
+        "timeout_rate": statistics.mean(row.get("finish_reason") == "timeout" for row in rows),
+    }
 
 
 def _consistency_metrics(rows: list[dict]) -> dict[str, float]:
@@ -562,7 +599,7 @@ def score_capabilities(
     for case in capability_cases(mode):
         messages = [{"role": role, "content": content} for role, content in case.messages]
         for repeat in range(repeats or repeats_for(mode)):
-            row = measure_messages(model, messages, ANSWER_TOKEN_LIMIT, allow_empty=True)
+            row = measure_case(model, messages, ANSWER_TOKEN_LIMIT)
             rows.append({**row, **grade_capability(case, row["response"]), "repeat": repeat})
     return rows, capability_metrics(rows)
 
@@ -573,7 +610,9 @@ def score_sources(
     rows = []
     for case in source_cases(mode):
         for repeat in range(repeats or repeats_for(mode)):
-            row = measure(model, source_prompt(case), ANSWER_TOKEN_LIMIT, allow_empty=True)
+            row = measure_case(
+                model, [{"role": "user", "content": source_prompt(case)}], ANSWER_TOKEN_LIMIT
+            )
             rows.append({**row, **grade_source(case, row["response"]), "repeat": repeat})
     return rows, source_metrics(rows)
 
@@ -637,7 +676,12 @@ def measure(model: str, prompt: str, limit: int, *, allow_empty: bool = False) -
 
 
 def measure_messages(
-    model: str, messages: list[dict[str, str]], limit: int, *, allow_empty: bool = False
+    model: str,
+    messages: list[dict[str, str]],
+    limit: int,
+    *,
+    allow_empty: bool = False,
+    timeout: float = 600,
 ) -> dict:
     external = os.environ.get("OCABRA_BENCHMARK_CHAT_URL")
     base = os.environ["OPENAI_COMPATIBLE_URL"].rstrip("/")
@@ -670,7 +714,7 @@ def measure_messages(
     open_stream = (
         urllib.request.build_opener(NoRedirect()).open if external else urllib.request.urlopen
     )
-    with open_stream(request, timeout=600) as stream:
+    with open_stream(request, timeout=timeout) as stream:
         for line in stream:
             if not line.startswith(b"data:"):
                 continue
@@ -957,7 +1001,9 @@ def main() -> None:
         for lines in sizes:
             for depth in (0.1, 0.5, 0.9):
                 prompt, key = document(lines, depth)
-                row = measure(args.models, prompt, ANSWER_TOKEN_LIMIT, allow_empty=True)
+                row = measure_case(
+                    args.models, [{"role": "user", "content": prompt}], ANSWER_TOKEN_LIMIT
+                )
                 rows.append(
                     {
                         **row,
