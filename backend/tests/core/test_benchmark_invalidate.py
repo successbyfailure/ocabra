@@ -115,7 +115,44 @@ def test_attempt_issue_flags_too_many_timeouts():
 
 
 def test_escriba_model_failure_is_a_zero_not_a_missing_score():
-    runaway = {"m": {"quality": {"default": {"claims": 0, "valid_json": False, "out_tokens": 16384}}}}
+    runaway = {
+        "m": {"quality": {"default": {"claims": 0, "valid_json": False, "out_tokens": 16384}}}
+    }
     assert attempt_issue("escriba", "llm", "m", runaway) is None
     no_embeddings = {"m": {"quality": {"default": {"claims": 40, "valid_json": True}}}}
     assert "no puntuó la calidad" in attempt_issue("escriba", "llm", "m", no_embeddings)["reason"]
+
+
+def test_bfcl_cases_left_in_error_invalidate_above_two_percent():
+    assert attempt_issue("bfcl", "core", "m", {"metrics": {"inference_error_rate": 0.0036}}) is None
+    issue = attempt_issue("bfcl", "core", "m", {"metrics": {"inference_error_rate": 0.045}})
+    assert "BFCL" in issue["reason"]
+
+
+def test_bfcl_resume_repeats_only_the_errored_cases(tmp_path):
+    import json
+
+    from ocabra.benchmarks.runners import bfcl
+
+    raw = tmp_path / "model" / "non_live"
+    raw.mkdir(parents=True)
+    rows = [
+        {"id": "irrelevance_0", "result": "Error during inference: 429"},
+        {"id": "irrelevance_1", "result": [{"f": "{}"}]},
+    ]
+    (raw / "BFCL_v4_irrelevance_result.json").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows)
+    )
+    assert bfcl._drop_errored_results(tmp_path) == 1
+    kept = (raw / "BFCL_v4_irrelevance_result.json").read_text().splitlines()
+    assert [json.loads(line)["id"] for line in kept] == ["irrelevance_1"]
+    assert bfcl._drop_errored_results(tmp_path / "no-existe") == 0
+
+
+def test_proxy_error_rule_only_for_runners_that_score_errors():
+    from ocabra.benchmarks.manager import PROVIDER_ERRORS_SCORED_AS_ANSWERS
+
+    assert "corrala" in PROVIDER_ERRORS_SCORED_AS_ANSWERS
+    assert (
+        not {"ifeval", "bfcl", "fulcrum", "escriba", "ocabra"} & PROVIDER_ERRORS_SCORED_AS_ANSWERS
+    )

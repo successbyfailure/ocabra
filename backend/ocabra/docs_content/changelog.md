@@ -16,6 +16,16 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.169.2 — 2026-12-02
+
+- **Benchmarks: unos pocos errores del proveedor ya no tiran un intento
+  entero.** La regla del 2 % de errores del proveedor solo se aplica a Corrala,
+  que los puntúa como respuestas malas; IFEval reintenta los suyos y antes
+  daba por fallido un intento con nota buena. En BFCL, al reanudar o
+  reintentar se repiten solo los casos que acabaron en «Error during
+  inference», y si al final quedan más de un 2 % la nota se marca como no
+  válida en vez de contarlos como fallos del modelo.
+
 ## 0.169.1 — 2026-12-02
 
 - **Benchmarks: en Escriba, un modelo que no devuelve claims válidos puntúa 0**

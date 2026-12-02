@@ -77,6 +77,7 @@ _SAFE_COMPONENT = re.compile(r"[^A-Za-z0-9_.-]+")
 # Peticiones al proveedor externo que pueden seguir fallando tras los
 # reintentos sin invalidar la nota: el runner las puntúa como respuesta mala.
 PROVIDER_ERROR_TOLERANCE = 0.02
+PROVIDER_ERRORS_SCORED_AS_ANSWERS = frozenset({"corrala"})
 
 
 def provider_failure_message(usage: dict) -> str | None:
@@ -1273,7 +1274,16 @@ class BenchmarkManager:
             await self._finish_failed_attempt(attempt.id, outcome.return_code, message, environment)
             await self._model_failed(run_id, model, message)
             return
-        provider_failures = provider_failure_message(inference.usage()) if inference else None
+        # Solo para runners que puntúan un error del proveedor como respuesta
+        # mala sin reintentarlo (Corrala). IFEval y Fulcrum reintentan por su
+        # cuenta, BFCL publica sus casos con error (inference_error_rate) y las
+        # suites de oCabra y Escriba no puntúan un error: lo que se pierda ya
+        # lo marca su propia métrica.
+        provider_failures = (
+            provider_failure_message(inference.usage())
+            if inference and app.name in PROVIDER_ERRORS_SCORED_AS_ANSWERS
+            else None
+        )
         if provider_failures is not None:
             await self._finish_failed_attempt(
                 attempt.id, outcome.return_code, provider_failures, environment

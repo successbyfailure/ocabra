@@ -127,6 +127,33 @@ def _watch_generation_progress(
             return
 
 
+INFERENCE_ERROR = "Error during inference"
+
+
+def _is_inference_error(entry: dict) -> bool:
+    """Caso que BFCL guardó como error de la llamada (no como respuesta del modelo)."""
+    return str(entry.get("result", "")).startswith(INFERENCE_ERROR)
+
+
+def _drop_errored_results(root: Path) -> int:
+    """Quita de los ficheros de resultados los casos que acabaron en error.
+
+    BFCL genera con ``allow_overwrite=False`` y salta todo caso que ya tenga
+    línea; sin esto, reanudar una ejecución dejaba los errores del proveedor
+    como respuestas malas en vez de repetirlos.
+    """
+    removed = 0
+    if not root.is_dir():
+        return 0
+    for path in root.rglob("*_result.json"):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        kept = [line for line in lines if not line or not _is_inference_error(json.loads(line))]
+        if len(kept) != len(lines):
+            removed += len(lines) - len(kept)
+            path.write_text("".join(line + "\n" for line in kept if line), encoding="utf-8")
+    return removed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source-root", type=Path, required=True)
@@ -197,6 +224,9 @@ def main() -> int:
         ids_file.write_text(json.dumps(selected))
         generation.TEST_IDS_TO_GENERATE_PATH = ids_file
         total = sum(map(len, selected.values()))
+    retried = _drop_errored_results(project / result_dir)
+    if retried:
+        print(f"BFCL: {retried} casos con error de inferencia se repiten", flush=True)
     stop = threading.Event()
     watcher = threading.Thread(
         target=_watch_generation_progress,
@@ -256,6 +286,7 @@ def main() -> int:
     mixed_sample = bool(args.limit and len(expanded) > 1)
     evaluated = set()
     correct = 0
+    seen = errored = 0
     with (output / "runs.jsonl").open("w", encoding="utf-8") as handle:
         for category in expanded:
             raw = next((project / result_dir).rglob(f"{VERSION_PREFIX}_{category}_result.json"))
@@ -268,6 +299,8 @@ def main() -> int:
                 log = (entry.get("inference_log") or [{}])[0].get("content") or {}
                 message = log.get("message") if isinstance(log, dict) else None
                 passed = entry["id"] not in failures
+                seen += 1
+                errored += _is_inference_error(entry)
                 if mixed_sample:
                     if entry["id"] not in selected[category] or entry["id"] in evaluated:
                         raise RuntimeError("BFCL devolvió un caso ajeno o duplicado en la muestra")
@@ -285,6 +318,10 @@ def main() -> int:
                     "completion_tokens": entry.get("output_token_count"),
                 }
                 handle.write(json.dumps(case) + "\n")
+    if seen:
+        # Casos que se quedaron en error de la llamada (el proveedor no
+        # contestó ni tras los reintentos del cliente): puntúan como fallo.
+        metrics["inference_error_rate"] = errored / seen
     if mixed_sample:
         if len(evaluated) != total or total == 0:
             raise RuntimeError("BFCL no completó todos los casos de la muestra")

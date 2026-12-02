@@ -365,6 +365,8 @@ def supports_api(app: str, suite: str) -> bool:
 
 # Casos perdidos por timeout que una nota tolera (se cuentan como fallados).
 TIMEOUT_TOLERANCE = 0.05
+# Casos de BFCL que acabaron en error de inferencia y la nota tolera.
+INFERENCE_ERROR_TOLERANCE = 0.02
 
 
 def attempt_issue(app: str, suite: str, model: str, result: object) -> dict[str, str] | None:
@@ -380,6 +382,13 @@ def attempt_issue(app: str, suite: str, model: str, result: object) -> dict[str,
     if isinstance(marked, dict) and marked.get("reason"):
         return {"reason": str(marked["reason"])}
     metrics = result.get("metrics") if isinstance(result.get("metrics"), dict) else {}
+    errored = metrics.get("inference_error_rate")
+    if isinstance(errored, (int, float)) and errored > INFERENCE_ERROR_TOLERANCE:
+        return {
+            "reason": f"El {errored:.0%} de los casos de BFCL se quedó en error de la llamada "
+            "(el proveedor no contestó) y cuenta como fallo: la nota no mide el modelo. "
+            "Reintenta el modelo: los casos con error se repiten."
+        }
     timeouts = metrics.get("timeout_rate")
     if isinstance(timeouts, (int, float)) and timeouts > TIMEOUT_TOLERANCE:
         return {
