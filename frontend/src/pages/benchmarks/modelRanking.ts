@@ -284,9 +284,15 @@ function observationQuality(run: BenchmarkRun, profile: string, dimension: Ranki
     const values = rows.flatMap((row) => {
       const coverage = value(row.metrics, "coverage")
       const precision = value(row.metrics, "precision")
-      return coverage !== null && precision !== null
-        ? [{ score: harmonicMean(clamp(coverage), clamp(precision)), coverage, precision }]
-        : []
+      if (coverage !== null && precision !== null) {
+        return [{ score: harmonicMean(clamp(coverage), clamp(precision)), coverage, precision }]
+      }
+      // El modelo contestó pero sin un JSON con claims (p. ej. agotó el tope
+      // razonando): fallo del modelo, puntúa 0. Un error HTTP o sin embeddings
+      // es infraestructura y se queda sin nota.
+      const groups = Object.values((row.raw?.quality ?? {}) as Record<string, Record<string, unknown>>)
+      const failed = groups.length > 0 && groups.every((group) => group && group.valid_json === false && !group.error)
+      return failed ? [{ score: 0, coverage: 0, precision: 0 }] : []
     })
     if (values.length === 0) return null
     const mean = values.reduce((sum, item) => sum + item.score, 0) / values.length

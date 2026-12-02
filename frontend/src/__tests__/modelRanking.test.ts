@@ -180,6 +180,13 @@ describe("global benchmark ranking", () => {
 })
 
 describe("notas invalidadas", () => {
+  it("Escriba sin claims válidos por culpa del modelo puntúa 0", () => {
+    const failed = run("escriba", "llm", "qwen", 0.5)
+    failed.result = { qwen: { qwen: { status: "OK", speed: { tok_s: 50 }, quality: { default: { claims: 0, valid_json: false, out_tokens: 16384 } } } } }
+    const row = buildModelRanking([failed, run("ifeval", "full", "qwen", 0.8), run("bfcl", "core", "qwen", 0.8)], balanced)[0]
+    expect(row.cells.escriba?.quality).toBe(0)
+  })
+
   it("una ejecución que falló por otro modelo conserva las notas válidas", () => {
     const failed = { ...run("bfcl", "core", "qwen", 0.8), status: "failed" as const }
     const ranking = buildModelRanking([failed, run("ifeval", "full", "qwen", 0.8), run("corrala", "llm", "qwen", 0.8)], balanced)

@@ -112,3 +112,10 @@ def test_attempt_issue_flags_too_many_timeouts():
     assert attempt_issue("ifeval", "full", "m", {"metrics": {"timeout_rate": 0.002}}) is None
     issue = attempt_issue("ocabra", "documentos", "m", {"metrics": {"timeout_rate": 0.25}})
     assert "25%" in issue["reason"]
+
+
+def test_escriba_model_failure_is_a_zero_not_a_missing_score():
+    runaway = {"m": {"quality": {"default": {"claims": 0, "valid_json": False, "out_tokens": 16384}}}}
+    assert attempt_issue("escriba", "llm", "m", runaway) is None
+    no_embeddings = {"m": {"quality": {"default": {"claims": 40, "valid_json": True}}}}
+    assert "no puntuó la calidad" in attempt_issue("escriba", "llm", "m", no_embeddings)["reason"]

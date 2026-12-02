@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.169.1 — 2026-12-02
+
+- **Benchmarks: en Escriba, un modelo que no devuelve claims válidos puntúa 0**
+  (por ejemplo, si agota el tope razonando) en vez de quedarse «sin nota»: el
+  ranking lo contaba como fallo de infraestructura. Siguen sin nota los fallos
+  de infraestructura (HTTP, timeout, embeddings).
+
 ## 0.169.0 — 2026-12-02
 
 - **Benchmarks: el tráfico de usuarios ya no tira medidas de calidad.**

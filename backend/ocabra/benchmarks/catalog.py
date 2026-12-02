@@ -405,7 +405,11 @@ def attempt_issue(app: str, suite: str, model: str, result: object) -> dict[str,
                     "reason": f"Escriba no obtuvo respuesta del modelo ({variant['error']}); "
                     "no hay nota de calidad."
                 }
-            if "precision" not in variant:
+            if "precision" not in variant and variant.get("valid_json") is not False:
+                # Sin precisión con JSON válido = el evaluador no llegó a sus
+                # embeddings (infraestructura). Con valid_json False el modelo
+                # contestó sin claims utilizables: es un 0 del modelo, no una
+                # nota que falte.
                 return {
                     "reason": "Escriba no puntuó la calidad (sin precisión ni cobertura: "
                     "el evaluador no llegó a sus embeddings). Solo vale la velocidad."
