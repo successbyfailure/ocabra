@@ -29,7 +29,7 @@ def test_la_cuantizacion_sale_de_la_cabecera_no_del_nombre(tmp_path):
     assert info["file"] == "sha256-abc" and info["sizeBytes"] == blob.stat().st_size
 
     assert model_weights.quantization_name(31) == "IQ1_M"
-    assert model_weights.quantization_name(40) == "Q1_0"
+    assert model_weights.quantization_name(39) == "NVFP4"
     assert model_weights.quantization_name(99) == "ftype 99"
     assert model_weights.quantization_name(None) is None
 
