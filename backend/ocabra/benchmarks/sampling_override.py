@@ -112,8 +112,14 @@ def observed_params(body: dict[str, Any]) -> dict[str, Any]:
             if numeric or (key == "reasoning_effort" and isinstance(value, str)):
                 out[key] = value
     kwargs = body.get("chat_template_kwargs")
-    if isinstance(kwargs, dict) and isinstance(kwargs.get("enable_thinking"), bool):
-        out["enable_thinking"] = kwargs["enable_thinking"]
+    if isinstance(kwargs, dict):
+        if isinstance(kwargs.get("enable_thinking"), bool):
+            out["enable_thinking"] = kwargs["enable_thinking"]
+        # El resto de lo que lee la plantilla (reasoning_effort de las que lo
+        # leen ahí, preserve_thinking…) también cambia lo que ve el modelo.
+        for key, value in kwargs.items():
+            if key != "enable_thinking" and isinstance(value, (str, int, float, bool)):
+                out[f"chat_template_kwargs.{key}"] = value
     if isinstance(body.get("tools"), list):
         out["tools"] = True
     return out

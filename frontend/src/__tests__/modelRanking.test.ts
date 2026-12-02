@@ -5,6 +5,7 @@ import {
   buildModelRanking,
   capabilityRows,
   RANKING_PROFILES,
+  powerLimitLabel,
   rankingFilterOptions,
   type ModelRankingRow,
 } from "@/pages/benchmarks/modelRanking"
@@ -157,7 +158,7 @@ describe("global benchmark ranking", () => {
     const row = (id: string, measuredQuality: number, speedTokS: number): ModelRankingRow => ({
       id, model: id, profile: id, backend: "test", score: 0, quality: measuredQuality, measuredQuality,
       speedTokS, speedHardware: null, speed: 0, reliability: 100, coverage: 1, dimensions: ["bfcl", "ifeval", "corrala"],
-      cells: {}, eligible: true, versions: [], outdated: {}, hardware: [], nodes: [], sources: [],
+      cells: {}, eligible: true, versions: [], outdated: {}, hardware: [], quantizations: [], nodes: [], sources: [],
       contributions: { corrala: 0, escriba: 0, bfcl: 0, ifeval: 0, fulcrum: 0, mapa: 0, speed: 0 },
     })
     expect([...paretoIds([row("balanced", 80, 80), row("slow", 90, 60), row("dominated", 70, 70)])].sort()).toEqual(["balanced", "slow"])
@@ -303,4 +304,25 @@ it("compara una suite externa con el hub y conserva la identidad de cada proveed
   expect(remote?.cells.ifeval?.quality).toBe(0.7)
   expect(remote?.speedTokS).toBe(77)
   expect(remote?.nodes).toEqual(["proveedor"])
+})
+
+it("shows a non-factory power limit and the measured quantization", () => {
+  const limited = run("ifeval", "full", "gemma4:26b", 0.8)
+  const stock = run("bfcl", "core", "gemma4:26b", 0.7)
+  const gpu = { index: 0, powerDefaultLimitW: 370 }
+  limited.attempts[0].environment.model!.snapshot = {
+    weights: { format: "gguf", quantization: "Q4_K_M" },
+    machine: { gpus: [{ ...gpu, powerLimitW: 305 }] },
+  }
+  stock.attempts[0].environment.model!.snapshot = {
+    weights: { format: "gguf", quantization: "IQ4_XS" },
+    machine: { gpus: [{ ...gpu, powerLimitW: 370 }] },
+  }
+  expect(powerLimitLabel(limited.attempts[0], 0)).toBe("305 W")
+  expect(powerLimitLabel(stock.attempts[0], 0)).toBeNull()
+  expect(powerLimitLabel(run("ifeval", "full", "x", 1).attempts[0], 0)).toBeNull()
+
+  const [row] = buildModelRanking([limited, stock], balanced)
+  expect(row.hardware.sort()).toEqual(["RTX 3090", "RTX 3090 (305 W)"])
+  expect(row.quantizations.sort()).toEqual(["IQ4_XS", "Q4_K_M"])
 })

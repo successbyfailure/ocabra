@@ -244,6 +244,7 @@ Formato de Ollama sobre cualquier backend de oCabra, no solo sobre el daemon Oll
 | GET | `/ocabra/models/{model_id:path}/status` | Model load status | `user` |
 | GET | `/ocabra/models/{model_id:path}/capacity` | Model VRAM capacity plan | `user` |
 | GET | `/ocabra/models/{model_id:path}/speculative-candidates` | List speculative-decoding draft candidates | `user` |
+| GET | `/ocabra/models/{model_id:path}/weights` | Model weights file | `user` |
 | GET | `/ocabra/models/{model_id:path}/insights` | Measured behaviour of a model, for the model editor | `user` |
 | GET | `/ocabra/models/{model_id:path}/config-schema` | Editable options of a model's backend | `user` |
 | GET | `/ocabra/models/{model_id:path}` | Get model state | `user` |
@@ -425,6 +426,7 @@ TRELLIS.2, ComfyUI, A1111, ACE-Step y Unsloth Studio. Los propios servicios llam
 | Método | Ruta | Qué hace | Acceso |
 |---|---|---|---|
 | GET | `/ocabra/gpus` | List all GPUs | `user` |
+| GET | `/ocabra/gpus/hardware` | GPU hardware details | `user` |
 | GET | `/ocabra/gpus/{index}` | Get GPU state | `user` |
 | GET | `/ocabra/gpus/{index}/stats` | Get GPU historical stats | `user` |
 | GET | `/ocabra/gpus/{index}/power-limits` | Get GPU power limit constraints | `user` |

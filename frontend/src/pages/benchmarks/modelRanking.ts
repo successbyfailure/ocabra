@@ -79,6 +79,8 @@ export interface ModelRankingRow {
   /** Pruebas cuya única nota es de una versión anterior del benchmark (no cuentan). */
   outdated: Partial<Record<RankingDimension, OutdatedVersion>>
   hardware: string[]
+  /** Cuantizaciones medidas (GGUF); más de una = notas de pesos distintos. */
+  quantizations: string[]
   nodes: string[]
   sources: RankingSource[]
   contributions: Record<RankingFactor, number>
@@ -207,11 +209,28 @@ function attemptBackend(attempt: BenchmarkAttempt | undefined, profile: string):
   return splitBackendPrefix(profile)[0] ?? UNKNOWN_BACKEND
 }
 
+/** Límite de potencia si no es el de fábrica: una 3090 a 305 W (el hub) no
+ * rinde como una a 350 W (un pod). Sin datos de la máquina, nada. */
+export function powerLimitLabel(attempt: BenchmarkAttempt | undefined, index: number): string | null {
+  const gpu = attempt?.environment.model?.snapshot?.machine?.gpus?.find((item) => item.index === index)
+  if (!gpu?.powerLimitW) return null
+  if (gpu.powerDefaultLimitW && Math.abs(gpu.powerLimitW - gpu.powerDefaultLimitW) < 1) return null
+  return `${Math.round(gpu.powerLimitW)} W`
+}
+
+/** Cuantización de los pesos medidos (de la cabecera GGUF), o null si no consta. */
+export function attemptQuantization(attempt: BenchmarkAttempt | undefined): string | null {
+  return attempt?.environment.model?.snapshot?.weights?.quantization ?? null
+}
+
 function attemptHardware(attempt: BenchmarkAttempt | undefined): string {
   if (attempt?.environment.provider) return attempt.environment.provider.name
   const gpus = attempt?.environment.hardware?.gpus ?? []
   if (gpus.length === 0) return "GPU no informada"
-  const names = gpus.map((gpu) => gpu.name || `GPU ${gpu.index}`).join(" + ")
+  const names = gpus.map((gpu) => {
+    const power = powerLimitLabel(attempt, gpu.index)
+    return `${gpu.name || `GPU ${gpu.index}`}${power ? ` (${power})` : ""}`
+  }).join(" + ")
   // Una misma GPU en Community y en Secure Cloud no es el mismo hardware
   // (vecinos, red, disco): en pods se separan.
   const cloud = attempt?.environment.node?.cloud?.cloudType
@@ -625,6 +644,7 @@ export function buildModelRanking(
         }),
       ) as Partial<Record<RankingDimension, OutdatedVersion>>,
       hardware: Array.from(new Set(items.map((item) => item.hardware))),
+      quantizations: Array.from(new Set(items.map((item) => attemptQuantization(item.attempt)).filter((item): item is string => Boolean(item)))),
       nodes: Array.from(new Set(items.map((item) => item.attempt?.environment.provider?.name ?? item.run.node ?? "hub"))),
       sources: items.map((item) => ({
         dimension: item.dimension,

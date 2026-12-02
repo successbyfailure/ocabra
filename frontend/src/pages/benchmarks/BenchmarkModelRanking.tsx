@@ -250,6 +250,12 @@ function MatrixTable({ rows, weights, selectedId, onSelect }: {
                 <td className="max-w-[260px] px-2 py-2">
                   <p className="truncate font-mono font-medium" title={row.model}>{row.model}</p>
                   <BackendBadge backend={row.backend} />
+                  {row.quantizations.length > 0 && (
+                    <span
+                      className={`ml-1 font-mono text-[10px] ${row.quantizations.length > 1 ? "text-amber-300" : "text-muted-foreground"}`}
+                      title={row.quantizations.length > 1 ? "Notas medidas con cuantizaciones distintas" : "Cuantización de los pesos medidos"}
+                    >{row.quantizations.join(" / ")}</span>
+                  )}
                 </td>
                 <td className="px-2 py-2 text-right">
                   <div className="flex items-center justify-end gap-2">

@@ -16,6 +16,18 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.170.0 — 2026-12-02
+
+- **Benchmarks: cada medida guarda con qué pesos y en qué máquina se hizo.**
+  La cuantización real (leída del GGUF), la VRAM medida en cada GPU y la RAM
+  del modelo, el driver, la versión de CUDA, el límite de potencia, los relojes,
+  el PCIe, la CPU y la RAM. También anota todo `chat_template_kwargs` que manda
+  el runner, no solo `enable_thinking`. El ranking muestra la cuantización y,
+  si no es el de fábrica, el límite de potencia.
+- Endpoints nuevos: `GET /ocabra/models/{id}/weights` (formato, cuantización,
+  arquitectura y tamaño de los pesos, con borrador MTP y proyector) y
+  `GET /ocabra/gpus/hardware` (driver, CUDA, potencia, relojes y PCIe por GPU).
+
 ## 0.169.3 — 2026-12-02
 
 - **Benchmarks: reintentar una prueba de proveedor que ya tenía todas sus

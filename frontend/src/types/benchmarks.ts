@@ -78,6 +78,19 @@ export interface BenchmarkAttempt {
       snapshot?: {
         loadOverrides?: Record<string, unknown> | null;
         config?: Record<string, unknown> | null;
+        /** Pesos servidos, leídos de la cabecera GGUF (no del nombre del fichero). */
+        weights?: BenchmarkWeights | null;
+        /** Lo que ocupaba de verdad al medir (NVML por PID del worker). */
+        placement?: {
+          vramByGpuMb?: Record<string, number>;
+          vramTotalMb?: number;
+          hostRamMb?: number;
+          activePreset?: string | null;
+          activeGpus?: number[] | null;
+          contextTokens?: number | null;
+        } | null;
+        /** La máquina donde se midió: driver, tarjetas, CPU y RAM. */
+        machine?: BenchmarkMachine | null;
       };
     };
     hardware?: {
@@ -305,4 +318,38 @@ export interface BenchmarkBatteryItem {
   app: string;
   suite: string;
   suite_args?: string[];
+}
+
+export interface BenchmarkWeights {
+  file?: string;
+  sizeBytes?: number;
+  format?: string | null;
+  fileType?: number | null;
+  quantization?: string | null;
+  architecture?: string;
+  sizeLabel?: string;
+  name?: string;
+  draft?: BenchmarkWeights;
+  mmproj?: BenchmarkWeights;
+}
+
+export interface BenchmarkMachineGpu {
+  index: number;
+  name?: string | null;
+  computeCapability?: string | null;
+  powerLimitW?: number | null;
+  powerDefaultLimitW?: number | null;
+  powerMaxLimitW?: number | null;
+  maxSmClockMhz?: number | null;
+  maxMemClockMhz?: number | null;
+  pcieMaxGen?: number | null;
+  pcieMaxWidth?: number | null;
+  pcieWidth?: number | null;
+}
+
+export interface BenchmarkMachine {
+  driverVersion?: string | null;
+  cudaDriverVersion?: string | null;
+  gpus?: BenchmarkMachineGpu[];
+  host?: { cpuModel?: string; cpuThreads?: number; cpuCores?: number; ramTotalMb?: number; swapTotalMb?: number };
 }

@@ -441,6 +441,35 @@ interfaz indica cuando el nodo remoto no confirmó sus GPUs.
 La pestaña **Embeddings** usa el mismo histórico con protocolo homogéneo y
 reconoce como CPU los perfiles cuyo snapshot fija `gpu_layers` a cero.
 
+### Qué se guarda de cada medida
+
+Cada intento guarda en `environment.model.snapshot` una foto de cómo se midió,
+pedida al terminar a la máquina que sirvió el modelo (hub, nodo o pod):
+
+- **Configuración pedida:** contexto, slots, tipo de KV, `gpu_layers`,
+  `split_mode`/`tensor_split`, batch, MTP, visión, plantilla de chat, presets y
+  muestreo por defecto del perfil.
+- **Pesos** (`weights`, de `GET /ocabra/models/{id}/weights`): cuantización
+  leída de la cabecera GGUF (`general.file_type`; el nombre del fichero no sirve,
+  un blob de Ollama se llama como su sha256), arquitectura, tamaño y los del
+  borrador MTP y el proyector de visión. Solo backends de la familia llama.cpp.
+- **Reparto real** (`placement`, de `/ocabra/models/activity`): VRAM medida por
+  NVML en cada GPU, RAM del host del worker (expertos en CPU) y peldaño activo.
+  Es lo que ocupaba al terminar, no la estimación del planificador.
+- **Máquina** (`machine`, de `GET /ocabra/gpus/hardware` y `/ocabra/host/stats`):
+  driver, CUDA, límite de potencia aplicado y de fábrica, relojes máximos,
+  PCIe, CPU y RAM.
+
+Además, `environment.model.requestSampling` cuenta las combinaciones de
+muestreo que mandó el runner (temperatura, top_p/k, `reasoning_effort`,
+`enable_thinking` y el resto de `chat_template_kwargs`…).
+
+El ranking añade a la etiqueta de hardware el límite de potencia cuando no es
+el de fábrica («RTX 3090 (305 W)») y muestra la cuantización junto al backend;
+en ámbar si las notas de una fila salen de cuantizaciones distintas. Los
+intentos anteriores a la 0.170.0 no tienen pesos, reparto ni máquina, y un nodo
+con una versión anterior tampoco los da: esas partes quedan vacías.
+
 ### Paralelismo y consumo
 
 La suite **velocidad** repite un lote de cuatro peticiones (dos entradas cortas

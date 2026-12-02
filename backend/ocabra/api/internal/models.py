@@ -566,6 +566,44 @@ async def get_model_capacity(
 
 
 @router.get(
+    "/models/{model_id:path}/weights",
+    summary="Model weights file",
+    description=(
+        "Format, quantization (from the GGUF header, not the file name), "
+        "architecture and size of the weights a model serves, plus its MTP "
+        "draft and vision projector when it has them. Only llama.cpp-family "
+        "backends resolve their file; the rest return ``{format: null}``."
+    ),
+    responses={404: {"description": "Model not found"}},
+)
+async def get_model_weights(
+    model_id: str,
+    request: Request,
+    _user: UserContext = Depends(require_role("user")),
+) -> dict:
+    """Describe the weights file behind ``model_id``.
+
+    Args:
+        model_id: Canonical model id (``<backend>/<model>``).
+
+    Returns:
+        ``{file, sizeBytes, format, fileType, quantization, architecture,
+        sizeLabel, name, draft?, mmproj?}``; missing keys mean unknown.
+    """
+    from ocabra.core import model_weights
+
+    state = await request.app.state.model_manager.get_state(model_id)
+    if not state:
+        raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
+    return await model_weights.describe(
+        getattr(request.app.state, "worker_pool", None),
+        state.backend_type,
+        state.backend_model_id or state.model_id,
+        state.extra_config or {},
+    )
+
+
+@router.get(
     "/models/{model_id:path}/speculative-candidates",
     summary="List speculative-decoding draft candidates",
     description=(

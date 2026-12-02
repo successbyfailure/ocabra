@@ -8,8 +8,8 @@ import { toast } from "sonner"
 import { api } from "@/api/client"
 import { formatDateTime, formatDurationBetween, podReadinessParts } from "@/lib/format"
 import type {
-  BenchmarkAppCatalog, BenchmarkAttempt, BenchmarkBatteryItem, BenchmarkCloudSpec, BenchmarkProviders, BenchmarkRun, BenchmarkRunStatus, BenchmarkSchedule,
-  BenchmarkScheduleInput, FederationPeer, LogicalModel,
+  BenchmarkAppCatalog, BenchmarkAttempt, BenchmarkBatteryItem, BenchmarkCloudSpec, BenchmarkMachine, BenchmarkProviders, BenchmarkRun, BenchmarkRunStatus, BenchmarkSchedule,
+  BenchmarkScheduleInput, FederationPeer, LogicalModel, BenchmarkWeights,
   ModelProfile,
 } from "@/types"
 import { BenchmarkCloudFields, CLOUD_NODE, DEFAULT_CLOUD_SPEC } from "./benchmarks/BenchmarkCloudFields"
@@ -1084,6 +1084,8 @@ function ExecutionEnvironment({ attempt }: { attempt?: BenchmarkAttempt }) {
           ...(model.backends ?? []).map((backend) => `Backend ${backend}`),
           ...(model.runtimePresets ?? []).map((preset) => `Preset ${preset}`),
           ...(model.effectiveContexts ?? []).map((context) => `Contexto ${context.toLocaleString()}`),
+          ...weightsLines(model.snapshot?.weights),
+          ...placementLines(model.snapshot?.placement),
         ]} />
         <EnvironmentBlock icon={<Server size={13} />} title="Hardware" lines={[
           ...gpus.map((gpu) => `GPU ${gpu.index}: ${gpu.name ?? "desconocida"}${gpu.totalVramMb ? ` · ${(gpu.totalVramMb / 1024).toFixed(0)} GB` : ""}${"inferred" in gpu && gpu.inferred ? " (deducida: el nodo tiene una sola)" : ""}`),
@@ -1096,6 +1098,7 @@ function ExecutionEnvironment({ attempt }: { attempt?: BenchmarkAttempt }) {
           hardware.source === "hub" ? "Backend y GPU sin confirmar por el nodo" : null,
           hardware.nodeTrafficVerified === false ? "Tráfico propio del nodo sin comprobar" : null,
           hardware.auxiliaryNodes?.length ? `Auxiliares de la suite en ${hardware.auxiliaryNodes.join(", ")}` : null,
+          ...machineLines(model.snapshot?.machine, gpus.map((gpu) => gpu.index)),
         ]} />
         <EnvironmentBlock icon={<Activity size={13} />} title="Carga medida" lines={[
           `${requests.count ?? 0} peticiones`,
@@ -1111,6 +1114,46 @@ function ExecutionEnvironment({ attempt }: { attempt?: BenchmarkAttempt }) {
       </div>
     </details>
   )
+}
+
+function gib(bytes: number): string {
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+}
+
+function weightsLines(weights?: BenchmarkWeights | null): Array<string | null> {
+  if (!weights) return []
+  const main = [weights.quantization, weights.sizeLabel, weights.architecture, weights.sizeBytes ? gib(weights.sizeBytes) : null].filter(Boolean).join(" · ")
+  return [
+    main ? `Pesos ${main}` : null,
+    weights.draft?.quantization ? `Borrador MTP ${weights.draft.quantization}${weights.draft.sizeBytes ? ` · ${gib(weights.draft.sizeBytes)}` : ""}` : null,
+    weights.mmproj?.quantization ? `Proyector de visión ${weights.mmproj.quantization}` : null,
+  ]
+}
+
+function placementLines(placement?: NonNullable<NonNullable<BenchmarkAttempt["environment"]["model"]>["snapshot"]>["placement"]): Array<string | null> {
+  if (!placement) return []
+  const vram = Object.entries(placement.vramByGpuMb ?? {}).map(([gpu, mb]) => `GPU ${gpu} ${(mb / 1024).toFixed(1)} GB`).join(" + ")
+  return [
+    vram ? `VRAM medida ${vram}` : null,
+    placement.hostRamMb ? `RAM del host ${(placement.hostRamMb / 1024).toFixed(1)} GB` : null,
+    placement.activePreset ? `Peldaño activo ${placement.activePreset}` : null,
+  ]
+}
+
+function machineLines(machine: BenchmarkMachine | null | undefined, used: number[]): Array<string | null> {
+  if (!machine) return []
+  const gpus = (machine.gpus ?? []).filter((gpu) => used.length === 0 || used.includes(gpu.index))
+  return [
+    machine.driverVersion ? `Driver ${machine.driverVersion}${machine.cudaDriverVersion ? ` · CUDA ${machine.cudaDriverVersion}` : ""}` : null,
+    ...gpus.map((gpu) => {
+      const power = gpu.powerLimitW ? `${Math.round(gpu.powerLimitW)} W${gpu.powerDefaultLimitW && Math.abs(gpu.powerLimitW - gpu.powerDefaultLimitW) >= 1 ? ` (fábrica ${Math.round(gpu.powerDefaultLimitW)} W)` : ""}` : null
+      const clocks = gpu.maxSmClockMhz ? `${gpu.maxSmClockMhz}/${gpu.maxMemClockMhz ?? "?"} MHz` : null
+      const pcie = gpu.pcieMaxGen ? `PCIe ${gpu.pcieMaxGen}.0 x${gpu.pcieWidth ?? gpu.pcieMaxWidth ?? "?"}` : null
+      return `GPU ${gpu.index}: ${[power, clocks, pcie].filter(Boolean).join(" · ")}`
+    }),
+    machine.host?.cpuModel ? `CPU ${machine.host.cpuModel}${machine.host.cpuCores ? ` · ${machine.host.cpuCores} núcleos` : ""}` : null,
+    machine.host?.ramTotalMb ? `RAM ${(machine.host.ramTotalMb / 1024).toFixed(0)} GB` : null,
+  ]
 }
 
 function EnvironmentBlock({ icon, title, lines }: { icon: ReactNode; title: string; lines: Array<string | null> }) {

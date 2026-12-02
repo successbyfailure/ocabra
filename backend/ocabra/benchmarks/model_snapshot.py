@@ -7,6 +7,12 @@ cuantización y el muestreo por defecto del perfil. Se pide a la máquina donde
 se midió (el hub o un nodo de la federación) por su API, al terminar el
 intento, y se guarda en ``environment.model.snapshot``.
 
+Además de la configuración pedida guarda lo que había de verdad al medir: la
+cuantización leída del GGUF (``weights``), la VRAM medida por GPU y la RAM del
+modelo (``placement``) y la máquina (``machine``: driver, CUDA, límite de
+potencia, relojes, PCIe, CPU y RAM). Sin eso no se puede comparar la velocidad
+de la 3090 del hub (305 W) con la de un pod (350 W) ni un Q4_K_M con un IQ4_XS.
+
 No guarda rutas de este servidor: de una ruta queda solo el nombre del fichero.
 """
 
@@ -63,6 +69,9 @@ def build_snapshot(
     server: dict | None = None,
     engine: dict | None = None,
     workers: list | None = None,
+    weights: dict | None = None,
+    placement: dict | None = None,
+    machine: dict | None = None,
 ) -> dict[str, Any]:
     """Compone la foto a partir de lo que devuelve la API (puro, sin red)."""
     model = model or {}
@@ -135,7 +144,59 @@ def build_snapshot(
             if isinstance(w, dict)
         ]
         or None,
+        "weights": _strip_paths(weights) if weights else None,
+        "placement": placement or None,
+        "machine": machine or None,
     }
+
+
+_HOST_KEYS = (("cpu_model", "cpuModel"), ("cpu_count", "cpuThreads"),
+              ("cpu_count_physical", "cpuCores"), ("mem_total_mb", "ramTotalMb"),
+              ("swap_total_mb", "swapTotalMb"))  # fmt: skip
+
+
+def placement_from_activity(activity: Any, model_id: str) -> dict[str, Any] | None:
+    """VRAM medida por GPU, RAM del host y preset activo de *model_id*.
+
+    Sale de ``/ocabra/models/activity`` (NVML por PID del worker), así que es
+    lo que ocupa de verdad, no lo que estimó el planificador: con
+    ``n_cpu_moe`` o un ``tensor_split`` automático es la única forma de saber
+    cómo quedó repartido.
+    """
+    if not isinstance(activity, dict) or not model_id:
+        return None
+    vram = (activity.get("vramByGpu") or {}).get(model_id)
+    ram = (activity.get("ramByModel") or {}).get(model_id)
+    context = (activity.get("contexts") or {}).get(model_id)
+    context = context if isinstance(context, dict) else {}
+    out = {
+        "vramByGpuMb": vram if isinstance(vram, dict) and vram else None,
+        "vramTotalMb": sum(v for v in vram.values() if isinstance(v, (int, float)))
+        if isinstance(vram, dict) and vram
+        else None,
+        "hostRamMb": ram if isinstance(ram, (int, float)) else None,
+        "activePreset": context.get("activePresetKey"),
+        "activeGpus": context.get("activeGpus"),
+        "contextTokens": context.get("activeMaxTokens"),
+    }
+    out = {k: v for k, v in out.items() if v is not None}
+    return out or None
+
+
+def machine_from(gpu_hardware: Any, host: Any) -> dict[str, Any] | None:
+    """Driver, CUDA y tarjetas (``/ocabra/gpus/hardware``) más CPU y RAM (``/ocabra/host/stats``)."""
+    out: dict[str, Any] = {}
+    if isinstance(gpu_hardware, dict) and gpu_hardware.get("available"):
+        out["driverVersion"] = gpu_hardware.get("driverVersion")
+        out["cudaDriverVersion"] = gpu_hardware.get("cudaDriverVersion")
+        out["gpus"] = [g for g in gpu_hardware.get("gpus") or [] if isinstance(g, dict)]
+    if isinstance(host, dict) and not host.get("error"):
+        host_out = {out_key: host.get(key) for key, out_key in _HOST_KEYS}
+        host_out = {k: v for k, v in host_out.items() if v is not None}
+        if host_out:
+            out["host"] = host_out
+    out = {k: v for k, v in out.items() if v is not None}
+    return out or None
 
 
 _CAPABILITY_KEYS = (
@@ -194,8 +255,19 @@ async def capture(get_json: GetJson, name: str, *, source: str = "live") -> dict
             }
     engine = await get_json(f"/ocabra/backends/{quote(backend, safe='')}") if backend else None
     # The worker serving it (a preset's ``base::<hash>``): /status describes it.
-    status = await get_json(f"/ocabra/models/{quote(str(base), safe='/:')}/status") if base else None
+    status = (
+        await get_json(f"/ocabra/models/{quote(str(base), safe='/:')}/status") if base else None
+    )
     workers = [status] if isinstance(status, dict) else None
+    # Lo que había de verdad al medir. Un nodo con una versión anterior no
+    # tiene /weights ni /gpus/hardware: esas partes quedan en None.
+    weights = (
+        await get_json(f"/ocabra/models/{quote(str(base), safe='/:')}/weights") if base else None
+    )
+    activity = await get_json("/ocabra/models/activity")
+    machine = machine_from(
+        await get_json("/ocabra/gpus/hardware"), await get_json("/ocabra/host/stats")
+    )
     return build_snapshot(
         profile,
         model if isinstance(model, dict) else None,
@@ -204,4 +276,7 @@ async def capture(get_json: GetJson, name: str, *, source: str = "live") -> dict
         server=server,
         engine=engine if isinstance(engine, dict) else None,
         workers=workers,
+        weights=weights if isinstance(weights, dict) and weights.get("format") else None,
+        placement=placement_from_activity(activity, str(base or "")),
+        machine=machine,
     )

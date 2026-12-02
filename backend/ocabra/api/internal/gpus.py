@@ -35,6 +35,28 @@ async def list_gpus(
 
 
 @router.get(
+    "/gpus/hardware",
+    summary="GPU hardware details",
+    description=(
+        "Driver and CUDA versions plus, per GPU, the enforced and default power "
+        "limits, maximum clocks, compute capability and PCIe link. Static data, "
+        "read when needed: benchmarks store it to compare speed across machines."
+    ),
+)
+async def get_gpu_hardware(
+    request: Request,
+    _user: UserContext = Depends(require_role("user")),
+) -> dict:
+    """Return static hardware details of this node's GPUs.
+
+    Returns:
+        ``{available, driverVersion, cudaDriverVersion, gpus: [...]}``; only
+        ``{available: false}`` when NVML is not reachable from the API.
+    """
+    return await request.app.state.gpu_manager.hardware_info()
+
+
+@router.get(
     "/gpus/{index}",
     summary="Get GPU state",
     description="Return the live state of a single GPU by its index.",

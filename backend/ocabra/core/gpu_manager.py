@@ -690,6 +690,18 @@ class GPUManager:
         """Return the most recently cached GPU state without awaiting the poll loop."""
         return self._states.get(index)
 
+    async def hardware_info(self) -> dict:
+        """Lo que distingue una tarjeta de otra igual al medir velocidad.
+
+        Driver y CUDA, el límite de potencia aplicado frente al de fábrica
+        (la 3090 del hub va a 305 W y una de RunPod suele ir a 350), los
+        relojes máximos y el enlace PCIe. No cambia entre peticiones: se pide
+        al guardar un intento de benchmark, no en el bucle de sondeo.
+        """
+        if not self._nvml_available:
+            return {"available": False}
+        return await asyncio.to_thread(_read_hardware_info)
+
     async def get_all_states(self) -> list[GPUState]:
         return list(self._states.values())
 
@@ -774,3 +786,59 @@ def pick_default_gpu_index(configured: int | None, total_mb_by_index: dict[int, 
     if configured in total_mb_by_index:
         return configured
     return max(sorted(total_mb_by_index), key=lambda i: total_mb_by_index[i])
+
+
+def _nvml(call, *args):
+    """Un valor de NVML, o ``None`` si la tarjeta o el driver no lo dan."""
+    try:
+        return call(*args)
+    except (pynvml.NVMLError, AttributeError):
+        return None
+
+
+def _watts(milliwatts) -> float | None:
+    return round(milliwatts / 1000, 1) if isinstance(milliwatts, (int, float)) else None
+
+
+def _read_hardware_info() -> dict:
+    driver = _nvml(pynvml.nvmlSystemGetDriverVersion)
+    cuda = _nvml(pynvml.nvmlSystemGetCudaDriverVersion_v2)
+    gpus = []
+    for index in range(_nvml(pynvml.nvmlDeviceGetCount) or 0):
+        handle = _nvml(pynvml.nvmlDeviceGetHandleByIndex, index)
+        if handle is None:
+            continue
+        name = _nvml(pynvml.nvmlDeviceGetName, handle)
+        capability = _nvml(pynvml.nvmlDeviceGetCudaComputeCapability, handle)
+        constraints = _nvml(pynvml.nvmlDeviceGetPowerManagementLimitConstraints, handle)
+        gpus.append(
+            {
+                "index": index,
+                "name": name.decode() if isinstance(name, bytes) else name,
+                "computeCapability": (f"{capability[0]}.{capability[1]}" if capability else None),
+                "powerLimitW": _watts(_nvml(pynvml.nvmlDeviceGetEnforcedPowerLimit, handle)),
+                "powerDefaultLimitW": _watts(
+                    _nvml(pynvml.nvmlDeviceGetPowerManagementDefaultLimit, handle)
+                ),
+                "powerMaxLimitW": _watts(constraints[1]) if constraints else None,
+                "maxSmClockMhz": _nvml(
+                    pynvml.nvmlDeviceGetMaxClockInfo, handle, pynvml.NVML_CLOCK_SM
+                ),
+                "maxMemClockMhz": _nvml(
+                    pynvml.nvmlDeviceGetMaxClockInfo, handle, pynvml.NVML_CLOCK_MEM
+                ),
+                # La generación actual baja en reposo (ahorro de energía): la
+                # que cuenta para comparar es la máxima del enlace.
+                "pcieMaxGen": _nvml(pynvml.nvmlDeviceGetMaxPcieLinkGeneration, handle),
+                "pcieMaxWidth": _nvml(pynvml.nvmlDeviceGetMaxPcieLinkWidth, handle),
+                "pcieWidth": _nvml(pynvml.nvmlDeviceGetCurrPcieLinkWidth, handle),
+            }
+        )
+    return {
+        "available": True,
+        "driverVersion": driver.decode() if isinstance(driver, bytes) else driver,
+        "cudaDriverVersion": (
+            f"{cuda // 1000}.{cuda % 1000 // 10}" if isinstance(cuda, int) else None
+        ),
+        "gpus": gpus,
+    }
