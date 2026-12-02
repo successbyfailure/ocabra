@@ -24,7 +24,10 @@ if TYPE_CHECKING:
 # puntuaban como respuesta mala. Antes, kimi o minimax salían con un 0 % en
 # Corrala que eran 429 del proveedor.
 RETRY_STATUS = frozenset({429, 500, 502, 503, 504, 529})
-RETRY_DELAYS_S = (2.0, 5.0, 10.0, 20.0, 40.0, 60.0)
+# ~10 min en total. Con ~2 min (hasta 60 s), un 503 de Nvidia NIM que duró
+# algo más tumbó dos suites de kimi (una tras 100 min midiendo, 02/12): los
+# runners abortan con el primer error que les llega.
+RETRY_DELAYS_S = (2.0, 5.0, 10.0, 20.0, 40.0, 60.0, 120.0, 180.0, 180.0)
 MAX_RETRY_AFTER_S = 120.0
 
 

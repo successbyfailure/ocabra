@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.171.2 — 2026-12-02
+
+- **Benchmarks con proveedor externo: una caída pasajera del proveedor ya no
+  tumba la prueba.** El proxy reintenta los 429/5xx durante unos 10 minutos
+  (antes ~2): un 503 de Nvidia NIM algo más largo abortaba la suite entera,
+  aunque llevara horas midiendo.
+
 ## 0.171.1 — 2026-12-02
 
 - `POST /ocabra/models/{model_id}/auto-placement` devuelve `tensor_split` en el

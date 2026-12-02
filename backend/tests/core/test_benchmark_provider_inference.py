@@ -193,3 +193,9 @@ def test_provider_errors_after_retries_invalidate_the_score():
     message = provider_failure_message({"count": 36, "errors": 35, "retries": 210})
     assert "35 de 36" in message and "210 reintentos" in message
     assert provider_failure_message({"count": 0, "errors": 0}) is None
+
+
+def test_los_reintentos_aguantan_unos_diez_minutos_de_caida():
+    from ocabra.benchmarks.provider_inference import RETRY_DELAYS_S
+
+    assert 540 <= sum(RETRY_DELAYS_S) <= 900
