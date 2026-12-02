@@ -20,7 +20,7 @@ import signal
 import sys
 import uuid
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,7 +33,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from ocabra.benchmarks import capture as bench_capture
-from ocabra.benchmarks.catalog import APPS, AppSpec, SuiteSpec
+from ocabra.benchmarks.catalog import APPS, AppSpec, SuiteSpec, is_performance_suite
 from ocabra.benchmarks.diagnosis.jobs import DiagnosisRunner, DiagnosisStore
 from ocabra.benchmarks.models import bench_profile, ensure_deployment, pending_deployment
 from ocabra.benchmarks.provider_inference import ProviderInference
@@ -198,6 +198,8 @@ class ProcessOutcome:
     return_code: int | None
     interruption: str | None
     external_requests: list[dict[str, object]]
+    # Pruebas de calidad: peticiones ajenas que coincidieron sin competir.
+    harmless_requests: list[dict[str, object]] = field(default_factory=list)
 
 
 def external_active_requests(model_manager, identity: BenchmarkIdentity) -> list[dict[str, object]]:
@@ -212,6 +214,7 @@ def external_active_requests(model_manager, identity: BenchmarkIdentity) -> list
             {
                 "requestId": request.request_id,
                 "model": request.profile_id or request.model_id,
+                "modelId": request.model_id,
                 "apiKeyName": request.api_key_name,
                 "username": request.username,
                 "startedAt": datetime.fromtimestamp(request.started_at, UTC).isoformat(),
@@ -219,6 +222,54 @@ def external_active_requests(model_manager, identity: BenchmarkIdentity) -> list
             }
         )
     return external
+
+
+def benchmark_model_ids(model_manager, identity: BenchmarkIdentity) -> set[str]:
+    """Modelos (worker keys) que atienden ahora mismo peticiones del benchmark."""
+    if model_manager is None:
+        return set()
+    return {
+        request.model_id
+        for request in model_manager.active_requests_snapshot()
+        if str(request.user_id or "") == str(identity.user_id)
+    }
+
+
+async def model_gpus(model_manager, model_ids: set[str]) -> set[int]:
+    gpus: set[int] = set()
+    for model_id in model_ids:
+        state = await model_manager.get_state(model_id)
+        if state is not None:
+            gpus.update(state.current_gpu or ())
+    return gpus
+
+
+async def competes_with_benchmark(
+    model_manager, request: dict[str, object], bench_models: set[str], bench_gpus: set[int]
+) -> bool:
+    """Si una petición de usuario compite por los recursos del modelo medido.
+
+    Compite si va al mismo modelo, si su modelo comparte GPU con el medido o si
+    no está cargado (cargarlo puede desalojar al medido). Un modelo ya cargado
+    en otra GPU o en CPU no le quita nada: la nota de calidad no cambia.
+    """
+    from ocabra.core.model_ids import strip_worker_suffix
+
+    model_id = str(request.get("modelId") or request.get("model") or "")
+    base = strip_worker_suffix(model_id)
+    if any(strip_worker_suffix(own) == base for own in bench_models):
+        return True
+    state = await model_manager.get_state(model_id)
+    if state is None and base != model_id:
+        state = await model_manager.get_state(base)
+    if state is None:
+        return True
+    if getattr(state.status, "value", state.status) != "loaded":
+        return True
+    gpus = set(state.current_gpu or ())
+    if not gpus:
+        return False  # en CPU
+    return not bench_gpus or bool(gpus & bench_gpus)
 
 
 def belongs_to_run(row, node: str | None) -> bool:
@@ -1130,6 +1181,7 @@ class BenchmarkManager:
                 progress_path=workspace / "progress.json",
                 node=node,
                 inference=inference,
+                performance=is_performance_suite(app.name, suite.name),
             )
         finally:
             self._sampling_overrides.pop(str(run_id), None)
@@ -1185,7 +1237,9 @@ class BenchmarkManager:
             hardware = environment.get("hardware")
             if isinstance(hardware, dict):
                 hardware["nodeTrafficVerified"] = verified
-        external = self._deduplicate_external([*outcome.external_requests, *historical])
+        external = self._deduplicate_external(
+            [*outcome.external_requests, *outcome.harmless_requests, *historical]
+        )
 
         if outcome.interruption:
             await self._finish_interrupted_attempt(attempt.id, outcome, external, environment)
@@ -1237,6 +1291,16 @@ class BenchmarkManager:
             )
             await self._model_failed(run_id, model, failed_requests)
             return
+        if external and not is_performance_suite(app.name, suite.name):
+            # Calidad: la nota no depende de que hubiera otras peticiones (las
+            # que competían ya pausaron la medida). Se anota y no se repite;
+            # lo único que pudo cambiar es la velocidad medida de este intento.
+            environment["externalTraffic"] = {
+                "requests": len(external),
+                "speedReliable": False,
+                "sample": external[:5],
+            }
+            external = []
         if external:
             await self._finish_contaminated_attempt(attempt.id, result, external, environment)
             if await self._run_auto_pause(run_id):
@@ -1258,6 +1322,7 @@ class BenchmarkManager:
         progress_path: Path | None = None,
         node: str | None = None,
         inference: ProviderInference | None = None,
+        performance: bool = True,
     ) -> ProcessOutcome:
         env = dict(os.environ)
         env.pop("BENCHMARK_EXTERNAL_API_KEY", None)
@@ -1285,6 +1350,11 @@ class BenchmarkManager:
             env["OCABRA_BENCHMARK_PROGRESS_PATH"] = str(progress_path)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         external: list[dict[str, object]] = []
+        # Tráfico que coincidió sin competir (solo en pruebas de calidad).
+        harmless: list[dict[str, object]] = []
+        seen: set[str] = set()
+        bench_models: set[str] = set()
+        bench_gpus: set[int] = set()
         with log_path.open("a", encoding="utf-8") as log:
             self._write_command(log, command)
             process = await asyncio.create_subprocess_exec(
@@ -1309,6 +1379,28 @@ class BenchmarkManager:
                         break
                     if detect_external and auto_pause:
                         active = external_active_requests(self._model_manager, self._identity)
+                        if active and not performance:
+                            # Calidad: el tráfico tiene prioridad solo si compite
+                            # por los recursos del modelo medido; el resto se
+                            # anota y la medida sigue.
+                            own = benchmark_model_ids(self._model_manager, self._identity)
+                            if own:
+                                bench_models = own
+                                bench_gpus = (
+                                    await model_gpus(self._model_manager, own) or bench_gpus
+                                )
+                            competing = [
+                                request
+                                for request in active
+                                if await competes_with_benchmark(
+                                    self._model_manager, request, bench_models, bench_gpus
+                                )
+                            ]
+                            for request in active:
+                                if request not in competing and request["requestId"] not in seen:
+                                    seen.add(str(request["requestId"]))
+                                    harmless.append({**request, "competing": False})
+                            active = competing
                         if active:
                             external.extend(active)
                             interruption = "external_traffic"
@@ -1338,7 +1430,7 @@ class BenchmarkManager:
             # El api se está apagando y ha terminado el runner (código -15):
             # no es un fallo del modelo; al arrancar se retoma desde su punto.
             interruption = "shutdown"
-        return ProcessOutcome(process.returncode, interruption, external)
+        return ProcessOutcome(process.returncode, interruption, external, harmless)
 
     async def _control_state(self, run_id: uuid.UUID) -> tuple[str, bool]:
         async with AsyncSessionLocal() as session:

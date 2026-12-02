@@ -430,3 +430,23 @@ def benchmark_version(result: object) -> str | None:
     if version is None:
         version = result.get("dataset_revision")
     return str(version) if version not in (None, "") else None
+
+
+# Pruebas que miden el rendimiento del despliegue: cualquier petición ajena
+# durante la medida la contamina y se repiten enteras. En las de calidad el
+# tráfico solo importa si compite por la GPU del modelo medido (ver
+# ``BenchmarkManager``): la nota no depende de que hubiera otras peticiones.
+PERFORMANCE_SUITES = frozenset(
+    {
+        ("ocabra", "rapida"),
+        ("ocabra", "criba"),
+        ("ocabra", "velocidad"),
+        ("ocabra", "velocidad_embeddings"),
+        ("api", "rapida"),
+        ("api", "velocidad"),
+    }
+)
+
+
+def is_performance_suite(app: str, suite: str) -> bool:
+    return (app, suite) in PERFORMANCE_SUITES

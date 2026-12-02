@@ -70,7 +70,21 @@ quedan fuera.
 
 El ejecutor crea una identidad y una API key internas efímeras. Mientras corre
 observa las peticiones en vuelo de `ModelManager`; cualquier petición de otra
-identidad se considera tráfico real. Con la pausa automática activa:
+identidad se considera tráfico real. El tráfico de usuarios tiene prioridad,
+pero no se desperdicia la medida:
+
+- **Pruebas de rendimiento** (`rapida`, `criba` de oCabra, `velocidad`,
+  `velocidad_embeddings`): cualquier petición ajena contamina la medida y se
+  repite entera.
+- **Pruebas de calidad** (el resto): solo interrumpe el tráfico que **compite**
+  por el modelo medido: el que va al mismo modelo, el de un modelo que comparte
+  su GPU o el de uno sin cargar (cargarlo puede desalojar al medido). Un modelo
+  ya cargado en otra GPU o en CPU no la interrumpe. Al terminar, un intento de
+  calidad que coincidió con tráfico **no se repite**: la nota vale y queda
+  anotado en `environment.externalTraffic` con `speedReliable: false` (el
+  ranking no usa su velocidad).
+
+Cuando hay que pausar, con la pausa automática activa:
 
 1. termina el subprocess del runner (no congela una inferencia a medias);
 2. marca el intento como interrumpido o contaminado;
@@ -80,8 +94,8 @@ identidad se considera tráfico real. Con la pausa automática activa:
    contaminado, desde un checkout nuevo.
 
 `request_stats` se consulta al terminar como segunda red: detecta peticiones
-cortas que hayan empezado y acabado entre dos sondeos. Solo un intento sin
-solapes entra en los resultados limpios. Una pausa manual usa el mismo
+cortas que hayan empezado y acabado entre dos sondeos. En las pruebas de rendimiento, solo un
+intento sin solapes entra en los resultados limpios. Una pausa manual usa el mismo
 checkpoint, pero nunca se reanuda sola.
 
 Cada intento anota el commit exacto del dataset, las versiones de oCabra,

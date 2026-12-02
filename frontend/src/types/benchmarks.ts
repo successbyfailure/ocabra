@@ -108,6 +108,8 @@ export interface BenchmarkAttempt {
       } | null;
     };
     provider?: { id?: string; name: string; host: string | null };
+    /** Prueba de calidad que coincidió con peticiones de usuario sin competir: la nota vale, la velocidad no. */
+    externalTraffic?: { requests: number; speedReliable: boolean; sample?: Array<Record<string, unknown>> };
     requests?: {
       count?: number;
       errors?: number;

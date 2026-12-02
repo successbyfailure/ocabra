@@ -16,6 +16,20 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.169.0 — 2026-12-02
+
+- **Benchmarks: el tráfico de usuarios ya no tira medidas de calidad.**
+  Antes cualquier petición en el hub durante una prueba (aunque fuera a otro
+  modelo en otra GPU) la interrumpía, y un intento que había coincidido con
+  tráfico se repetía entero. Ahora las pruebas de calidad solo se pausan si el
+  tráfico compite por el modelo medido (mismo modelo, misma GPU o un modelo sin
+  cargar que podría desalojarlo); si no, siguen, y un intento que coincidió con
+  tráfico se acepta con `environment.externalTraffic.speedReliable = false`
+  (su velocidad no cuenta en el ranking). Las pruebas de rendimiento siguen
+  repitiéndose enteras.
+- El ranking cuenta las notas por intento: una ejecución de varios modelos que
+  fallaba por uno ocultaba las notas válidas de los demás.
+
 ## 0.168.3 — 2026-12-02
 
 - **Benchmarks: un caso que no contesta cuenta como fallado y la prueba

@@ -364,7 +364,7 @@ function versionFamily(run: BenchmarkRun): string {
 function currentBenchmarkVersions(runs: BenchmarkRun[]): Map<string, string> {
   const current = new Map<string, string>()
   for (const run of [...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
-    if (run.status !== "completed" || run.scoringIssue) continue
+    if (run.scoringIssue) continue
     const family = versionFamily(run)
     if (current.has(family)) continue
     for (const profile of Object.keys(run.result ?? {})) {
@@ -395,7 +395,10 @@ function observations(
   const current = currentBenchmarkVersions(runs)
   // Una nota invalidada por un fallo conocido del arnés no compara con nada.
   // El muestreo del fabricante es otra condición de medida: no se mezcla.
-  runs.filter((run) => run.status === "completed" && !run.scoringIssue && run.sampling !== "recommended" && Object.keys(run.result).length > 0).forEach((run) => {
+  // Por intento, no por ejecución: una ejecución de varios modelos que falla
+  // por uno conserva las notas válidas de los demás (run.result solo guarda
+  // las de intentos completados).
+  runs.filter((run) => !run.scoringIssue && run.sampling !== "recommended" && Object.keys(run.result ?? {}).length > 0).forEach((run) => {
     const dimension = dimensionFor(run)
     if (!dimension) return
     Object.keys(run.result).forEach((profile) => {
@@ -432,7 +435,11 @@ function observations(
         run,
         attempt,
         ...measured,
-        speedTokS: speedTokS(run, profile, dimension),
+        // Coincidió con tráfico de usuarios que no competía: la nota vale,
+        // la velocidad medida no.
+        speedTokS: attempt?.environment.externalTraffic?.speedReliable === false
+          ? null
+          : speedTokS(run, profile, dimension),
         reliability: attemptReliability(attempt),
         version,
         hardware,
@@ -492,7 +499,7 @@ function deploymentMetrics(runs: BenchmarkRun[], suite: string, key: string, fil
   const latest = new Map<string, { value: number, hardware: string, profile: string }>()
   const current = currentBenchmarkVersions(runs)
   for (const run of [...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
-    if (run.status !== "completed" || run.scoringIssue || run.sampling === "recommended" || !["ocabra", "api"].includes(run.app) || run.suite !== suite) continue
+    if (run.scoringIssue || run.sampling === "recommended" || !["ocabra", "api"].includes(run.app) || run.suite !== suite) continue
     for (const [profile, result] of Object.entries(run.result)) {
       if (invalidForProfile(run, profile)) continue
       const attempt = latestAttempt(run, profile)

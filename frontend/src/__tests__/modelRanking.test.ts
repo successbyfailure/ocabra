@@ -180,6 +180,20 @@ describe("global benchmark ranking", () => {
 })
 
 describe("notas invalidadas", () => {
+  it("una ejecución que falló por otro modelo conserva las notas válidas", () => {
+    const failed = { ...run("bfcl", "core", "qwen", 0.8), status: "failed" as const }
+    const ranking = buildModelRanking([failed, run("ifeval", "full", "qwen", 0.8), run("corrala", "llm", "qwen", 0.8)], balanced)
+    expect(ranking[0].dimensions).toContain("bfcl")
+  })
+
+  it("con tráfico ajeno que no competía cuenta la nota pero no la velocidad", () => {
+    const busy = run("corrala", "llm", "qwen", 0.8, { speed: 3 })
+    busy.attempts[0] = { ...busy.attempts[0], environment: { ...busy.attempts[0].environment, externalTraffic: { requests: 2, speedReliable: false } } }
+    const row = buildModelRanking([busy, run("ifeval", "full", "qwen", 0.8), run("bfcl", "core", "qwen", 0.8)], balanced)[0]
+    expect(row.dimensions).toContain("corrala")
+    expect(row.speedTokS).toBeNull()
+  })
+
   it("un intento con nota no válida deja paso a la medida válida anterior", () => {
     const valid = { ...run("ifeval", "full", "qwen", 0.8), id: "old", createdAt: "2026-11-20T12:00:00Z" }
     const broken = run("ifeval", "full", "qwen", 0.2)
