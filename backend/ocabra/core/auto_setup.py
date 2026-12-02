@@ -860,7 +860,9 @@ async def plan_placement(
     native = max(MIN_CONTEXT, min(native, MAX_CONTEXT) // GRANULARITY * GRANULARITY)
     base_mode = str(section.get("split_mode") or "")
     mode = base_mode if base_mode in {"layer", "row", "tensor"} else "layer"
-    order = [b.index for b in budgets_list]
+    # In the caller's order: the preset stores preferred_gpus in that order and
+    # tensor_split pairs with it (the budgets come biggest first).
+    order = [int(g) for g in gpus if int(g) in budgets]
     kv_type = _KV_TYPES.get(str(kv), "q8_0")
     base = {
         "parallel_slots": max(1, int(slots)),

@@ -433,4 +433,4 @@ def test_reparto_auto_sin_cpu_no_cabe_y_lo_dice():
 
 def test_reparto_auto_dos_gpus_reparte_por_presupuesto():
     out = _placement(RTX, _Backend(weights=28000, kv_per_1k=5), [0, 1], False, 32768)
-    assert out["fits"] and out["placement"]["tensor_split"] == [22500.0, 11000.0]
+    assert out["fits"] and out["placement"]["tensor_split"] == [11000.0, 22500.0]  # orden de gpus

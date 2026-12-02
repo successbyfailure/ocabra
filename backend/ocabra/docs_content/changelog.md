@@ -16,6 +16,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.171.1 — 2026-12-02
+
+- `POST /ocabra/models/{model_id}/auto-placement` devuelve `tensor_split` en el
+  orden de las `gpus` que mandas (en 0.171.0 iba de mayor a menor memoria y,
+  con las GPUs en otro orden, las proporciones quedaban cruzadas).
+
 ## 0.171.0 — 2026-12-02
 
 - **Todo modelo llama.cpp queda configurado según el hardware al darse de
