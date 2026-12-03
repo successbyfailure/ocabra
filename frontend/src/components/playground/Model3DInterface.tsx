@@ -21,8 +21,8 @@ export function Model3DInterface({ active = true }: { active?: boolean }) {
   const [seed, setSeed] = useState("1234")
   // Por debajo de los de Microsoft (500k/2048): la exportación de la malla va
   // por CPU con la 3090 reservada, y con 500k caras llegó a 25+ min bloqueando
-  // a los modelos de chat de los usuarios (03/12). Se pueden subir en Opciones.
-  const [faces, setFaces] = useState(200_000)
+  // a los modelos de chat de los usuarios (03/12); con 200k, 8,5 min. Se pueden subir en Opciones.
+  const [faces, setFaces] = useState(150_000)
   const [texture, setTexture] = useState(1024)
   const [remesh, setRemesh] = useState(1)
   const [running, setRunning] = useState(false)

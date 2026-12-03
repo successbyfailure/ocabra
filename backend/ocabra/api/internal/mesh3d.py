@@ -123,8 +123,8 @@ async def generate_3d(
     request: Request,
     image: Annotated[UploadFile, File(description="Object photo (PNG/JPEG/WebP); background is removed")],
     seed: Annotated[int, Form()] = 1234,
-    decimation_target: Annotated[int, Form(ge=100_000, le=1_000_000)] = 500_000,
-    texture_size: Annotated[int, Form(ge=1024, le=4096)] = 2048,
+    decimation_target: Annotated[int, Form(ge=100_000, le=1_000_000)] = 150_000,
+    texture_size: Annotated[int, Form(ge=1024, le=4096)] = 1024,
     remesh_band: Annotated[float, Form(ge=1.0, le=4.0)] = 1.0,
     _user: UserContext = Depends(require_role("user")),
 ) -> Response:
@@ -132,13 +132,16 @@ async def generate_3d(
 
     Starts the TRELLIS.2 service if it is stopped (the first call can take a
     few minutes: container start, then the pipeline loads on the GPU) and
-    waits for the generation, usually 1–3 minutes on an RTX 3090.
+    waits for the generation: a few minutes of GPU sampling, then the mesh
+    export on CPU (several minutes, more with more faces).
 
     Args:
         image: The object, ideally centred on a plain background.
         seed: Random seed (same image + seed = same model).
-        decimation_target: Faces of the final mesh (100k–1M, default 500k).
-        texture_size: Texture side in pixels (1024–4096, default 2048).
+        decimation_target: Faces of the final mesh (100k–1M, default 150k).
+            The mesh export runs on CPU and grows with it: 500k took 25+ min,
+            200k about 8.5 min (03/12).
+        texture_size: Texture side in pixels (1024–4096, default 1024).
         remesh_band: Raise it (up to 4) if the mesh comes out with holes.
 
     Returns:

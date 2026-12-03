@@ -16,6 +16,14 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.175.3 — 2026-12-03
+
+- `POST /ocabra/3d/generate`: los valores por defecto pasan a 150k caras
+  (`decimation_target`, antes 500k) y textura de 1024 px (`texture_size`, antes
+  2048). La exportación de la malla va por CPU y crece con las caras: con 500k
+  pasaba de 25 min y con 200k tardó 8,5. **Acción:** si quieres el detalle de
+  antes, mándalos explícitos.
+
 ## 0.175.1 — 2026-12-03
 
 - **`/v1/audio/generate` (música con ACE-Step) volvía a funcionar a medias:

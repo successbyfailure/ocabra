@@ -424,6 +424,13 @@ services:
       # a single GPU (same pattern as acestep/unsloth-studio below) removes
       # the ambiguity entirely — only ever the 3090, always cuda:0.
       NVIDIA_VISIBLE_DEVICES: ${TRELLIS2_NVIDIA_VISIBLE_DEVICES:-1}
+      # ``gpus: all`` (above) overrides NVIDIA_VISIBLE_DEVICES, so the
+      # container still saw both cards and pipeline.cuda() took the 3090 (03/12).
+      # Pin it the ComfyUI way: PCI order + CUDA_VISIBLE_DEVICES from the same
+      # TRELLIS2_PREFERRED_GPU oCabra reads for its VRAM reservation, so the
+      # card it reserves is the card it runs on.
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      CUDA_VISIBLE_DEVICES: ${TRELLIS2_PREFERRED_GPU:-1}
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       IDLE_TIMEOUT_SECONDS: ${TRELLIS2_IDLE_UNLOAD_SECONDS:-300}
       IDLE_CHECK_INTERVAL_SECONDS: 30
