@@ -926,3 +926,40 @@ async def test_el_pod_guarda_cuando_se_pidio_y_cuando_se_lanzo(hub):
     launched = await _node(fm, req["cloudNodeId"])
     assert launched["timeline"]["requested_at"] and launched["timeline"]["request_attempts"] == 1
     assert launched["durations"]["wait_s"] is not None
+
+
+@requires_db
+async def test_training_pods_are_not_orphans_while_the_job_runs(hub):
+    """03/12: el pod de un entrenamiento salía como huérfano (y terminarlo lo mataba)."""
+    import sqlalchemy as sa
+
+    from ocabra.db.training import TrainingJob
+
+    fm, fake = hub
+    fake.pods["train"] = PodInfo(
+        pod_id="train", name="ocabra-training-12345678", status="running", cost_per_hr=0.59
+    )
+    async with AsyncSessionLocal() as session:
+        job = TrainingJob(
+            name="t", base_model="unsloth/x", target="pod", status="running", pod_id="train"
+        )
+        session.add(job)
+        await session.commit()
+        job_id = job.id
+    try:
+        await fm.cloud.reconcile()
+        assert "train" not in [o["pod_id"] for o in fm.cloud.orphans]
+        with pytest.raises(CloudError):
+            await fm.cloud.terminate_orphan("train")
+        # Terminado el trabajo, un pod que siga vivo sí es huérfano.
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                sa.update(TrainingJob).where(TrainingJob.id == job_id).values(status="completed")
+            )
+            await session.commit()
+        await fm.cloud.reconcile()
+        assert "train" in [o["pod_id"] for o in fm.cloud.orphans]
+    finally:
+        async with AsyncSessionLocal() as session:
+            await session.execute(sa.delete(TrainingJob).where(TrainingJob.id == job_id))
+            await session.commit()

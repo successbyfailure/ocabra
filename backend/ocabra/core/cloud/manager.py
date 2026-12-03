@@ -960,6 +960,32 @@ class CloudNodeManager:
         logger.info("cloud_node_terminated", node=out["name"], reason=reason)
         return out
 
+    async def _training_pod_ids(self) -> set[str]:
+        """Pods de entrenamientos en marcha (página Entrenamiento).
+
+        También se llaman ``ocabra-…`` pero no son nodos: sin esto salían como
+        huérfanos, y terminarlos desde ahí mataba el entrenamiento. Uno que ya
+        terminó y sigue vivo sí es huérfano.
+        """
+        import sqlalchemy as sa
+
+        from ocabra.core.training_manager import ACTIVE
+        from ocabra.db.training import TrainingJob
+
+        try:
+            async with self.fm.session_factory() as session:
+                rows = await session.execute(
+                    sa.select(TrainingJob.pod_id).where(
+                        TrainingJob.target == "pod",
+                        TrainingJob.status.in_(ACTIVE),
+                        TrainingJob.pod_id.is_not(None),
+                    )
+                )
+                return {pod_id for (pod_id,) in rows if pod_id}
+        except Exception as exc:  # noqa: BLE001 — sin la tabla (BD vieja) no hay entrenamientos
+            logger.warning("cloud_training_pods_unavailable", error=str(exc))
+            return set()
+
     async def terminate_orphan(self, pod_id: str, provider: str = "runpod") -> None:
         if not any(o["pod_id"] == pod_id for o in self.orphans):
             raise CloudError("Ese pod no figura como huérfano", 404)
@@ -1002,7 +1028,7 @@ class CloudNodeManager:
                 await client.aclose()
             self.last_reconcile_at = time.time()
             by_id = {p.pod_id: p for p in pods}
-            tracked = {r.provider_pod_id for r in live}
+            tracked = {r.provider_pod_id for r in live} | await self._training_pod_ids()
             # Orphans: ours by name, unknown to the DB (live rows only: a
             # terminated row whose pod still exists is also an orphan).
             self.orphans = [

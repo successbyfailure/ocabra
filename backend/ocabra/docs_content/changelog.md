@@ -16,6 +16,14 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.172.7 — 2026-12-03
+
+- **Federación → Nube: los pods de entrenamiento ya no salen como «huérfanos».**
+  Se llaman `ocabra-…` como los nodos y el vigilante los listaba como pods sin
+  seguimiento (y desde ahí se podían terminar, matando el entrenamiento). Mientras
+  su trabajo está en marcha cuentan como seguidos; si el trabajo acabó y el pod
+  sigue vivo, sí aparece como huérfano.
+
 ## 0.172.6 — 2026-12-03
 
 - **Entrenamientos: checkpoints en el hub y reanudar.** Cada 200 pasos (por
