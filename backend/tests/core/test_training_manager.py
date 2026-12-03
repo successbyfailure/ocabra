@@ -305,3 +305,12 @@ def test_checkpoint_para_reanudar(tmp_path: Path):
     job = _job(params={"resume": {"job": "x", "step": 400, "path": str(src)}})
     assert tm.build_job_file(job)["resume_from"] == "out/checkpoints/checkpoint-400"
     assert "resume_from" not in tm.build_job_file(_job())
+
+
+def test_no_se_entrena_el_bloque_de_pensamiento_vacio():
+    """03/12: entrenado, el modelo aprendía a escribir <|channel>thought<channel|> y servido lo repetía en bucle."""
+    train = _train_module()
+    # <|turn>(105) model(4368) \n(107) <|channel>(100) thought(45518) \n(107) <channel|>(101) Hola(21529) <turn|>(106)
+    ids = [105, 4368, 107, 100, 45518, 107, 101, 21529, 106]
+    labels = [-100, -100, -100, 100, 45518, 107, 101, 21529, 106]
+    assert train.mask_inclusive(ids, labels, 100, 101) == [-100] * 7 + [21529, 106]

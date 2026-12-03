@@ -170,14 +170,45 @@ def mask_spans(input_ids: list[int], labels: list[int], start_id: int, end_id: i
     return out
 
 
+def mask_inclusive(
+    input_ids: list[int], labels: list[int], start_id: int, end_id: int
+) -> list[int]:
+    """Quita del aprendizaje los bloques ``start_id … end_id``, ambos incluidos.
+
+    Para el canal de pensamiento de Gemma 4: la plantilla de Unsloth pone un
+    bloque vacío (``<|channel>thought\n<channel|>``) al principio de cada turno
+    del modelo, y el servidor (llama.cpp) ya lo mete en el prompt cuando no se
+    pide razonar. Si se entrena, el modelo aprende a escribirlo él y, servido,
+    lo repite en bucle (``<|channel>thought<|channel>thought…``) y sale basura:
+    pasó con el primer LoRA de gemma4:12b (03/12).
+    """
+    out = list(labels)
+    inside = False
+    for i, token in enumerate(input_ids):
+        if token == start_id:
+            inside = True
+        if inside:
+            out[i] = -100
+            if token == end_id:
+                inside = False
+    return out
+
+
 def mask_tool_responses(trainer: Any, tokenizer: Any) -> int:
     """Aplica :func:`mask_spans` a los datasets del trainer; devuelve los ejemplos tocados."""
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
     start = text_tokenizer.convert_tokens_to_ids("<|tool_response>")
     end = text_tokenizer.convert_tokens_to_ids("<tool_response|>")
+    channel_start = text_tokenizer.convert_tokens_to_ids("<|channel>")
+    channel_end = text_tokenizer.convert_tokens_to_ids("<channel|>")
     unk = getattr(text_tokenizer, "unk_token_id", None)
     if not isinstance(start, int) or not isinstance(end, int) or unk in (start, end):
         return 0
+    channel = (
+        isinstance(channel_start, int)
+        and isinstance(channel_end, int)
+        and unk not in (channel_start, channel_end)
+    )
     touched = 0
     for attr in ("train_dataset", "eval_dataset"):
         dataset = getattr(trainer, attr, None)
@@ -185,7 +216,10 @@ def mask_tool_responses(trainer: Any, tokenizer: Any) -> int:
             continue
 
         def fix(row: dict) -> dict:
-            return {"labels": mask_spans(row["input_ids"], row["labels"], start, end)}
+            labels = mask_spans(row["input_ids"], row["labels"], start, end)
+            if channel:
+                labels = mask_inclusive(row["input_ids"], labels, channel_start, channel_end)
+            return {"labels": labels}
 
         setattr(trainer, attr, dataset.map(fix))
         touched += len(dataset)

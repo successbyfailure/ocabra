@@ -16,6 +16,16 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.175.5 — 2026-12-03
+
+- **Entrenamientos con Gemma 4: no se entrena el bloque de pensamiento vacío.**
+  La plantilla de Unsloth pone `<|channel>thought<channel|>` al principio de cada
+  turno del modelo y el servidor ya lo mete en el prompt cuando no se pide
+  razonar; entrenado, el LoRA aprendía a escribirlo y, servido, lo repetía en
+  bucle y producía basura (el primer LoRA de gemma4:12b bajó de 0,93 a 0,39 en
+  `ocabra/capacidades`). Ahora ese bloque queda fuera del aprendizaje, igual
+  que las respuestas de las herramientas.
+
 ## 0.175.4 — 2026-12-03
 
 - **Benchmarks en pod de perfiles con un LoRA entrenado en oCabra.** Hasta ahora
