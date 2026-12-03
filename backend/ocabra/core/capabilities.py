@@ -192,3 +192,50 @@ def declared_capabilities(state: ModelState) -> BackendCapabilities:
         caps.context_per_request = caps.context_length
 
     return caps
+
+
+_LLAMA_FAMILY = {"llama_cpp", "llamacpp_mks", "bitnet"}
+_ENCODER_NAME_TOKENS = ("embed", "bge", "e5", "rerank", "re-rank", "cross-encoder")
+
+
+def heal_cached_capabilities(state: ModelState, cached: BackendCapabilities) -> BackendCapabilities:
+    """Fix an «encoder only» cache for a llama.cpp model that is a chat model.
+
+    The capabilities cached in Redis survive restarts and only change when the
+    model loads again. 0.166.1–0.168.1 read «e5» in a derived worker's hash as
+    an embeddings model and cached ``embeddings: true, chat: false`` for
+    bonsai-2:9b in Mapache (01/12); 0.168.2 fixed the reading, but the base
+    never loaded again and kept the cache, so the editor showed it as an
+    encoder (no context, no rungs) on 03/12.
+
+    llama.cpp encoders always say so in their config (``embedding``,
+    ``reranking`` or ``pooling``) or in their name; without either, an
+    encoder-only cache is that bug and the model is a chat model.
+    """
+    if (state.backend_type or "").strip().lower() not in _LLAMA_FAMILY:
+        return cached
+    if cached.chat or not (cached.embeddings or cached.rerank or cached.pooling):
+        return cached
+    extra = state.extra_config if isinstance(state.extra_config, dict) else {}
+    for section_name in ("llama_cpp", "bitnet"):
+        section = extra.get(section_name)
+        if isinstance(section, dict) and any(
+            section.get(k) for k in ("embedding", "embeddings", "reranking", "pooling")
+        ):
+            return cached
+    from ocabra.core.model_ids import strip_worker_suffix
+
+    name = strip_worker_suffix(f"{state.backend_model_id or state.model_id or ''}").lower()
+    if any(token in name for token in _ENCODER_NAME_TOKENS):
+        return cached
+    healed = cached.to_dict()
+    healed.update(
+        chat=True,
+        completion=True,
+        streaming=True,
+        embeddings=False,
+        pooling=False,
+        rerank=False,
+        score=False,
+    )
+    return BackendCapabilities.from_dict(healed)

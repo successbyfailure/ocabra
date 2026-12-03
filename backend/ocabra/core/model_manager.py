@@ -32,6 +32,7 @@ from ocabra.core.capabilities import (
     capabilities_populated,
     configured_reasoning_default,  # noqa: F401 - re-exported for backward compatibility
     declared_capabilities,
+    heal_cached_capabilities,
     resolve_context_length_fallback,
 )
 from ocabra.core.config_keys import normalize_case
@@ -2425,7 +2426,7 @@ class ModelManager:
             ):
                 restored = BackendCapabilities.from_dict(payload.get("capabilities"))
                 if capabilities_populated(restored):
-                    state.capabilities = restored
+                    state.capabilities = heal_cached_capabilities(state, restored)
 
     async def _share_capabilities_with_base(self, state: ModelState) -> None:
         """Copy a derived worker's live capability flags to its base model.

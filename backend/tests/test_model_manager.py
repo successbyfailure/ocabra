@@ -946,6 +946,25 @@ async def test_hydrate_last_request_at_from_redis_restores_timestamp(model_manag
 
 
 @pytest.mark.asyncio
+async def test_hydrate_heals_encoder_cache_of_a_llama_chat_model(model_manager):
+    """bonsai-2:9b en Mapache (03/12): la caché del bug «e5» lo dejaba como
+    modelo de embeddings para siempre, y el editor sin contexto ni peldaños."""
+    from ocabra.backends.base import BackendCapabilities
+
+    state = await add_test_model(model_manager, "llamacpp_mks/bonsai-2:9b")
+    state.backend_type = "llamacpp_mks"
+    state.backend_model_id = "bonsai-2:9b"
+    state.extra_config = {"llama_cpp": {"ctx_size": 262144}}
+    state.capabilities = BackendCapabilities()
+    cached = {"capabilities": {"chat": False, "completion": True, "embeddings": True}}
+
+    with patch("ocabra.core.model_manager.get_key", new=AsyncMock(return_value=cached)):
+        await model_manager._hydrate_last_request_at_from_redis()
+
+    assert state.capabilities.chat and not state.capabilities.embeddings
+
+
+@pytest.mark.asyncio
 async def test_load_passes_model_extra_config_to_backend():
     wp = WorkerPool()
     backend = _PortRequiredBackend()

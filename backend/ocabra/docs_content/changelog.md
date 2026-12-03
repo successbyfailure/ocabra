@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.172.4 — 2026-12-03
+
+- **Un modelo de chat de llama.cpp ya no queda anunciado como modelo de
+  embeddings por una caché vieja.** Entre la 0.166.1 y la 0.168.1, un hash del
+  worker que contenía «e5» hacía pasar un modelo de chat por uno de embeddings
+  (`chat: false`, `embeddings: true`), y esas capacidades se guardaban como
+  «última conocida». La 0.168.2 arregló la detección, pero si el modelo no se
+  volvía a cargar seguía apareciendo así en `/v1/models` y en el editor
+  (bonsai-2:9b). Ahora, al arrancar, se corrige la caché de cualquier modelo
+  llama.cpp que no esté configurado como encoder ni lo indique su nombre.
+
 ## 0.172.3 — 2026-12-03
 
 - **Entrenamientos en pod: el token de Hugging Face del hub solo vive en
