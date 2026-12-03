@@ -349,11 +349,11 @@ GGUF/safetensors, model arena y export a GGUF + 16-bit safetensors.
 
 ### Pendiente
 
-- **Validación e2e**: levantar `docker compose --profile services up -d unsloth-studio`, hacer un fine-tune corto LoRA sobre un modelo pequeño (Llama 3.2 1B / Qwen 0.5B), exportar GGUF y comprobar que el scanner local lo recoge.
+- ~~**Validación e2e**~~: hecha el 27/11 con Gemma 4 E2B (Unsloth → LoRA GGUF → perfil `llama_cpp.lora`, canario 0/19 → 13/19) y el 03/12 con gemma-4 26B en pod (entrena; el LoRA de los expertos MoE no convierte a GGUF).
 - **Hot-import del adapter** desde Studio a vLLM sin reiniciar workers (depende de soporte vLLM para LoRA dinámicos — ya existe en versiones recientes).
 - **Exposición opcional del puerto 8000** de Studio (endpoint OpenAI-compat interno) como backend de inferencia adicional para servir adapters sin re-cargar.
 - **Watcher sobre `unsloth/exports/`** que auto-registre los GGUF/safetensors resultantes en el inventario de modelos.
-- **Job tracking en oCabra**: panel mínimo en frontend que muestre training jobs activos leyendo de Studio (vía Jupyter API) o sólo enlaces directos a la UI — decidir tras validación e2e.
+- ~~**Job tracking en oCabra**~~: sustituido por entrenamientos gestionados propios (página **Entrenamiento**: datasets por receta, trabajos en GPU local o pod de RunPod, perfil LoRA al acabar). Ver `docs/tasks/training-plan.md` y `docs/training/DATASETS.md`. Studio sigue como servicio interactivo aparte.
 
 ---
 
@@ -884,7 +884,7 @@ Pendiente:
 [✅ Hecho]  Bloque 13 — Observabilidad de potencia + stats ampliadas
 [✅ Hecho]  Bloque 14 — OpenAI Batches + Files API + ACL de modelos
 [✅ Hecho]    Bloque 15 — Backends Modulares (OCI en v0.88.0, ver backend-distribution-plan)
-[🚧 En curso] Bloque 16 — Unsloth Studio (cableado completo; pendiente validación e2e y watcher de exports)
+[🚧 En curso] Bloque 16 — Unsloth Studio + entrenamientos gestionados (página Entrenamiento; pendiente LoRA MoE a GGUF y watcher de exports)
 [✅ Hecho]    Bloque 17 — llama.cpp loader parity (4 sprints; pendiente wiring scanner→DB del tokenizer fingerprint)
 [✅ Hecho]    Bloque 18 — Fiabilidad de peticiones y backends ternarios
 [✅ Hecho]    Bloque 19 — Observabilidad atribuible de OpenAI Realtime

@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.171.3"
+APP_VERSION = "0.172.0"
 
 
 class Settings(BaseSettings):
@@ -720,6 +720,17 @@ class Settings(BaseSettings):
     # -1 = esperar indefinidamente a que el training/generación activo termine
     # (capado a 30 s sólo para evicciones por presión de VRAM).
     unsloth_generation_grace_period_s: int = -1
+
+    # Entrenamientos LoRA/QLoRA gestionados (docs/tasks/training-plan.md).
+    # Datasets y trabajos viven en training_data_dir (./data/training en el
+    # host). La imagen es la de Unsloth: local la lanza docker-agent en una GPU
+    # del hub; en un pod, la misma imagen arranca pod_runner.py.
+    training_data_dir: str = "/data/training"
+    training_image: str = "unsloth/unsloth:v0.1.924-beta"
+    # Tope de horas de un pod de entrenamiento: pasado, el vigilante lo termina
+    # aunque no haya avisado del final (que no se quede facturando).
+    training_pod_max_hours: float = 12.0
+    training_pod_disk_gb: int = 200
 
     # Docker Compose project directory (for `docker compose up -d <service>`)
     compose_project_dir: str = "/opt/ocabra"

@@ -732,3 +732,17 @@ async def _startup(app: FastAPI, teardown: _Teardown) -> None:
     teardown.push("benchmark_manager", benchmark_manager.stop)
     app.state.benchmark_manager = benchmark_manager
     logger.info("benchmark_manager_ready")
+
+    # Entrenamientos LoRA/QLoRA (local con docker-agent o en pods de RunPod).
+    # Sin carpeta de datos escribible no se ofrece, pero no impide arrancar.
+    from ocabra.core.training_manager import TrainingManager
+
+    training_manager = TrainingManager(app)
+    try:
+        await training_manager.start()
+    except OSError as exc:
+        logger.warning("training_manager_unavailable", error=str(exc))
+    else:
+        teardown.push("training_manager", training_manager.stop)
+        app.state.training_manager = training_manager
+        logger.info("training_manager_ready")

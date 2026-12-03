@@ -1,0 +1,130 @@
+// Entrenamientos LoRA/QLoRA (página Entrenamiento, /ocabra/training/*).
+
+export type TrainingDatasetStatus = "draft" | "building" | "ready" | "failed" | "cancelled"
+export type TrainingJobStatus =
+  | "queued"
+  | "launching"
+  | "running"
+  | "uploading"
+  | "completed"
+  | "failed"
+  | "cancelled"
+
+export interface TrainingDataset {
+  id: string
+  name: string
+  description: string | null
+  recipe: Record<string, unknown>
+  status: TrainingDatasetStatus
+  /** Lo que escribe build_mix.py en stats.json (por fuente y categoría). */
+  stats: Record<string, unknown> | null
+  progress: Record<string, unknown> | null
+  trainExamples: number | null
+  evalExamples: number | null
+  error: string | null
+  createdAt: string | null
+  builtAt: string | null
+}
+
+export interface TrainingLoraParams {
+  r?: number
+  alpha?: number
+  dropout?: number
+  mlp?: boolean
+  load_in_4bit?: boolean
+  /** MoE: false = sin LoRA en los expertos (convertible a GGUF). */
+  experts?: boolean
+}
+
+export interface TrainingTrainParams {
+  epochs?: number
+  max_steps?: number
+  learning_rate?: number
+  batch_size?: number
+  grad_accum?: number
+  max_seq_len?: number
+  warmup_ratio?: number
+  scheduler?: string
+  eval_steps?: number
+  logging_steps?: number
+  seed?: number
+}
+
+export interface TrainingParams {
+  chat_template?: string
+  lora?: TrainingLoraParams
+  train?: TrainingTrainParams
+  gguf?: { convert?: boolean; base_model_id?: string }
+}
+
+export interface TrainingTargetSpec {
+  gpu?: number
+  gpu_type_id?: string
+  gpu_count?: number
+  cloud?: "SECURE" | "COMMUNITY"
+  disk_gb?: number
+  max_hours?: number
+}
+
+export interface TrainingJob {
+  id: string
+  name: string
+  datasetId: string | null
+  baseModel: string
+  servedModelId: string | null
+  params: TrainingParams
+  target: "local" | "pod"
+  targetSpec: TrainingTargetSpec
+  status: TrainingJobStatus
+  phase: string | null
+  progress: {
+    step?: number
+    total_steps?: number
+    loss?: number
+    eval_loss?: number
+    learning_rate?: number
+    epoch?: number
+    vram_gib?: number
+  } | null
+  curve: { loss?: [number, number][]; eval_loss?: [number, number][] } | null
+  report: Record<string, unknown> | null
+  artifacts: { gguf?: string; gguf_mb?: number; adapter?: string } | null
+  profileId: string | null
+  podId: string | null
+  costPerHr: number | null
+  error: string | null
+  createdAt: string | null
+  startedAt: string | null
+  finishedAt: string | null
+}
+
+export interface TrainingBaseModel {
+  served_model_id: string
+  base_model: string
+  chat_template: string
+  lora?: TrainingLoraParams
+  notes?: string
+}
+
+export interface TrainingOptions {
+  gpus: { index: number; name: string; totalVramMb: number; freeVramMb: number }[]
+  baseModels: TrainingBaseModel[]
+  defaults: TrainingParams
+  image: string
+  pods: { available: boolean; reason: string | null }
+}
+
+export interface TrainingRecipe {
+  key: string
+  recipe: Record<string, unknown>
+}
+
+export interface TrainingJobCreate {
+  name: string
+  dataset_id: string
+  base_model: string
+  served_model_id?: string | null
+  params: TrainingParams
+  target: "local" | "pod"
+  target_spec: TrainingTargetSpec
+}

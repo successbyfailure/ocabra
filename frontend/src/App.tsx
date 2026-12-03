@@ -29,6 +29,7 @@ const Routers = lazy(() => import("@/pages/Routers").then((m) => ({ default: m.R
 const Services = lazy(() => import("@/pages/Services").then((m) => ({ default: m.Services })))
 const Batches = lazy(() => import("@/pages/Batches").then((m) => ({ default: m.Batches })))
 const Benchmarks = lazy(() => import("@/pages/Benchmarks").then((m) => ({ default: m.Benchmarks })))
+const Training = lazy(() => import("@/pages/Training").then((m) => ({ default: m.Training })))
 const Federation = lazy(() => import("@/pages/Federation").then((m) => ({ default: m.Federation })))
 
 function RouteFallback() {
@@ -82,6 +83,14 @@ export default function App() {
                     element={
                       <ProtectedRoute minRole="model_manager">
                         <Benchmarks />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/training"
+                    element={
+                      <ProtectedRoute minRole="model_manager">
+                        <Training />
                       </ProtectedRoute>
                     }
                   />

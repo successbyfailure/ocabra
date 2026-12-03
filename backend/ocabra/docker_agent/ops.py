@@ -337,7 +337,9 @@ def _trtllm_job(args: dict[str, Any]) -> SimpleNamespace:
     )
 
 
-async def _attached_container(argv: list[str], name: str) -> AsyncIterator[str]:
+async def _attached_container(
+    argv: list[str], name: str, *, env: dict[str, str] | None = None
+) -> AsyncIterator[str]:
     """Run ``docker run`` attached under ``--name name``, yielding its output.
 
     The last item is ``EXIT_MARKER<code>``. When the consumer stops early (the
@@ -350,7 +352,12 @@ async def _attached_container(argv: list[str], name: str) -> AsyncIterator[str]:
     argv = [*argv[:3], "--name", name, *argv[3:]]
     await _exec(["docker", "rm", "-f", name], timeout=30)  # a leftover from a crash
     proc = await asyncio.create_subprocess_exec(
-        *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+        *argv,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        # Secrets go by environment (``-e NAME`` without a value in argv), never
+        # in the command line, which ``ps`` and ``docker inspect`` show.
+        env={**os.environ, **env} if env else None,
     )
     assert proc.stdout is not None
     try:
@@ -531,6 +538,105 @@ async def _trtllm_kill_orphans(args: dict[str, Any]) -> dict[str, Any]:
 
 EXIT_MARKER = "\x00exit:"
 
+# ── Training (LoRA/QLoRA with Unsloth) ───────────────────────────────────────
+
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_TRAINING_KINDS = {
+    # kind: (subfolder, script and arguments inside the container, needs a GPU)
+    "job": ("jobs", ["/work/train.py", "--job", "/work/job.json"], True),
+    "dataset": ("datasets", ["/work/build_mix.py", "--recipe", "/work/recipe.json",
+                             "--out", "/work/out"], False),
+}  # fmt: skip
+
+
+async def _api_mount_source(destination: str) -> str:
+    """Host path of the api's mount at ``destination`` (``/data/training``).
+
+    The training container runs beside the api, not inside it: it needs the
+    host path of the folder the api wrote, which only the api's own mounts know.
+    """
+    api = await _api_container()
+    if not api:
+        raise OpError("api container not found")
+    found = await _exec(["docker", "inspect", api])
+    try:
+        mounts = json.loads(found["stdout"])[0].get("Mounts") or []
+    except (ValueError, IndexError) as exc:
+        raise OpError("cannot inspect the api container") from exc
+    source = _mount_source(mounts, destination)
+    if source is None:
+        raise OpError(f"the api has no mount at {destination}")
+    return source
+
+
+def _mount_source(mounts: list[dict[str, Any]], destination: str) -> str | None:
+    wanted = os.path.normpath(destination)
+    for mount in mounts:
+        source = mount.get("Source") or ""
+        if os.path.normpath(mount.get("Destination") or "") == wanted and source.startswith("/"):
+            return source
+    return None
+
+
+def _training_argv(kind: str, ident: str, gpu: int | None, host_root: str) -> list[str]:
+    folder, script, needs_gpu = _TRAINING_KINDS[kind]
+    uid = os.environ.get("OCABRA_UID", "1000")
+    gid = os.environ.get("OCABRA_GID", "1000")
+    argv = [
+        "docker", "run", "--rm", "--ipc=host",
+        "-u", f"{uid}:{gid}",
+        "-w", "/work",
+        "-e", "HOME=/work/.home",
+        "-e", "HF_HOME=/cache/hf",
+        "-e", "TRITON_CACHE_DIR=/work/.home/.triton",
+        "-e", "CUDA_DEVICE_ORDER=PCI_BUS_ID",
+        "-e", "PYTHONUNBUFFERED=1",
+        # tqdm rewrites one line with \r and never ends it: past 64 KB the
+        # agent's line reader fails. Progress comes as @@ events instead.
+        "-e", "TQDM_DISABLE=1",
+        "-e", "HF_HUB_DISABLE_PROGRESS_BARS=1",
+        "-e", "HF_DATASETS_DISABLE_PROGRESS_BARS=1",
+        "-v", f"{host_root}/{folder}/{ident}:/work",
+        "-v", f"{host_root}/cache:/cache",
+    ]  # fmt: skip
+    if settings.hf_token:
+        argv += ["-e", "HF_TOKEN"]
+    if needs_gpu:
+        argv += ["--gpus", f"device={gpu}"]
+    else:
+        argv += ["-e", "CUDA_VISIBLE_DEVICES="]
+    return [*argv, "--entrypoint", "python3", settings.training_image, "-u", *script]
+
+
+async def _training_run(args: dict[str, Any]) -> AsyncIterator[str]:
+    """Run a training job or a dataset build in the Unsloth image.
+
+    Only the job's (or dataset's) own folder under the api's training mount and
+    the shared download cache are mounted; the image comes from the settings
+    and the script is fixed by ``kind``. A job gets exactly the GPU the api
+    reserved for it; a dataset build gets none.
+    """
+    kind = args.get("kind")
+    if kind not in _TRAINING_KINDS:
+        raise OpError(f"'kind' must be one of {sorted(_TRAINING_KINDS)}")
+    ident = _str(args, "id")
+    if not _UUID.match(ident):
+        raise OpError("'id' must be a UUID")
+    gpu = args.get("gpu")
+    if _TRAINING_KINDS[kind][2]:
+        if not isinstance(gpu, int) or isinstance(gpu, bool) or not 0 <= gpu < 64:
+            raise OpError("'gpu' must be a GPU index")
+    else:
+        gpu = None
+    host_root = await _api_mount_source(settings.training_data_dir)
+    argv = _training_argv(kind, ident, gpu, host_root)
+    env_token = {"HF_TOKEN": settings.hf_token} if settings.hf_token else {}
+    async for line in _attached_container(
+        argv, f"ocabra-training-{kind}-{ident[:8]}", env=env_token
+    ):
+        yield line
+
+
 OPERATIONS: dict[str, Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = {
     "container.inspect": _container_inspect,
     "container.stats": _container_stats,
@@ -552,6 +658,7 @@ OPERATIONS: dict[str, Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = {
 }
 
 STREAM_OPERATIONS: dict[str, Callable[[dict[str, Any]], AsyncIterator[str]]] = {
+    "training.run": _training_run,
     "trtllm.phase": _trtllm_phase,
     "trtllm.serve": _trtllm_serve,
 }

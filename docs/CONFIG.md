@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 385 variables, pero una instalación solo necesita las de la
+oCabra lee 389 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -531,6 +531,10 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `UNSLOTH_STUDIO_PORT` | `8889` | .env (avanzado; casi nunca hace falta) | Unsloth Studio (entrenamiento, chat y exportación a GGUF). Por defecto no se libera nunca por inactividad y se espera indefinidamente a que termine. |
 | `UNSLOTH_NVIDIA_VISIBLE_DEVICES` | `1` | .env (avanzado; casi nunca hace falta) | Unsloth Studio (entrenamiento, chat y exportación a GGUF). Por defecto no se libera nunca por inactividad y se espera indefinidamente a que termine. |
 | `UNSLOTH_JUPYTER_PASSWORD` | — | .env (avanzado; casi nunca hace falta) | Contraseña de Jupyter. Vacía = "ocabra": cámbiala si publicas el puerto. |
+| `TRAINING_DATA_DIR` | `/data/training` | .env (avanzado; casi nunca hace falta) | Entrenamientos gestionados (página Entrenamiento): datasets y trabajos en TRAINING_DATA_DIR; imagen de Unsloth con la que se entrena en local y en pods; tope de horas y disco de un pod de entrenamiento. |
+| `TRAINING_IMAGE` | `unsloth/unsloth:v0.1.924-beta` | .env (avanzado; casi nunca hace falta) | Entrenamientos gestionados (página Entrenamiento): datasets y trabajos en TRAINING_DATA_DIR; imagen de Unsloth con la que se entrena en local y en pods; tope de horas y disco de un pod de entrenamiento. |
+| `TRAINING_POD_MAX_HOURS` | `12` | .env (avanzado; casi nunca hace falta) | Entrenamientos gestionados (página Entrenamiento): datasets y trabajos en TRAINING_DATA_DIR; imagen de Unsloth con la que se entrena en local y en pods; tope de horas y disco de un pod de entrenamiento. |
+| `TRAINING_POD_DISK_GB` | `200` | .env (avanzado; casi nunca hace falta) | Entrenamientos gestionados (página Entrenamiento): datasets y trabajos en TRAINING_DATA_DIR; imagen de Unsloth con la que se entrena en local y en pods; tope de horas y disco de un pod de entrenamiento. |
 | `GATEWAY_PORT` | `9000` | .env (avanzado; casi nunca hace falta) | Gateway de servicios: puerto del host, URL pública del directorio de servicios y tiempos de arranque / aviso de actividad. |
 | `DIRECTORY_UI_URL` | — | .env (avanzado; casi nunca hace falta) | Gateway de servicios: puerto del host, URL pública del directorio de servicios y tiempos de arranque / aviso de actividad. |
 | `GATEWAY_STARTUP_TIMEOUT_S` | `180` | .env (avanzado; casi nunca hace falta) | Gateway de servicios: puerto del host, URL pública del directorio de servicios y tiempos de arranque / aviso de actividad. |

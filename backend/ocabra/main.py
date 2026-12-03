@@ -306,6 +306,7 @@ from ocabra.api.internal.estimate import router as estimate_router  # noqa: E402
 from ocabra.api.internal.groups import router as groups_router  # noqa: E402
 from ocabra.api.internal.sessions import router as sessions_router  # noqa: E402
 from ocabra.api.internal.stats import router as stats_router  # noqa: E402
+from ocabra.api.internal.training import router as training_router  # noqa: E402
 from ocabra.api.internal.trtllm import router as trtllm_router  # noqa: E402
 from ocabra.api.internal.users import router as users_router  # noqa: E402
 from ocabra.api.metrics import router as metrics_router  # noqa: E402
@@ -316,6 +317,7 @@ app.include_router(stats_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(trtllm_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(auth_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(benchmarks_router, prefix="/ocabra", include_in_schema=False)
+app.include_router(training_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(users_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(groups_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(estimate_router, prefix="/ocabra", include_in_schema=False)

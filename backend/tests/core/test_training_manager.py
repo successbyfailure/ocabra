@@ -1,0 +1,156 @@
+"""Entrenamientos: eventos del entrenador, job.json, artefactos y la operación de docker-agent."""
+
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+
+import pytest
+
+from ocabra.core import training_manager as tm
+from ocabra.db.training import TrainingDataset, TrainingJob
+
+
+def _job(**kw) -> TrainingJob:
+    job = TrainingJob(
+        id=uuid.UUID("12345678-1234-1234-1234-123456789abc"),
+        name="gemma 12b · tool calling v1",
+        base_model="unsloth/gemma-4-12b-it",
+        served_model_id="llamacpp_mks/gemma4:12b",
+        params={"lora": {"r": 32}, "train": {"epochs": 2}},
+        target="local",
+        target_spec={"gpu": 1},
+        status="launching",
+    )
+    for key, value in kw.items():
+        setattr(job, key, value)
+    return job
+
+
+def test_eventos_del_entrenador_y_del_constructor():
+    assert tm.parse_event('@@ {"event": "phase", "phase": "training"}') == {
+        "event": "phase",
+        "phase": "training",
+    }
+    assert tm.parse_event('{"event": "progress", "done": 3}') == {"event": "progress", "done": 3}
+    assert tm.parse_event("Unsloth: Will patch your computer") is None
+    assert tm.parse_event("@@ {roto") is None
+    assert tm.parse_event('{"sin": "evento"}') is None
+
+
+def test_progreso_curva_informe_y_error():
+    job = _job()
+    tm.apply_job_event(job, {"event": "phase", "phase": "training", "total_steps": 500})
+    assert job.status == "running" and job.phase == "training"
+    assert job.progress == {"total_steps": 500}
+    tm.apply_job_event(
+        job, {"event": "progress", "step": 10, "total_steps": 500, "loss": 1.2345678}
+    )
+    tm.apply_job_event(job, {"event": "progress", "step": 200, "eval_loss": 0.9})
+    assert job.progress["step"] == 200 and job.progress["loss"] == 1.2345678
+    assert job.curve == {"loss": [[10, 1.23457]], "eval_loss": [[200, 0.9]]}
+    tm.apply_job_event(job, {"event": "metric", "peak_vram_gib": 18.7})
+    tm.apply_job_event(job, {"event": "done", "report": {"train_loss": 0.4}})
+    assert job.report == {"peak_vram_gib": 18.7, "train_loss": 0.4}
+    tm.apply_job_event(job, {"event": "error", "message": "CUDA out of memory"})
+    assert job.error == "CUDA out of memory"
+
+
+def test_la_curva_no_crece_sin_limite():
+    points = [[i, 1.0] for i in range(3000)]
+    thinned = tm.thin(points, 2000)
+    assert len(thinned) <= 2250 and thinned[-1] == [2999, 1.0]
+    assert tm.thin(points[:10], 2000) == points[:10]
+
+
+def test_dataset_progreso_y_estadisticas():
+    dataset = TrainingDataset(name="x", recipe={})
+    tm.apply_dataset_event(dataset, {"event": "progress", "phase": "download", "done": 10})
+    assert dataset.progress == {"phase": "download", "done": 10}
+    tm.apply_dataset_event(dataset, {"event": "done", "stats": {"total": 5}})
+    assert dataset.stats == {"total": 5}
+
+
+def test_job_json_para_el_entrenador():
+    data = tm.build_job_file(_job())
+    assert data["base_model"] == "unsloth/gemma-4-12b-it"
+    assert data["name"] == "gemma-12b-tool-calling-v1"
+    assert data["chat_template"] == "gemma-4" and data["lora"] == {"r": 32}
+    assert data["gguf"] == {"convert": True}
+    assert data["dataset"] == {"train": "data/train.jsonl", "eval": "data/eval.jsonl"}
+
+
+def test_artefactos_que_puede_subir_un_pod():
+    for ok in (
+        "report.json",
+        "gemma-12b-lora-f16.gguf",
+        "lora/adapter_model.safetensors",
+        "lora/adapter_config.json",
+    ):
+        assert tm.ARTIFACT_RE.match(ok)
+    for bad in ("../job.json", "lora/../../x.gguf", "out/x.gguf", "train.py", "a b.gguf"):
+        assert not tm.ARTIFACT_RE.match(bad)
+
+
+def test_artefacto_por_trozos(tmp_path: Path):
+    path = tmp_path / "x.gguf.part"
+    tm._write_at(path, 0, b"abc")
+    tm._write_at(path, 3, b"def")
+    tm._write_at(path, 3, b"DEF")  # un trozo repetido tras un corte
+    assert path.read_bytes() == b"abcDEF"
+    with pytest.raises(tm.TrainingError):
+        tm._write_at(path, 20, b"x")
+
+
+def test_token_del_pod_no_se_guarda_en_claro():
+    assert tm.token_hash("abc") != "abc" and len(tm.token_hash("abc")) == 64
+
+
+def test_operacion_training_run_de_docker_agent(monkeypatch):
+    from ocabra.docker_agent import ops
+
+    monkeypatch.setattr(ops.settings, "hf_token", "")
+    argv = ops._training_argv(
+        "job", "12345678-1234-1234-1234-123456789abc", 1, "/srv/ocabra/data/training"
+    )
+    assert argv[:3] == ["docker", "run", "--rm"]
+    assert (
+        "device=1" in argv
+        and "/srv/ocabra/data/training/jobs/12345678-1234-1234-1234-123456789abc:/work" in argv
+    )
+    assert argv[-3:] == ["/work/train.py", "--job", "/work/job.json"]
+    build = ops._training_argv("dataset", "12345678-1234-1234-1234-123456789abc", None, "/srv/t")
+    assert "--gpus" not in build and "CUDA_VISIBLE_DEVICES=" in build
+    assert "/srv/t/datasets/12345678-1234-1234-1234-123456789abc:/work" in build
+    # El token de HF va por entorno, nunca en la línea de órdenes.
+    monkeypatch.setattr(ops.settings, "hf_token", "hf_secreto")
+    with_token = ops._training_argv("job", "12345678-1234-1234-1234-123456789abc", 0, "/srv/t")
+    assert "HF_TOKEN" in with_token and not any("hf_secreto" in a for a in with_token)
+
+
+@pytest.mark.asyncio
+async def test_training_run_rechaza_argumentos_fuera_de_lo_permitido():
+    from ocabra.docker_agent import ops
+
+    async def first(gen):
+        async for line in gen:
+            return line
+
+    for args in (
+        {"kind": "shell", "id": "12345678-1234-1234-1234-123456789abc", "gpu": 0},
+        {"kind": "job", "id": "../../etc", "gpu": 0},
+        {"kind": "job", "id": "12345678-1234-1234-1234-123456789abc", "gpu": "all"},
+    ):
+        with pytest.raises(ops.OpError):
+            await first(ops.stream("training.run", args))
+
+
+def test_montaje_de_la_api():
+    from ocabra.docker_agent import ops
+
+    mounts = [
+        {"Destination": "/data/models", "Source": "/srv/models"},
+        {"Destination": "/data/training/", "Source": "/srv/ocabra/data/training"},
+    ]
+    assert ops._mount_source(mounts, "/data/training") == "/srv/ocabra/data/training"
+    assert ops._mount_source(mounts, "/data/otra") is None

@@ -18,6 +18,7 @@ export * from "@/api/backends"
 export * from "@/api/services"
 export * from "@/api/auth"
 export * from "@/api/federation"
+export * from "@/api/training"
 
 import { gpusApiModule } from "@/api/gpus"
 import { modelsApiModule } from "@/api/models"
@@ -30,6 +31,7 @@ import { backendsApiModule } from "@/api/backends"
 import { servicesApiModule } from "@/api/services"
 import { authApiModule } from "@/api/auth"
 import { federationApiModule } from "@/api/federation"
+import { trainingApiModule } from "@/api/training"
 
 export const api = {
   ...gpusApiModule,
@@ -43,4 +45,5 @@ export const api = {
   ...servicesApiModule,
   ...authApiModule,
   ...federationApiModule,
+  ...trainingApiModule,
 };

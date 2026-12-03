@@ -16,6 +16,18 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.172.0 — 2026-12-03
+
+- **Entrenamientos LoRA/QLoRA desde oCabra** (página **Entrenamiento**, rol
+  `model_manager`). Datasets construidos a partir de recetas (normalizados al
+  formato OpenAI, deduplicados y sin los casos de BFCL) y entrenamientos con
+  Unsloth en una GPU del nodo o en un pod de RunPod; al acabar, el LoRA se sirve
+  como perfil sobre el modelo instalado. Receta de serie `tool-calling-v1`
+  (fuentes y licencias en `docs/training/DATASETS.md`).
+- Endpoints nuevos bajo `/ocabra/training/*` (datasets, trabajos, log, perfil).
+  Mientras un entrenamiento local está en marcha, su GPU queda reservada: los
+  modelos que había en ella se descargan y no se carga nada más allí.
+
 ## 0.171.3 — 2026-12-03
 
 - **Benchmarks con proveedor externo: si el modelo no admite el nivel de

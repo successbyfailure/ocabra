@@ -1,0 +1,283 @@
+"""Entrenamiento LoRA/QLoRA con Unsloth a partir de un ``job.json``.
+
+Corre dentro de la imagen ``unsloth/unsloth`` (en una GPU del hub, lanzado por
+docker-agent, o en un pod de RunPod a través de ``pod_runner.py``). No lo
+importa la api: se copia a la carpeta del trabajo.
+
+    python3 -u train.py --job /job/job.json
+
+Escribe en stdout líneas de evento con el prefijo ``@@ `` y un objeto JSON
+(``{"event": "phase"|"progress"|"metric"|"done"|"error", ...}``) que el hub
+interpreta; el resto de la salida es log. Al terminar deja en
+``<job>/out/``: el adaptador (``lora/``), su conversión a GGUF
+(``<name>-lora-f16.gguf``, si se pudo) y ``report.json``.
+
+El dataset es JSONL con ``{"messages": [...], "tools": [...]}`` en formato
+OpenAI (lo genera ``build_mix.py``); los argumentos de ``tool_calls`` son
+objetos, como exige la plantilla de Gemma 4.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+
+def emit(event: str, **data: Any) -> None:
+    print("@@ " + json.dumps({"event": event, **data}, ensure_ascii=False), flush=True)
+
+
+def load_job(path: Path) -> dict[str, Any]:
+    job = json.loads(path.read_text(encoding="utf-8"))
+    job.setdefault("lora", {})
+    job.setdefault("train", {})
+    job.setdefault("gguf", {})
+    return job
+
+
+def as_gemma_message(message: dict[str, Any]) -> dict[str, Any]:
+    """La plantilla de Gemma 4 de Unsloth espera ``content`` como lista de partes."""
+    out = dict(message)
+    content = out.get("content")
+    if isinstance(content, str) and out.get("role") in {"system", "user", "assistant"}:
+        out["content"] = [{"type": "text", "text": content}] if content else []
+    return out
+
+
+def render(tokenizer: Any, row: dict[str, Any], template: str) -> str:
+    messages = row["messages"]
+    if template.startswith("gemma"):
+        messages = [as_gemma_message(m) for m in messages]
+    kwargs: dict[str, Any] = {"tokenize": False, "add_generation_prompt": False}
+    if row.get("tools"):
+        kwargs["tools"] = row["tools"]
+    text = tokenizer.apply_chat_template(messages, **kwargs)
+    # El tokenizador añade <bos> al tokenizar: no duplicarlo.
+    return text.removeprefix("<bos>")
+
+
+def render_split(
+    tokenizer: Any, path: Path, template: str, max_seq: int
+) -> tuple[list[str], dict[str, int]]:
+    """Lee un JSONL línea a línea y aplica la plantilla a cada ejemplo.
+
+    No se usa ``load_dataset("json")``: Arrow unifica los argumentos de las
+    llamadas y los esquemas de las herramientas de todas las filas en un solo
+    tipo, y rellena con ``None`` las claves que cada fila no tiene (o falla).
+    Los ejemplos más largos que ``max_seq`` se descartan: cortarlos dejaría
+    respuestas a medias que se entrenarían igual.
+    """
+    texts: list[str] = []
+    counts = {"read": 0, "invalid": 0, "too_long": 0}
+    # Gemma 4 trae un procesador multimodal: su primer argumento no es el texto.
+    text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    with path.open(encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            counts["read"] += 1
+            try:
+                text = render(tokenizer, json.loads(line), template)
+            except Exception:  # noqa: BLE001 — una fila rota no tumba el entrenamiento
+                counts["invalid"] += 1
+                continue
+            if len(text_tokenizer(text, add_special_tokens=False)["input_ids"]) > max_seq:
+                counts["too_long"] += 1
+                continue
+            texts.append(text)
+    return texts, counts
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--job", required=True)
+    args = ap.parse_args()
+    job_path = Path(args.job)
+    job = load_job(job_path)
+    root = job_path.parent
+    out = root / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    report: dict[str, Any] = {"job": job.get("id"), "base_model": job["base_model"]}
+    started = time.time()
+
+    os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    emit("phase", phase="loading")
+    import torch
+    from datasets import Dataset
+    from transformers import TrainerCallback
+    from trl import SFTConfig, SFTTrainer
+    from unsloth import FastModel
+    from unsloth.chat_templates import get_chat_template, train_on_responses_only
+
+    gpu = torch.cuda.get_device_name(0)
+    free, total = torch.cuda.mem_get_info(0)
+    report["gpu"] = {
+        "name": gpu,
+        "free_gib": round(free / 2**30, 1),
+        "total_gib": round(total / 2**30, 1),
+    }
+    emit("metric", gpu=report["gpu"])
+
+    lora = job["lora"]
+    train_cfg = job["train"]
+    max_seq = int(train_cfg.get("max_seq_len", 4096))
+    template = str(job.get("chat_template") or "gemma-4")
+
+    t0 = time.time()
+    model, tokenizer = FastModel.from_pretrained(
+        model_name=job["base_model"],
+        max_seq_length=max_seq,
+        load_in_4bit=bool(lora.get("load_in_4bit", True)),
+        dtype=None,
+    )
+    tokenizer = get_chat_template(tokenizer, chat_template=template)
+    report["load_s"] = round(time.time() - t0, 1)
+    emit("metric", load_s=report["load_s"])
+
+    peft_kwargs: dict[str, Any] = {
+        "finetune_vision_layers": False,
+        "finetune_language_layers": True,
+        "finetune_attention_modules": True,
+        "finetune_mlp_modules": bool(lora.get("mlp", True)),
+        "r": int(lora.get("r", 16)),
+        "lora_alpha": int(lora.get("alpha", lora.get("r", 16))),
+        "lora_dropout": float(lora.get("dropout", 0.0)),
+        "bias": "none",
+        "random_state": int(train_cfg.get("seed", 3407)),
+    }
+    if lora.get("experts") is False:
+        # MoE: el LoRA de los expertos (PEFT target_parameters) no convierte
+        # a GGUF todavía; se limita a atención y la parte densa.
+        peft_kwargs["target_modules"] = [
+            "q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj",
+        ]  # fmt: skip
+    model = FastModel.get_peft_model(model, **peft_kwargs)
+    lora_names = [n for n, _ in model.named_parameters() if "lora_" in n]
+    report["lora"] = {
+        "tensors": len(lora_names),
+        "expert_tensors": sum("expert" in n for n in lora_names),
+        "trainable_params": sum(p.numel() for p in model.parameters() if p.requires_grad),
+    }
+    emit("metric", lora=report["lora"])
+
+    emit("phase", phase="preparing")
+    data = job["dataset"]
+    ds: dict[str, Any] = {}
+    skipped: dict[str, dict[str, int]] = {}
+    for split in ("train", "eval"):
+        if not data.get(split):
+            continue
+        texts, counts = render_split(tokenizer, root / data[split], template, max_seq)
+        skipped[split] = counts
+        if texts:
+            ds[split] = Dataset.from_dict({"text": texts})
+    if "train" not in ds:
+        raise RuntimeError(f"No quedan ejemplos de entrenamiento: {skipped.get('train')}")
+    report["examples"] = {split: len(ds[split]) for split in ds}
+    report["skipped"] = skipped
+    emit("metric", examples=report["examples"], skipped=skipped)
+
+    total_steps: dict[str, int] = {}
+
+    class Events(TrainerCallback):
+        def on_train_begin(self, args, state, control, **kwargs):
+            total_steps["n"] = state.max_steps
+            emit("phase", phase="training", total_steps=state.max_steps)
+
+        def on_log(self, args, state, control, logs=None, **kwargs):
+            logs = logs or {}
+            emit(
+                "progress",
+                step=state.global_step,
+                total_steps=state.max_steps,
+                epoch=round(state.epoch or 0, 3),
+                **{k: v for k, v in logs.items() if isinstance(v, (int, float))},
+                vram_gib=round(torch.cuda.max_memory_reserved() / 2**30, 2),
+            )
+
+    epochs = train_cfg.get("epochs")
+    trainer = SFTTrainer(
+        model=model,
+        processing_class=tokenizer,
+        train_dataset=ds["train"],
+        eval_dataset=ds["eval"] if "eval" in ds else None,
+        args=SFTConfig(
+            dataset_text_field="text",
+            max_length=max_seq,
+            per_device_train_batch_size=int(train_cfg.get("batch_size", 2)),
+            gradient_accumulation_steps=int(train_cfg.get("grad_accum", 4)),
+            warmup_ratio=float(train_cfg.get("warmup_ratio", 0.03)),
+            num_train_epochs=float(epochs) if epochs else 1.0,
+            max_steps=int(train_cfg.get("max_steps", -1)),
+            learning_rate=float(train_cfg.get("learning_rate", 2e-4)),
+            lr_scheduler_type=str(train_cfg.get("scheduler", "cosine")),
+            optim="adamw_8bit",
+            weight_decay=0.001,
+            logging_steps=int(train_cfg.get("logging_steps", 10)),
+            eval_strategy="steps" if "eval" in ds else "no",
+            eval_steps=int(train_cfg.get("eval_steps", 200)),
+            seed=int(train_cfg.get("seed", 3407)),
+            output_dir=str(out / "checkpoints"),
+            save_strategy="no",
+            report_to="none",
+            disable_tqdm=True,
+        ),
+        callbacks=[Events()],
+    )
+    trainer = train_on_responses_only(trainer)
+    torch.cuda.reset_peak_memory_stats()
+    stats = trainer.train()
+    report["train_s"] = round(stats.metrics["train_runtime"], 1)
+    report["train_loss"] = round(stats.metrics["train_loss"], 4)
+    report["peak_vram_gib"] = round(torch.cuda.max_memory_reserved() / 2**30, 2)
+    if "eval" in ds:
+        emit("phase", phase="evaluating")
+        report["eval_loss"] = round(trainer.evaluate()["eval_loss"], 4)
+    emit("metric", **{k: report[k] for k in ("train_s", "train_loss", "peak_vram_gib") if k in report},
+         **({"eval_loss": report["eval_loss"]} if "eval_loss" in report else {}))  # fmt: skip
+
+    emit("phase", phase="saving")
+    lora_dir = out / "lora"
+    model.save_pretrained(str(lora_dir))
+    tokenizer.save_pretrained(str(lora_dir))
+
+    name = str(job.get("name") or job.get("id") or "lora")
+    report["gguf"] = None
+    if job["gguf"].get("convert", True):
+        emit("phase", phase="converting")
+        gguf_path = out / f"{name}-lora-f16.gguf"
+        llama = Path(os.environ.get("LLAMA_CPP_DIR", "/opt/unsloth/llama.cpp"))
+        env = {**os.environ, "PYTHONPATH": str(llama / "gguf-py")}
+        cmd = [sys.executable, str(llama / "convert_lora_to_gguf.py"), str(lora_dir),
+               "--outtype", "f16", "--outfile", str(gguf_path)]  # fmt: skip
+        base_id = job["gguf"].get("base_model_id") or job["base_model"]
+        cmd += ["--base-model-id", base_id]
+        conv = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        if conv.returncode == 0 and gguf_path.exists():
+            report["gguf"] = gguf_path.name
+            report["gguf_mb"] = round(gguf_path.stat().st_size / 2**20, 1)
+        else:
+            report["gguf_error"] = (conv.stderr or conv.stdout)[-2000:]
+            print(report["gguf_error"], flush=True)
+
+    report["total_s"] = round(time.time() - started, 1)
+    (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    emit("done", report=report)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:  # noqa: BLE001 — el hub necesita saber por qué
+        import traceback
+
+        traceback.print_exc()
+        emit("error", message=f"{type(exc).__name__}: {exc}"[:2000])
+        sys.exit(1)

@@ -124,6 +124,10 @@ services:
       - ./data/openai_files:/data/openai_files
       - ./data/image_outputs:/data/image_outputs
       - ./data/benchmarks:/data/benchmarks
+      # Datasets y trabajos de entrenamiento (página Entrenamiento). docker-agent
+      # monta la carpeta de cada trabajo en el contenedor de Unsloth que lo
+      # entrena; encuentra la ruta del host mirando este montaje.
+      - ./data/training:/data/training
       - backends_data:/data/backends
       # Token the docker agent writes at startup (read-only here).
       - docker_agent_token:/run/ocabra-agent:ro

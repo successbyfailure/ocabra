@@ -395,6 +395,35 @@ como resultado limpio.
 | POST | `/ocabra/benchmarks/diagnoses/{diagnosis_id}/cancel` | Cancel a benchmark failure diagnosis | `model_manager` |
 | DELETE | `/ocabra/benchmarks/diagnoses/{diagnosis_id}` | Delete a benchmark failure diagnosis | `model_manager` |
 
+## Entrenamiento (LoRA/QLoRA)
+
+Datasets construidos a partir de recetas y trabajos LoRA/QLoRA en una GPU del
+hub o en un pod de RunPod (ver `docs/tasks/training-plan.md`). Las rutas
+`/ocabra/training/pod/*` las usa solo el pod del trabajo, con su token.
+
+| Método | Ruta | Qué hace | Acceso |
+|---|---|---|---|
+| GET | `/ocabra/training/options` | What can be trained and where | `model_manager` |
+| GET | `/ocabra/training/recipes` | Built-in dataset recipes | `model_manager` |
+| GET | `/ocabra/training/datasets` | List training datasets | `model_manager` |
+| POST | `/ocabra/training/datasets` | Create a dataset from a recipe | `model_manager` |
+| GET | `/ocabra/training/datasets/{dataset_id}` | Get a dataset | `model_manager` |
+| POST | `/ocabra/training/datasets/{dataset_id}/build` | Build a dataset | `model_manager` |
+| GET | `/ocabra/training/datasets/{dataset_id}/log` | Dataset build log | `model_manager` |
+| GET | `/ocabra/training/datasets/{dataset_id}/sample` | Sample dataset examples | `model_manager` |
+| DELETE | `/ocabra/training/datasets/{dataset_id}` | Delete a dataset | `model_manager` |
+| GET | `/ocabra/training/jobs` | List training jobs | `model_manager` |
+| POST | `/ocabra/training/jobs` | Queue a training job | `model_manager` |
+| GET | `/ocabra/training/jobs/{job_id}` | Get a training job | `model_manager` |
+| GET | `/ocabra/training/jobs/{job_id}/log` | Training job log | `model_manager` |
+| POST | `/ocabra/training/jobs/{job_id}/cancel` | Cancel a training job | `model_manager` |
+| POST | `/ocabra/training/jobs/{job_id}/profile` | Serve the trained LoRA | `model_manager` |
+| DELETE | `/ocabra/training/jobs/{job_id}` | Delete a finished job | `model_manager` |
+| GET | `/ocabra/training/pod/{job_id}/bundle` | Job package for its pod | token del trabajo |
+| POST | `/ocabra/training/pod/{job_id}/events` | Trainer events and log from the pod | token del trabajo |
+| PUT | `/ocabra/training/pod/{job_id}/artifacts/{rel:path}` | Artifact chunk uploaded by the pod | token del trabajo |
+| POST | `/ocabra/training/pod/{job_id}/finish` | The pod finished | token del trabajo |
+
 ## Daemon Ollama
 
 | Método | Ruta | Qué hace | Acceso |

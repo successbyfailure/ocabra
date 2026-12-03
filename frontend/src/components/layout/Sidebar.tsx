@@ -20,6 +20,7 @@ import {
   ListChecks,
   Network,
   BarChart3,
+  GraduationCap,
 } from "lucide-react"
 import * as Tooltip from "@radix-ui/react-tooltip"
 import { clsx } from "clsx"
@@ -60,6 +61,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/playground",label: "Playground", icon: MessageSquare },
   { to: "/batches",   label: "Lotes",      icon: ListChecks,     minRole: "model_manager" },
   { to: "/benchmarks", label: "Benchmarks", icon: BarChart3,     minRole: "model_manager" },
+  { to: "/training",  label: "Entrenamiento", icon: GraduationCap, minRole: "model_manager", child: true },
   { to: "/stats",     label: "Stats",      icon: BarChart2 },
   { to: "/logs",      label: "Logs",       icon: ScrollText },
   { to: "/api-keys",  label: "API Keys",   icon: Key },
