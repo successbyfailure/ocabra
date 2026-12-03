@@ -16,6 +16,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.173.0 — 2026-12-03
+
+- Sin cambios en la API. Esta versión rehace el Playground del panel (la
+  conversación ya no se pierde al cambiar de sección, selector de modelos con
+  búsqueda, parámetros solo donde aplican).
+
 ## 0.172.8 — 2026-12-03
 
 - **Entrenamientos: imagen de Unsloth más nueva** (`unsloth/unsloth:core-v0.1.926-beta`,

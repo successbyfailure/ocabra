@@ -1,5 +1,5 @@
-import { lazy, Suspense } from "react"
-import { Routes, Route, Navigate } from "react-router"
+import { lazy, Suspense, useEffect, useState } from "react"
+import { Routes, Route, Navigate, useLocation } from "react-router"
 import { Loader2 } from "lucide-react"
 import { useAuth } from "@/hooks/useAuth"
 import { Layout } from "@/components/layout/Layout"
@@ -40,6 +40,28 @@ function RouteFallback() {
   )
 }
 
+/**
+ * The Playground stays mounted once opened: going to another section and
+ * back keeps the conversation, a video being generated, the images and the
+ * audio (it used to lose them all, 03/12). Only in memory: reloading the page
+ * or logging out (the layout unmounts) clears it.
+ */
+function PersistentPlayground() {
+  const active = useLocation().pathname === "/playground"
+  const [opened, setOpened] = useState(active)
+  useEffect(() => {
+    if (active) setOpened(true)
+  }, [active])
+  if (!opened) return null
+  return (
+    <div className={active ? undefined : "hidden"} data-testid="playground-keepalive">
+      <Suspense fallback={<RouteFallback />}>
+        <Playground active={active} />
+      </Suspense>
+    </div>
+  )
+}
+
 // ROUTES — Each stream adds its page component here. Do not remove this comment.
 export default function App() {
   // Bootstrap auth state once at the application root
@@ -63,7 +85,8 @@ export default function App() {
                   <Route path="/models" element={<Models />} />
                   <Route path="/models/edit/*" element={<ModelEditor />} />
                   <Route path="/services" element={<Services />} />
-                  <Route path="/playground" element={<Playground />} />
+                  {/* Rendered by PersistentPlayground below, kept alive. */}
+                  <Route path="/playground" element={null} />
                   <Route path="/stats" element={<Stats />} />
                   <Route path="/settings" element={<Settings />} />
                   <Route path="/api-keys" element={<ApiKeys />} />
@@ -170,6 +193,7 @@ export default function App() {
                   />
                 </Routes>
               </Suspense>
+              <PersistentPlayground />
             </Layout>
           </ProtectedRoute>
         }

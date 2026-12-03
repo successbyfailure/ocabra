@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import {
-  AlertTriangle,
   AudioLines,
+  Clapperboard,
   Image as ImageIcon,
   Layers,
   MessageSquare,
@@ -9,9 +9,8 @@ import {
   Radio,
   SlidersHorizontal,
   Sparkles,
-  Clapperboard,
 } from "lucide-react"
-import { Link } from "react-router"
+import { useSearchParams } from "react-router"
 import * as Tooltip from "@radix-ui/react-tooltip"
 import { toast } from "sonner"
 import { api } from "@/api/client"
@@ -19,15 +18,18 @@ import { useAgentsStore } from "@/stores/agentsStore"
 import { AudioInterface } from "@/components/playground/AudioInterface"
 import { ChatInterface } from "@/components/playground/ChatInterface"
 import { ImageInterface } from "@/components/playground/ImageInterface"
-import { ModelSelector } from "@/components/playground/ModelSelector"
+import { ModelSelector, ModelStatusChip } from "@/components/playground/ModelSelector"
 import { ParamsPanel, type PlaygroundParams } from "@/components/playground/ParamsPanel"
 import { PoolingInterface } from "@/components/playground/PoolingInterface"
 import { RealtimeInterface } from "@/components/playground/RealtimeInterface"
 import { NodeSelector } from "@/components/playground/NodeSelector"
 import { VideoInterface, type VideoDraft } from "@/components/playground/VideoInterface"
+import { cn } from "@/lib/cn"
 import type { ModelState } from "@/types"
 
 type TaskTab = "text" | "image" | "video" | "audio" | "embeddings" | "realtime"
+
+const isEncoder = (m: ModelState) => Boolean(m.capabilities.rerank || m.capabilities.score || (m.capabilities.embeddings && !m.capabilities.chat))
 
 const TAB_DEFS: Array<{
   id: TaskTab
@@ -40,15 +42,16 @@ const TAB_DEFS: Array<{
     id: "text",
     label: "Texto",
     icon: MessageSquare,
-    matches: (m) => m.capabilities.chat || m.capabilities.completion,
-    emptyHint: "No hay modelos de chat/completion cargados. Carga uno en /models o selecciona un agente.",
+    // Los rerankers de vLLM anuncian chat/completion, pero no conversan.
+    matches: (m) => (m.capabilities.chat || m.capabilities.completion) && !isEncoder(m),
+    emptyHint: "No hay modelos de chat. Descarga uno en Get models o elige un agente.",
   },
   {
     id: "image",
     label: "Imagen",
     icon: ImageIcon,
     matches: (m) => m.capabilities.imageGeneration || m.capabilities.imageEditing,
-    emptyHint: "No hay modelos de imagen disponibles. Instala qwen-image-2.1 o qwen-image-edit-plus.",
+    emptyHint: "No hay modelos de imagen. Instala qwen-image-2.1 o qwen-image-edit-plus desde Get models.",
   },
   {
     id: "video",
@@ -56,21 +59,21 @@ const TAB_DEFS: Array<{
     icon: Clapperboard,
     // Por backend también: un modelo que nunca se ha cargado aún no publica capacidades.
     matches: (m) => Boolean(m.capabilities.videoGeneration) || m.backendType === "comfyui_video",
-    emptyHint: "No hay modelos de vídeo disponibles. Instala el backend comfyui_video y LTX-2.5.",
+    emptyHint: "No hay modelos de vídeo. Instala el backend comfyui_video y LTX-2.5.",
   },
   {
     id: "audio",
     label: "Audio",
     icon: AudioLines,
     matches: (m) => m.capabilities.audioTranscription || m.capabilities.tts,
-    emptyHint: "No hay modelos de audio (STT/TTS) disponibles.",
+    emptyHint: "No hay modelos de audio (transcripción o voz).",
   },
   {
     id: "embeddings",
     label: "Embeddings",
     icon: Layers,
-    matches: (m) => m.capabilities.embeddings || m.capabilities.pooling || m.capabilities.rerank,
-    emptyHint: "No hay modelos de embeddings/rerank disponibles.",
+    matches: (m) => m.capabilities.embeddings || m.capabilities.pooling || m.capabilities.rerank || Boolean(m.capabilities.score),
+    emptyHint: "No hay modelos de embeddings ni rerank.",
   },
   {
     id: "realtime",
@@ -81,12 +84,12 @@ const TAB_DEFS: Array<{
   },
 ]
 
-function suggestInitialTab(model: ModelState | null): TaskTab {
+function suggestTab(model: ModelState | null): TaskTab {
   if (!model) return "text"
   if (model.capabilities.imageGeneration || model.capabilities.imageEditing) return "image"
   if (model.capabilities.videoGeneration || model.backendType === "comfyui_video") return "video"
   if (model.capabilities.audioTranscription || model.capabilities.tts) return "audio"
-  if (model.capabilities.embeddings || model.capabilities.pooling || model.capabilities.rerank) return "embeddings"
+  if (isEncoder(model) || model.capabilities.pooling) return "embeddings"
   return "text"
 }
 
@@ -95,347 +98,294 @@ const DEFAULT_PARAMS: PlaygroundParams = {
   maxTokens: 1024,
   topP: 0.9,
   systemPrompt: "You are a helpful assistant.",
-  responseFormat: "text",
 }
 
-export function Playground() {
+/** El Playground. Se queda montado aunque se navegue a otra sección
+ *  (``active`` = es la ruta visible): así no se pierde lo que haya en marcha. */
+export function Playground({ active = true }: { active?: boolean }) {
   const [loading, setLoading] = useState(true)
   const [models, setModels] = useState<ModelState[]>([])
-  // ?model=... lets other pages (Agents "Use in Playground") deep-link a
-  // preselected model. Task tab is inferred from it below on first load.
-  const [selectedModelId, setSelectedModelId] = useState(() => {
-    if (typeof window === "undefined") return ""
-    return new URLSearchParams(window.location.search).get("model") ?? ""
-  })
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [tab, setTab] = useState<TaskTab>("text")
+  // Cada pestaña recuerda su modelo: ir a Imagen y volver no cambia el del chat.
+  const [selectedByTab, setSelectedByTab] = useState<Partial<Record<TaskTab, string>>>({})
+  // Las pestañas visitadas siguen montadas (ocultas) para no perder su trabajo.
+  const [visited, setVisited] = useState<Set<TaskTab>>(() => new Set(["text"]))
   const [params, setParams] = useState<PlaygroundParams>(DEFAULT_PARAMS)
-  const [showParams, setShowParams] = useState(() =>
-    typeof window !== "undefined" && window.innerWidth >= 1280,
-  )
+  const [showParams, setShowParams] = useState(() => typeof window !== "undefined" && window.innerWidth >= 1280)
   const [chatKey, setChatKey] = useState(0)
-  const [tab, setTab] = useState<TaskTab | null>(null)
   const [imageDraft, setImageDraft] = useState<{ url: string; prompt: string } | null>(null)
   const [videoDraft, setVideoDraft] = useState<VideoDraft | null>(null)
-  const hasVideoModel = models.some(
-    (m) => Boolean(m.capabilities.videoGeneration) || m.backendType === "comfyui_video",
-  )
 
   const agents = useAgentsStore((s) => s.agents)
   const fetchAgents = useAgentsStore((s) => s.fetchAll)
 
-  const selectedAgent = useMemo(() => {
-    if (!selectedModelId.startsWith("agent/")) return null
-    const slug = selectedModelId.slice("agent/".length)
-    return agents.find((a) => a.slug === slug) ?? null
-  }, [agents, selectedModelId])
+  const openTab = useCallback((next: TaskTab) => {
+    setTab(next)
+    setVisited((v) => (v.has(next) ? v : new Set(v).add(next)))
+  }, [])
 
-  useEffect(() => {
-    let active = true
-    const load = async () => {
-      try {
-        const data = await api.models.list()
-        if (!active) return
-        const sorted = [...data].sort((a, b) => {
-          const aLoaded = a.status === "loaded" ? 0 : 1
-          const bLoaded = b.status === "loaded" ? 0 : 1
-          if (aLoaded !== bLoaded) return aLoaded - bLoaded
-          return a.displayName.localeCompare(b.displayName)
-        })
-        const loadedFirst = sorted.find((item) => item.status === "loaded")
-        setModels(sorted)
-        setSelectedModelId((prev) => {
-          if (prev?.startsWith("agent/")) return prev
-          if (prev && sorted.some((item) => item.modelId === prev)) return prev
-          return loadedFirst?.modelId || sorted[0]?.modelId || ""
-        })
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "No se pudieron cargar los modelos")
-      } finally {
-        if (active) setLoading(false)
-      }
+  const load = useCallback(async () => {
+    try {
+      setModels(await api.models.list())
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "No se pudieron cargar los modelos")
+    } finally {
+      setLoading(false)
     }
+  }, [])
 
+  // Solo se refresca mientras se ve; al volver, se refresca al momento.
+  useEffect(() => {
+    if (!active) return
     void load()
     void fetchAgents()
-    const timer = window.setInterval(() => {
-      void load()
-    }, 30_000)
+    const timer = window.setInterval(() => void load(), 30_000)
+    return () => window.clearInterval(timer)
+  }, [active, load, fetchAgents])
 
-    return () => {
-      active = false
-      window.clearInterval(timer)
-    }
-  }, [fetchAgents])
+  // ?model=… (p. ej. «Usar en el Playground» desde Agentes o Modelos): elige
+  // ese modelo y su pestaña, también con el Playground ya abierto.
+  const linked = searchParams.get("model")
+  useEffect(() => {
+    if (!linked || (!models.length && !linked.startsWith("agent/"))) return
+    const model = models.find((m) => m.modelId === linked) ?? null
+    const target = linked.startsWith("agent/") ? "text" : suggestTab(model)
+    setSelectedByTab((s) => ({ ...s, [target]: linked }))
+    openTab(target)
+    const next = new URLSearchParams(searchParams)
+    next.delete("model")
+    setSearchParams(next, { replace: true })
+  }, [linked, models, openTab, searchParams, setSearchParams])
 
-  // Temperatura, max_tokens y system prompt no aplican al vídeo.
-  const paramsVisible = showParams && tab !== "video"
-
-  const selectedModel = useMemo(
-    () => models.find((item) => item.modelId === selectedModelId) ?? null,
-    [models, selectedModelId],
+  // Los agentes también salen en /ocabra/models (backend ocabra-agent): en
+  // el selector van en su grupo, desde la lista de agentes.
+  const realModels = useMemo(() => models.filter((m) => (m.backendType as string) !== "ocabra-agent"), [models])
+  const modelsFor = useCallback(
+    (t: TaskTab) => (t === "realtime" ? realModels : realModels.filter(TAB_DEFS.find((d) => d.id === t)!.matches)),
+    [realModels],
   )
 
-  const agentBaseModel = useMemo(() => {
-    if (!selectedAgent?.baseModelId) return null
-    return models.find((item) => item.modelId === selectedAgent.baseModelId) ?? null
-  }, [models, selectedAgent])
+  // Modelo de cada pestaña: el elegido si sigue existiendo; si no, el primero
+  // cargado y, si no hay, el primero disponible (nunca un agente por defecto).
+  const modelFor = useCallback(
+    (t: TaskTab): string => {
+      const chosen = selectedByTab[t]
+      const list = modelsFor(t)
+      if (chosen && (chosen.startsWith("agent/") ? t === "text" : list.some((m) => m.modelId === chosen))) return chosen
+      return (list.find((m) => m.status === "loaded") ?? list[0])?.modelId ?? ""
+    },
+    [selectedByTab, modelsFor],
+  )
 
+  const selectedModelId = modelFor(tab)
+  const filteredModels = modelsFor(tab)
+  const selectedAgent = useMemo(
+    () => (selectedModelId.startsWith("agent/") ? agents.find((a) => `agent/${a.slug}` === selectedModelId) ?? null : null),
+    [agents, selectedModelId],
+  )
+  const selectedModel = models.find((m) => m.modelId === selectedModelId) ?? null
+  const agentBaseModel = selectedAgent?.baseModelId ? models.find((m) => m.modelId === selectedAgent.baseModelId) ?? null : null
   const effectiveModel = selectedAgent ? agentBaseModel : selectedModel
+  const hasVideoModel = modelsFor("video").length > 0
+  const textModelId = modelFor("text")
+  const textAgent = textModelId.startsWith("agent/") ? agents.find((a) => `agent/${a.slug}` === textModelId) ?? null : null
+  const textModel = textAgent?.baseModelId
+    ? models.find((m) => m.modelId === textAgent.baseModelId) ?? null
+    : models.find((m) => m.modelId === textModelId) ?? null
+  const paramsVisible = showParams && tab === "text"
+  const select = (id: string) => setSelectedByTab((s) => ({ ...s, [tab]: id }))
+  const modelOf = (t: TaskTab) => models.find((m) => m.modelId === modelFor(t)) ?? null
 
-  // First-load auto-select: pick the tab that matches the initially selected
-  // model. After that, the user's explicit tab selection is honoured.
-  useEffect(() => {
-    if (tab !== null) return
-    if (!models.length && !selectedModel) return
-    setTab(selectedAgent ? "text" : suggestInitialTab(selectedModel))
-  }, [tab, models.length, selectedModel, selectedAgent])
+  if (loading) {
+    return (
+      <div className="space-y-2" role="status" aria-label="Cargando modelos">
+        <div className="h-10 animate-pulse rounded-md bg-muted" />
+        <div className="h-80 animate-pulse rounded-md bg-muted" />
+      </div>
+    )
+  }
 
-  // Compatible model list for the active tab. Agent selections stay valid on
-  // the Text tab because agents force chat.
-  const activeTab = tab ?? "text"
-  const filteredModels = useMemo(() => {
-    if (activeTab === "realtime") return models
-    const def = TAB_DEFS.find((t) => t.id === activeTab)!
-    return models.filter(def.matches)
-  }, [activeTab, models])
-
-  const tabHasSelection = useMemo(() => {
-    if (selectedAgent && activeTab === "text") return true
-    return filteredModels.some((m) => m.modelId === selectedModelId)
-  }, [filteredModels, selectedAgent, selectedModelId, activeTab])
-
-  // When the tab is switched and the current model doesn't match, prefer a
-  // compatible one (loaded first) so the interface has something to talk to.
-  useEffect(() => {
-    if (tab === null || tab === "realtime") return
-    if (tabHasSelection) return
-    const first = filteredModels.find((m) => m.status === "loaded") ?? filteredModels[0]
-    if (first) setSelectedModelId(first.modelId)
-  }, [tab, tabHasSelection, filteredModels])
-
-  const effectiveParams = selectedAgent
-    ? { ...params, systemPrompt: "" }
-    : params
+  // ``hidden`` va con !important: si no, el ``grid`` del chat lo pisaba.
+  const pane = (t: TaskTab) => cn("h-full min-h-0", tab !== t && "!hidden")
 
   return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-semibold">Playground</h1>
-        <p className="text-muted-foreground">Elige tarea, selecciona modelo compatible y trabaja.</p>
+    // Alto de la ventana menos la cabecera de la app: el campo de escribir y
+    // los resultados quedan siempre a la vista, sin scroll de página.
+    <div className="flex h-[calc(100dvh-7.5rem)] min-h-[520px] flex-col gap-3" data-testid="playground">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-0.5 rounded-md border border-border bg-card p-0.5" role="tablist">
+          {TAB_DEFS.map((def) => {
+            const Icon = def.icon
+            const count = def.id === "realtime" ? null : modelsFor(def.id).length
+            const on = tab === def.id
+            return (
+              <button
+                key={def.id}
+                type="button"
+                role="tab"
+                aria-selected={on}
+                onClick={() => openTab(def.id)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1 text-sm transition-colors",
+                  on ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Icon size={14} />
+                {def.label}
+                {count !== null && count > 0 && (
+                  <span className={cn("rounded-full px-1.5 text-[10px]", on ? "bg-primary-foreground/20" : "bg-muted")}>{count}</span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+        <div className="ml-auto">
+          <NodeSelector />
+        </div>
       </div>
 
-      {loading ? (
-        <div className="space-y-2" role="status" aria-label="Cargando modelos">
-          <div className="h-16 animate-pulse rounded-md bg-muted" />
-          <div className="h-80 animate-pulse rounded-md bg-muted" />
-        </div>
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center gap-1 rounded-md border border-border bg-card p-0.5">
-            {TAB_DEFS.map((def) => {
-              const Icon = def.icon
-              const count = def.id === "realtime"
-                ? null
-                : models.filter(def.matches).length
-              const active = activeTab === def.id
-              return (
-                <button
-                  key={def.id}
-                  type="button"
-                  onClick={() => setTab(def.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-sm px-3 py-1.5 text-sm transition-colors ${
-                    active
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  <Icon size={14} />
-                  {def.label}
-                  {count !== null && count > 0 && (
-                    <span className={`ml-1 rounded-full px-1.5 text-[10px] ${
-                      active ? "bg-primary-foreground/20" : "bg-muted"
-                    }`}>{count}</span>
-                  )}
-                </button>
-              )
-            })}
-          </div>
-
-          {activeTab === "realtime" ? (
-            <RealtimeInterface models={models} />
-          ) : (
+      {tab !== "realtime" && (
+        <div className="relative z-30 flex flex-wrap items-center gap-2">
+          <ModelSelector models={filteredModels} selectedModelId={selectedModelId} onSelect={select} agents={tab === "text" ? agents : []} />
+          <ModelStatusChip model={effectiveModel} agentModel={Boolean(selectedAgent)} />
+          {selectedAgent && <AgentChip slug={selectedAgent.slug} systemPrompt={selectedAgent.systemPrompt} />}
+          {tab === "text" && (
             <>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex-1 min-w-0">
-                  <ModelSelector
-                    models={filteredModels}
-                    selectedModelId={selectedModelId}
-                    onSelect={setSelectedModelId}
-                    agents={activeTab === "text" ? agents : []}
-                  />
-                </div>
-                <NodeSelector />
-                {activeTab === "text" && (
-                  <button
-                    type="button"
-                    onClick={() => setChatKey((k) => k + 1)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-                  >
-                    <MessageSquarePlus size={14} />
-                    Nueva conversacion
-                  </button>
+              <button
+                type="button"
+                onClick={() => setChatKey((k) => k + 1)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                title="Empieza una conversación nueva (la actual se descarta)"
+              >
+                <MessageSquarePlus size={14} />
+                <span className="hidden sm:inline">Nueva</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowParams((p) => !p)}
+                aria-pressed={showParams}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-sm",
+                  showParams ? "border-primary/40 bg-primary/10 text-primary" : "border-border text-muted-foreground hover:bg-muted hover:text-foreground",
                 )}
-                {activeTab !== "video" && (
-                <button
-                  type="button"
-                  onClick={() => setShowParams((p) => !p)}
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm transition-colors ${
-                    showParams
-                      ? "border-primary/40 bg-primary/10 text-primary"
-                      : "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
-                  }`}
-                  title={showParams ? "Ocultar parametros" : "Mostrar parametros"}
-                >
-                  <SlidersHorizontal size={14} />
-                  <span className="hidden sm:inline">Params</span>
-                </button>
-                )}
-              </div>
-
-              {selectedAgent && activeTab === "text" && (
-                <Tooltip.Provider delayDuration={200}>
-                  <Tooltip.Root>
-                    <Tooltip.Trigger asChild>
-                      <div
-                        role="status"
-                        className="flex cursor-help items-start gap-2 rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-sm text-primary"
-                      >
-                        <Sparkles size={16} className="mt-0.5 shrink-0" />
-                        <span>
-                          Powered by agent:{" "}
-                          <code className="font-mono">agent/{selectedAgent.slug}</code>. El system
-                          prompt y las tools los impone el agente.
-                        </span>
-                      </div>
-                    </Tooltip.Trigger>
-                    <Tooltip.Portal>
-                      <Tooltip.Content
-                        side="bottom"
-                        className="z-50 max-w-md whitespace-pre-wrap rounded-md border border-border bg-popover p-3 text-xs shadow-md"
-                      >
-                        <p className="mb-1 font-semibold">System prompt</p>
-                        <p className="font-mono text-[11px] text-muted-foreground">
-                          {selectedAgent.systemPrompt.slice(0, 600)}
-                          {selectedAgent.systemPrompt.length > 600 ? "..." : ""}
-                        </p>
-                        <Tooltip.Arrow className="fill-border" />
-                      </Tooltip.Content>
-                    </Tooltip.Portal>
-                  </Tooltip.Root>
-                </Tooltip.Provider>
-              )}
-
-              {effectiveModel && effectiveModel.status !== "loaded" && (
-                <div role="alert" className="flex items-start gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-3 text-sm text-amber-100">
-                  <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
-                  <div>
-                    <span className="font-medium">
-                      {selectedAgent ? "Modelo del agente no cargado" : "Modelo no cargado"}
-                    </span>
-                    {" — "}estado actual:{" "}
-                    <span className="font-mono">{effectiveModel.status}</span>
-                    {selectedAgent && (
-                      <>
-                        {" ("}
-                        <span className="font-mono">{effectiveModel.displayName}</span>
-                        {")"}
-                      </>
-                    )}
-                    .{" "}La primera llamada lo cargara automaticamente (puede tardar 1-2 min en frio).{" "}
-                    <Link to="/models" className="underline underline-offset-2 hover:text-amber-50">
-                      Gestionar modelos
-                    </Link>
-                  </div>
-                </div>
-              )}
-
-              {filteredModels.length === 0 && !selectedAgent && (
-                <div
-                  role="status"
-                  className="rounded-md border border-border bg-card px-3 py-4 text-sm text-muted-foreground"
-                >
-                  {TAB_DEFS.find((t) => t.id === activeTab)?.emptyHint}
-                </div>
-              )}
-
-              <div className={`grid gap-4 transition-all duration-200 ${paramsVisible ? "xl:grid-cols-[minmax(0,1fr)_320px]" : ""}`}>
-                <section className="h-[calc(100vh-16rem)] min-h-[400px]">
-                  {activeTab === "text" && (
-                    <ChatInterface
-                      key={chatKey}
-                      modelId={selectedModelId}
-                      backendType={selectedModel?.backendType ?? null}
-                      params={effectiveParams}
-                      modelContextLength={effectiveModel?.capabilities.contextLength ?? null}
-                      audioInputCapable={Boolean(effectiveModel?.capabilities.audioInput)}
-                    />
-                  )}
-                  {activeTab === "embeddings" && (
-                    <PoolingInterface
-                      modelId={selectedModelId}
-                      scoreCapable={Boolean(selectedModel?.capabilities.score)}
-                      rerankCapable={Boolean(selectedModel?.capabilities.rerank)}
-                      classificationCapable={Boolean(selectedModel?.capabilities.classification)}
-                    />
-                  )}
-                  {activeTab === "image" && (
-                    <ImageInterface
-                      modelId={selectedModelId}
-                      params={effectiveParams}
-                      canGenerate={Boolean(selectedModel?.capabilities.imageGeneration)}
-                      canEdit={Boolean(selectedModel?.capabilities.imageEditing)}
-                      supportsMultiRef={selectedModelId === "qwen-image-edit-plus" || selectedModelId.endsWith("/qwen-image-edit-plus")}
-                      editDraft={imageDraft}
-                      onDraftConsumed={() => setImageDraft(null)}
-                      onSendToEdit={(url, prompt) => setImageDraft({ url, prompt })}
-                      onSendToVideo={
-                        hasVideoModel
-                          ? (url, prompt) => {
-                              setVideoDraft({ url, prompt })
-                              setTab("video")
-                            }
-                          : undefined
-                      }
-                    />
-                  )}
-                  {activeTab === "video" && (
-                    <VideoInterface
-                      modelId={selectedModelId}
-                      draft={videoDraft}
-                      onDraftConsumed={() => setVideoDraft(null)}
-                    />
-                  )}
-                  {activeTab === "audio" && (
-                    <AudioInterface
-                      modelId={selectedModelId}
-                      params={effectiveParams}
-                      canTranscribe={Boolean(selectedModel?.capabilities.audioTranscription)}
-                      canTTS={Boolean(selectedModel?.capabilities.tts)}
-                    />
-                  )}
-                </section>
-                {paramsVisible && (
-                  <ParamsPanel
-                    params={params}
-                    onChange={setParams}
-                    disableSystemPrompt={Boolean(selectedAgent)}
-                    modelContextLength={effectiveModel?.capabilities.contextLength ?? null}
-                  />
-                )}
-              </div>
+                title={showParams ? "Ocultar parámetros" : "Mostrar parámetros"}
+              >
+                <SlidersHorizontal size={14} />
+                <span className="hidden sm:inline">Parámetros</span>
+              </button>
             </>
           )}
-        </>
+        </div>
       )}
+
+      {tab !== "realtime" && filteredModels.length === 0 && !selectedAgent && (
+        <div role="status" className="rounded-md border border-border bg-card px-3 py-3 text-sm text-muted-foreground">
+          {TAB_DEFS.find((t) => t.id === tab)?.emptyHint}
+        </div>
+      )}
+
+      <div className="min-h-0 flex-1">
+        {visited.has("text") && (
+          <div className={cn(pane("text"), "grid grid-rows-[minmax(0,1fr)] gap-3", paramsVisible && "xl:grid-cols-[minmax(0,1fr)_300px]")}>
+            <section className="h-full min-h-0">
+              <ChatInterface
+                key={chatKey}
+                modelId={textModelId}
+                backendType={models.find((m) => m.modelId === textModelId)?.backendType ?? null}
+                params={textAgent ? { ...params, systemPrompt: "" } : params}
+                modelContextLength={textModel?.capabilities.contextLength ?? null}
+                audioInputCapable={Boolean(textModel?.capabilities.audioInput)}
+              />
+            </section>
+            {paramsVisible && (
+              <div className="min-h-0 overflow-y-auto">
+                <ParamsPanel
+                  params={params}
+                  onChange={setParams}
+                  disableSystemPrompt={Boolean(textAgent)}
+                  modelContextLength={textModel?.capabilities.contextLength ?? null}
+                />
+              </div>
+            )}
+          </div>
+        )}
+        {visited.has("image") && (
+          <div className={cn(pane("image"), "overflow-y-auto")}>
+            <ImageInterface
+              modelId={modelFor("image")}
+              canGenerate={Boolean(modelOf("image")?.capabilities.imageGeneration)}
+              canEdit={Boolean(modelOf("image")?.capabilities.imageEditing)}
+              supportsMultiRef={modelFor("image") === "qwen-image-edit-plus" || modelFor("image").endsWith("/qwen-image-edit-plus")}
+              editDraft={imageDraft}
+              onDraftConsumed={() => setImageDraft(null)}
+              onSendToEdit={(url, prompt) => setImageDraft({ url, prompt })}
+              onSendToVideo={
+                hasVideoModel
+                  ? (url, prompt) => {
+                      setVideoDraft({ url, prompt })
+                      openTab("video")
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        )}
+        {visited.has("video") && (
+          <div className={cn(pane("video"), "overflow-y-auto")}>
+            <VideoInterface modelId={modelFor("video")} draft={videoDraft} onDraftConsumed={() => setVideoDraft(null)} />
+          </div>
+        )}
+        {visited.has("audio") && (
+          <div className={cn(pane("audio"), "overflow-y-auto")}>
+            <AudioInterface
+              modelId={modelFor("audio")}
+              canTranscribe={Boolean(modelOf("audio")?.capabilities.audioTranscription)}
+              canTTS={Boolean(modelOf("audio")?.capabilities.tts)}
+            />
+          </div>
+        )}
+        {visited.has("embeddings") && (
+          <div className={cn(pane("embeddings"), "overflow-y-auto")}>
+            <PoolingInterface
+              modelId={modelFor("embeddings")}
+              scoreCapable={Boolean(modelOf("embeddings")?.capabilities.score)}
+              rerankCapable={Boolean(modelOf("embeddings")?.capabilities.rerank)}
+              classificationCapable={Boolean(modelOf("embeddings")?.capabilities.classification)}
+            />
+          </div>
+        )}
+        {visited.has("realtime") && (
+          <div className={cn(pane("realtime"), "overflow-y-auto")}>
+            <RealtimeInterface models={models} />
+          </div>
+        )}
+      </div>
     </div>
+  )
+}
+
+/** «Agente»: el system prompt y las herramientas los pone él. */
+function AgentChip({ slug, systemPrompt }: { slug: string; systemPrompt: string }) {
+  return (
+    <Tooltip.Provider delayDuration={200}>
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <span className="inline-flex cursor-help items-center gap-1 rounded-full bg-primary/15 px-2.5 py-1 text-xs text-primary" role="status">
+            <Sparkles size={12} /> agente: system prompt y tools propios
+          </span>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content side="bottom" className="z-50 max-w-md whitespace-pre-wrap rounded-md border border-border bg-popover p-3 text-xs shadow-md">
+            <p className="mb-1 font-semibold">agent/{slug}</p>
+            <p className="font-mono text-[11px] text-muted-foreground">
+              {systemPrompt.slice(0, 600)}
+              {systemPrompt.length > 600 ? "…" : ""}
+            </p>
+            <Tooltip.Arrow className="fill-border" />
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
   )
 }

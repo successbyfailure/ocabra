@@ -6,7 +6,6 @@ export interface PlaygroundParams {
   maxTokens: number
   topP: number
   systemPrompt: string
-  responseFormat: "text" | "json" | "verbose_json"
 }
 
 interface ParamsPanelProps {
@@ -153,21 +152,6 @@ export function ParamsPanel({
           />
         </div>
 
-        <div className="space-y-1">
-          <div className="flex items-center text-sm text-muted-foreground">
-            <span>response_format</span>
-            <ParamTooltip text="Formato de la respuesta del modelo" />
-          </div>
-          <select
-            value={params.responseFormat}
-            onChange={(event) => onChange({ ...params, responseFormat: event.target.value as PlaygroundParams["responseFormat"] })}
-            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
-          >
-            <option value="text">text</option>
-            <option value="json">json</option>
-            <option value="verbose_json">verbose_json</option>
-          </select>
-        </div>
       </aside>
     </Tooltip.Provider>
   )

@@ -86,7 +86,7 @@ export function RealtimeInterface({ models }: RealtimeInterfaceProps) {
   const chatModels = useMemo(
     () =>
       models
-        .filter((m) => m.capabilities.chat)
+        .filter((m) => m.capabilities.chat && !m.capabilities.rerank && !m.capabilities.score)
         .sort((a, b) => {
           const al = a.status === "loaded" ? 0 : 1
           const bl = b.status === "loaded" ? 0 : 1

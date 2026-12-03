@@ -1,12 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Mic, Square, Upload } from "lucide-react"
 import { toast } from "sonner"
-import type { PlaygroundParams } from "@/components/playground/ParamsPanel"
 
 import { playgroundFetch } from "@/lib/playgroundNode"
 interface AudioInterfaceProps {
   modelId: string
-  params: PlaygroundParams
   canTranscribe?: boolean
   canTTS?: boolean
 }
@@ -72,12 +70,14 @@ async function blobToWav(blob: Blob, targetSr = 16000): Promise<Blob> {
   return new Blob([wavBuf], { type: "audio/wav" })
 }
 
-export function AudioInterface({ modelId, params, canTranscribe = true, canTTS = true }: AudioInterfaceProps) {
+export function AudioInterface({ modelId, canTranscribe = true, canTTS = true }: AudioInterfaceProps) {
   // Transcription state
   const [recording, setRecording] = useState(false)
   const [audioUrl, setAudioUrl] = useState<string | null>(null)
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null)
   const [transcript, setTranscript] = useState("")
+  // Antes salía en el panel de parámetros del chat, donde no pintaba nada.
+  const [format, setFormat] = useState<"text" | "json" | "verbose_json">("verbose_json")
   const [segments, setSegments] = useState<TranscriptionSegment[]>([])
   const [runningTranscription, setRunningTranscription] = useState(false)
 
@@ -162,8 +162,7 @@ export function AudioInterface({ modelId, params, canTranscribe = true, canTTS =
       const form = new FormData()
       form.append("file", audioBlob, "audio.webm")
       form.append("model", modelId)
-      form.append("response_format", params.responseFormat)
-      form.append("temperature", String(params.temperature))
+      form.append("response_format", format)
 
       const response = await playgroundFetch("/v1/audio/transcriptions", {
         method: "POST",
@@ -175,14 +174,14 @@ export function AudioInterface({ modelId, params, canTranscribe = true, canTTS =
         const msg = err?.error?.message ?? err?.detail?.error?.message ?? (typeof err?.detail === "string" ? err.detail : null) ?? `HTTP ${response.status}`
         throw new Error(String(msg))
       }
-      if (params.responseFormat === "text") {
+      if (format === "text") {
         setTranscript(await response.text())
         setSegments([])
       } else {
         const payload = await response.json()
         setTranscript(String(payload?.text ?? ""))
         setSegments(
-          params.responseFormat === "verbose_json" && Array.isArray(payload?.segments)
+          format === "verbose_json" && Array.isArray(payload?.segments)
             ? payload.segments.map((s: { start?: number; end?: number; text?: string }) => ({
                 start: String(s?.start ?? ""),
                 end: String(s?.end ?? ""),
@@ -329,6 +328,17 @@ export function AudioInterface({ modelId, params, canTranscribe = true, canTTS =
                 Detener
               </button>
             )}
+            <select
+              value={format}
+              onChange={(e) => setFormat(e.target.value as typeof format)}
+              aria-label="Formato de la transcripción"
+              title="response_format de /v1/audio/transcriptions"
+              className="rounded-md border border-border bg-background px-2 py-2 text-sm"
+            >
+              <option value="verbose_json">Con tiempos (segmentos)</option>
+              <option value="text">Solo texto</option>
+              <option value="json">JSON</option>
+            </select>
             <button type="button" onClick={() => void transcribe()}
               disabled={runningTranscription || !modelId}
               className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">

@@ -11,7 +11,6 @@ import {
   X,
 } from "lucide-react"
 import { toast } from "sonner"
-import type { PlaygroundParams } from "@/components/playground/ParamsPanel"
 
 import { fileFromClipboard, fileFromUrl } from "@/lib/imageFiles"
 import { playgroundFetch } from "@/lib/playgroundNode"
@@ -57,7 +56,6 @@ const MAX_REFS = 3
 
 interface ImageInterfaceProps {
   modelId: string
-  params: PlaygroundParams
   canGenerate?: boolean
   canEdit?: boolean
   supportsMultiRef?: boolean
@@ -70,7 +68,6 @@ interface ImageInterfaceProps {
 
 export function ImageInterface({
   modelId,
-  params,
   canGenerate = true,
   canEdit = true,
   supportsMultiRef = false,
@@ -298,7 +295,7 @@ export function ImageInterface({
       toast.success(
         mode === "edit"
           ? `${next.length} imagen(es) editada(s) en ${(durationMs / 1000).toFixed(1)}s`
-          : `${next.length} imagen(es) generada(s) en ${(durationMs / 1000).toFixed(1)}s (${params.responseFormat})`,
+          : `${next.length} imagen(es) generada(s) en ${(durationMs / 1000).toFixed(1)}s`,
       )
     } catch (err) {
       if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
