@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.174.1 — 2026-12-03
+
+- **Federación → Nube muestra los pods de entrenamiento en marcha** (trabajo,
+  fase, GPU, precio y coste hasta ahora, con enlace a Entrenamiento). No son
+  nodos de la federación, así que antes no aparecían en ningún sitio de esa
+  página. `GET /ocabra/cloud/runpod` trae el campo nuevo `training_pods`.
+
 ## 0.174.0 — 2026-12-03
 
 - Sin cambios en la API. Playground: la pestaña Embeddings usa

@@ -139,12 +139,27 @@ export interface CloudOrphan {
   cost_per_hr: number | null;
 }
 
+/** Pod de un entrenamiento en marcha (página Entrenamiento); no es un nodo. */
+export interface CloudTrainingPod {
+  pod_id: string;
+  name: string;
+  status: string;
+  cost_per_hr: number | null;
+  gpu_type_id: string | null;
+  job_id: string;
+  job_name: string;
+  job_status: string;
+  phase: string | null;
+  started_at: string | null;
+}
+
 export interface CloudProviderInfo {
   provider: string;
   has_api_key: boolean;
   settings: CloudSettings;
   month_spend_usd?: number;
   orphans?: CloudOrphan[];
+  training_pods?: CloudTrainingPod[];
   last_reconcile_at?: number | null;
   last_error?: string | null;
 }

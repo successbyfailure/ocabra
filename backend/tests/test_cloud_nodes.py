@@ -949,6 +949,9 @@ async def test_training_pods_are_not_orphans_while_the_job_runs(hub):
     try:
         await fm.cloud.reconcile()
         assert "train" not in [o["pod_id"] for o in fm.cloud.orphans]
+        # Se lista aparte, con su trabajo, para que se vea que está cobrando.
+        (listed,) = fm.cloud.training_pods
+        assert listed["pod_id"] == "train" and listed["job_name"] == "t" and listed["cost_per_hr"] == 0.59
         with pytest.raises(CloudError):
             await fm.cloud.terminate_orphan("train")
         # Terminado el trabajo, un pod que siga vivo sí es huérfano.

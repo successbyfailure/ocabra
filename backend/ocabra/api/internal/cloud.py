@@ -60,12 +60,15 @@ async def get_runpod(
     """Return RunPod config and spend.
 
     Returns:
-        ``{provider, has_api_key, settings, month_spend_usd, orphans, last_reconcile_at, last_error}``.
+        ``{provider, has_api_key, settings, month_spend_usd, orphans, training_pods,
+        last_reconcile_at, last_error}`` (``training_pods``: pods of running
+        training jobs, which are not nodes).
     """
     cloud = _cloud(request)
     out = await cloud.get_provider("runpod")
     out["month_spend_usd"] = await cloud.month_spend()
     out["orphans"] = cloud.orphans
+    out["training_pods"] = cloud.training_pods
     out["last_reconcile_at"] = cloud.last_reconcile_at
     out["last_error"] = cloud.last_error
     return out

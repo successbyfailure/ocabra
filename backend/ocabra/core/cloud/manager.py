@@ -201,6 +201,8 @@ class CloudNodeManager:
         # Peticiones de máquina que esperan capacidad (core/cloud/requests.py).
         self.requests = LaunchRequestQueue(self)
         self.orphans: list[dict[str, Any]] = []
+        # Pods de entrenamientos en marcha (no son nodos: se listan aparte).
+        self.training_pods: list[dict[str, Any]] = []
         self.last_reconcile_at: float | None = None
         self.last_error: str | None = None
         self._gpu_cache: tuple[float, list[dict[str, Any]]] | None = None
@@ -960,7 +962,7 @@ class CloudNodeManager:
         logger.info("cloud_node_terminated", node=out["name"], reason=reason)
         return out
 
-    async def _training_pod_ids(self) -> set[str]:
+    async def _training_pods(self) -> dict[str, dict[str, Any]]:
         """Pods de entrenamientos en marcha (página Entrenamiento).
 
         También se llaman ``ocabra-…`` pero no son nodos: sin esto salían como
@@ -975,16 +977,26 @@ class CloudNodeManager:
         try:
             async with self.fm.session_factory() as session:
                 rows = await session.execute(
-                    sa.select(TrainingJob.pod_id).where(
+                    sa.select(TrainingJob).where(
                         TrainingJob.target == "pod",
                         TrainingJob.status.in_(ACTIVE),
                         TrainingJob.pod_id.is_not(None),
                     )
                 )
-                return {pod_id for (pod_id,) in rows if pod_id}
+                return {
+                    job.pod_id: {
+                        "job_id": str(job.id),
+                        "job_name": job.name,
+                        "job_status": job.status,
+                        "phase": job.phase,
+                        "started_at": job.started_at.isoformat() if job.started_at else None,
+                    }
+                    for job in rows.scalars()
+                    if job.pod_id
+                }
         except Exception as exc:  # noqa: BLE001 — sin la tabla (BD vieja) no hay entrenamientos
             logger.warning("cloud_training_pods_unavailable", error=str(exc))
-            return set()
+            return {}
 
     async def terminate_orphan(self, pod_id: str, provider: str = "runpod") -> None:
         if not any(o["pod_id"] == pod_id for o in self.orphans):
@@ -1028,7 +1040,8 @@ class CloudNodeManager:
                 await client.aclose()
             self.last_reconcile_at = time.time()
             by_id = {p.pod_id: p for p in pods}
-            tracked = {r.provider_pod_id for r in live} | await self._training_pod_ids()
+            training = await self._training_pods()
+            tracked = {r.provider_pod_id for r in live} | set(training)
             # Orphans: ours by name, unknown to the DB (live rows only: a
             # terminated row whose pod still exists is also an orphan).
             self.orphans = [
@@ -1042,6 +1055,18 @@ class CloudNodeManager:
                 if p.name.startswith(POD_NAME_PREFIX)
                 and p.pod_id not in tracked
                 and p.status != "terminated"
+            ]
+            self.training_pods = [
+                {
+                    "pod_id": p.pod_id,
+                    "name": p.name,
+                    "status": p.status,
+                    "cost_per_hr": p.cost_per_hr,
+                    "gpu_type_id": p.gpu_type_id,
+                    **training[p.pod_id],
+                }
+                for p in pods
+                if p.pod_id in training and p.status != "terminated"
             ]
 
             now = _now()

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import * as Dialog from "@radix-ui/react-dialog"
-import { AlertTriangle, ArrowUpCircle, Ban, Clock, Cloud, Cpu, KeyRound, Loader2, PackagePlus, Power, RefreshCw, Rocket, Settings2, Trash2, X } from "lucide-react"
+import { AlertTriangle, ArrowUpCircle, Ban, Clock, Cloud, Cpu, GraduationCap, KeyRound, Loader2, PackagePlus, Power, RefreshCw, Rocket, Settings2, Trash2, X } from "lucide-react"
 import { toast } from "sonner"
+import { Link } from "react-router"
 import { api, request } from "@/api/client"
 import { formatSeconds, podReadinessParts } from "@/lib/format"
 import { VolumesPanel } from "./VolumesPanel"
@@ -918,6 +919,30 @@ export function CloudSection() {
             {info.last_error && (
               <div className="border-t border-border px-4 py-2 text-xs text-red-600 dark:text-red-300">
                 La vigilancia de nodos falló: {info.last_error}
+              </div>
+            )}
+            {(info.training_pods ?? []).length > 0 && (
+              <div className="border-t border-border px-4 py-2 text-sm">
+                <div className="flex items-center gap-1.5 font-medium">
+                  <GraduationCap size={14} /> Pods de entrenamiento
+                  <span className="text-xs font-normal text-muted-foreground">
+                    (no son nodos: se gestionan en Entrenamiento y se apagan al acabar)
+                  </span>
+                </div>
+                {info.training_pods!.map((p) => (
+                  <div key={p.pod_id} className="mt-1 flex flex-wrap items-center gap-3 text-xs">
+                    <span className="font-mono">{p.name}</span>
+                    <span className="text-muted-foreground">
+                      {p.job_name} · {p.phase ?? p.job_status} · {p.gpu_type_id ?? "?"} · {usd(p.cost_per_hr, 3)}/h
+                      {p.started_at && p.cost_per_hr
+                        ? ` · ~${usd(((Date.now() - Date.parse(p.started_at)) / 3_600_000) * p.cost_per_hr, 2)} hasta ahora`
+                        : ""}
+                    </span>
+                    <Link to="/training" className={`${btnCls} ml-auto`}>
+                      Ver entrenamiento
+                    </Link>
+                  </div>
+                ))}
               </div>
             )}
             {(info.orphans ?? []).length > 0 && (
