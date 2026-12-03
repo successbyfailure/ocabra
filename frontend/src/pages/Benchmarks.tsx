@@ -1109,6 +1109,7 @@ function ExecutionEnvironment({ attempt }: { attempt?: BenchmarkAttempt }) {
           requests.requestTimeMs != null ? `${(requests.requestTimeMs / 1000).toFixed(1)} s acumulados de petición` : null,
           requests.computeTimeMs != null ? `${(requests.computeTimeMs / 1000).toFixed(1)} s de prefill + generación` : null,
           requests.gpuEnergyWh != null ? `${requests.gpuEnergyWh.toFixed(1)} Wh estimados de GPU` : null,
+          ...Object.entries(requests.reasoningEffortDowngrades ?? {}).map(([change, count]) => `Razonamiento ${change} en ${count} peticiones (el proveedor no admite el pedido)`),
           requests.errors ? `${requests.errors} errores` : "Sin errores HTTP",
         ]} />
       </div>

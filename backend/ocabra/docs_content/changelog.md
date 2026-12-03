@@ -16,6 +16,14 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.171.3 — 2026-12-03
+
+- **Benchmarks con proveedor externo: si el modelo no admite el nivel de
+  razonamiento pedido, se usa el más cercano.** Mistral Large 4 en Nvidia NIM
+  rechaza `reasoning_effort: "none"` con un 400, y cada caso que lo pedía
+  contaba como rechazo del proveedor y tumbaba la prueba. Ahora el hub repite
+  con `low` y lo anota en el intento (`reasoningEffortDowngrades`).
+
 ## 0.171.2 — 2026-12-02
 
 - **Benchmarks con proveedor externo: una caída pasajera del proveedor ya no

@@ -510,10 +510,19 @@ el modelo elegido admita las llamadas a herramientas de la suite. El
 proveedor debe admitir chat completions, y los
 totales de tokens dependen del campo `usage` que devuelva.
 
-Las respuestas pasajeras del proveedor (429, 500, 502, 503 y 504, y los
-cortes de conexión) se reintentan en el hub hasta seis veces, respetando su
-`Retry-After` (como mucho 120 s) o con esperas de 2 a 60 s; el runner solo ve
-la respuesta final. Los runners puntúan un error como respuesta mala, así que
-si tras los reintentos sigue fallando más del 2 % de las peticiones, el intento
-se da por fallido en vez de publicar una nota que no mide el modelo. Los
-reintentos quedan en `environment.requests.retries`.
+Las respuestas pasajeras del proveedor (429, 500, 502, 503, 504 y 529, y los
+cortes de conexión) se reintentan en el hub durante unos 10 minutos,
+respetando su `Retry-After` (como mucho 120 s) o con esperas de 2 a 180 s; el
+runner solo ve la respuesta final. Corrala puntúa un error como respuesta mala,
+así que si tras los reintentos sigue fallando más del 2 % de sus peticiones,
+el intento se da por fallido en vez de publicar una nota que no mide el modelo
+(IFEval y Fulcrum reintentan por su cuenta y BFCL marca sus casos con error).
+Los reintentos quedan en `environment.requests.retries`.
+
+Si el proveedor responde 400 a un `reasoning_effort` que el modelo no admite
+(`none` o `minimal`; Mistral Large 4 en Nvidia NIM solo acepta `low` en
+adelante), el hub repite la petición con `low` y, desde ese momento, manda
+`low` directamente. Cuántas peticiones cambiaron queda en
+`environment.requests.reasoningEffortDowngrades` y se ve en el entorno del
+intento: esa nota mide el modelo con el razonamiento mínimo que admite, no sin
+razonar.

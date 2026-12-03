@@ -199,3 +199,51 @@ def test_los_reintentos_aguantan_unos_diez_minutos_de_caida():
     from ocabra.benchmarks.provider_inference import RETRY_DELAYS_S
 
     assert 540 <= sum(RETRY_DELAYS_S) <= 900
+
+
+async def _send(inference, body: dict) -> int:
+    manager = SimpleNamespace(capture_exchange=lambda **kwargs: None)
+    reply = await inference.forward("chat/completions", json.dumps(body).encode(), manager)
+    async for _chunk in reply.body_iterator:
+        pass
+    return reply.status_code
+
+
+@pytest.mark.asyncio
+async def test_nivel_de_razonamiento_rechazado_pasa_al_mas_cercano():
+    """Mistral Large 4 en Nvidia NIM: 400 a reasoning_effort «none» (02/12)."""
+    sent = []
+
+    async def upstream(request: httpx.Request) -> httpx.Response:
+        effort = json.loads(request.content).get("reasoning_effort")
+        sent.append(effort)
+        if effort == "none":
+            return httpx.Response(400, json={"message": "Invalid request"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+        inference, _ = _inference(client, uuid.uuid4())
+        none = {"model": "vendor/model", "reasoning_effort": "none"}
+        assert await _send(inference, none) == 200
+        assert await _send(inference, none) == 200
+        assert await _send(inference, {**none, "reasoning_effort": "medium"}) == 200
+    # La segunda ya va directa con «low»: el proveedor ya dijo que no admite «none».
+    assert sent == ["none", "low", "low", "medium"]
+    assert inference.errors == 0 and inference.rejection is None
+    assert inference.usage()["reasoningEffortDowngrades"] == {"none→low": 2}
+
+
+@pytest.mark.asyncio
+async def test_un_400_por_otra_cosa_sigue_siendo_rechazo():
+    sent = []
+
+    async def upstream(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content).get("reasoning_effort"))
+        return httpx.Response(400, json={"message": "Invalid request"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
+        inference, _ = _inference(client, uuid.uuid4())
+        assert await _send(inference, {"model": "vendor/model", "reasoning_effort": "none"}) == 400
+        assert await _send(inference, {"model": "vendor/model"}) == 400
+    assert sent == ["none", "low", None]
+    assert inference.rejection == 400 and "reasoningEffortDowngrades" not in inference.usage()

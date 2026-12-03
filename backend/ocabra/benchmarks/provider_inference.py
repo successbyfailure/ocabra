@@ -31,6 +31,13 @@ RETRY_DELAYS_S = (2.0, 5.0, 10.0, 20.0, 40.0, 60.0, 120.0, 180.0, 180.0)
 MAX_RETRY_AFTER_S = 120.0
 
 
+# Niveles de razonamiento que algunos modelos del proveedor no admiten, con el
+# más cercano que sí. Mistral Large 4 en Nvidia NIM responde 400 «Invalid
+# request» a ``reasoning_effort: "none"`` y acepta ``low``/``medium`` (02/12):
+# sin esto, cada caso de Corrala que pide no razonar contaba como rechazo.
+EFFORT_FALLBACK = {"none": "low", "minimal": "low"}
+
+
 def retry_delay(attempt: int, retry_after: str | None) -> float:
     """Espera antes del reintento ``attempt`` (0, 1, …): la que pida el
     proveedor en ``Retry-After`` (segundos, con tope) o una progresiva."""
@@ -68,6 +75,10 @@ class ProviderInference:
     # como error si el reintento acaba bien).
     retries: int = 0
     max_retries: int = len(RETRY_DELAYS_S)
+    # Niveles de razonamiento sustituidos porque el proveedor los rechaza
+    # (``"none→low"`` → peticiones), y los que ya se sabe que rechaza.
+    effort_downgrades: dict[str, int] = field(default_factory=dict)
+    rejected_efforts: set[str] = field(default_factory=set)
     sleep: object = field(default=asyncio.sleep, repr=False)
 
     def usage(self) -> dict:
@@ -79,7 +90,13 @@ class ProviderInference:
             "inputTokens": self.input_tokens if self.token_coverage else None,
             "outputTokens": self.output_tokens if self.token_coverage else None,
             "tokenCoverage": self.token_coverage,
-        }
+            **({"reasoningEffortDowngrades": dict(self.effort_downgrades)}
+               if self.effort_downgrades else {}),
+        }  # fmt: skip
+
+    @staticmethod
+    def _downgrade_effort(request: dict, effort: str) -> bytes:
+        return json.dumps({**request, "reasoning_effort": EFFORT_FALLBACK[effort]}).encode()
 
     async def forward(self, endpoint: str, body: bytes, manager: BenchmarkManager) -> Response:
         try:
@@ -117,6 +134,10 @@ class ProviderInference:
 
         start = time.monotonic()
         attempt = 0
+        effort = request.get("reasoning_effort")
+        downgraded = False
+        if isinstance(effort, str) and effort in self.rejected_efforts:
+            body, downgraded = self._downgrade_effort(request, effort), True
         while True:
             try:
                 upstream = await self.client.send(
@@ -143,6 +164,18 @@ class ProviderInference:
                     {"error": {"message": "El proveedor de benchmark no responde"}},
                     status_code=502,
                 )
+            if (
+                upstream.status_code == 400
+                and not downgraded
+                and isinstance(effort, str)
+                and effort in EFFORT_FALLBACK
+            ):
+                # Puede que rechace el nivel de razonamiento: se prueba con el
+                # más cercano que suele admitir. Si vuelve a dar 400, el
+                # rechazo era por otra cosa y se trata como tal.
+                await upstream.aclose()
+                body, downgraded = self._downgrade_effort(request, effort), True
+                continue
             if upstream.status_code in RETRY_STATUS and attempt < self.max_retries:
                 retry_after = upstream.headers.get("retry-after")
                 await upstream.aclose()
@@ -153,6 +186,10 @@ class ProviderInference:
             break
         content_type = upstream.headers.get("content-type", "application/json")
         status = upstream.status_code
+        if downgraded and status < 400:
+            self.rejected_efforts.add(str(effort))
+            key = f"{effort}→{EFFORT_FALLBACK[str(effort)]}"
+            self.effort_downgrades[key] = self.effort_downgrades.get(key, 0) + 1
         streamed = "event-stream" in content_type
         if status >= 400:
             self.errors += 1
@@ -218,6 +255,8 @@ class ProviderInference:
         headers = {
             name: upstream.headers[name] for name in ("retry-after",) if name in upstream.headers
         }
+        if downgraded and status < 400:
+            headers["X-Ocabra-Reasoning-Effort"] = EFFORT_FALLBACK[str(effort)]
         return StreamingResponse(
             relay(), status_code=status, media_type=content_type, headers=headers
         )

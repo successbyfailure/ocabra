@@ -135,6 +135,8 @@ export interface BenchmarkAttempt {
       tokenCoverage?: number;
       /** Reintentos por 429/5xx del proveedor externo. */
       retries?: number;
+      /** Niveles de razonamiento que el proveedor rechazaba, sustituidos ({"none→low": peticiones}). */
+      reasoningEffortDowngrades?: Record<string, number>;
     };
   };
   returnCode: number | null;
