@@ -307,6 +307,7 @@ async def heartbeat(
         cuda=cuda,
         privacy_mode=privacy.mode(),
         rules=rules_out,
+        hf_token=bool(settings.hf_token),
         node_id=fm.node_id,
         node_name=fm.node_name,
         version=settings.app_version,

@@ -527,6 +527,7 @@ Un agente se usa como modelo `agent/<slug>` en `/v1/chat/completions`.
 | Método | Ruta | Qué hace | Acceso |
 |---|---|---|---|
 | GET | `/ocabra/config` | Get server configuration | `system_admin` |
+| PUT | `/ocabra/config/hf-token` | Set the Hugging Face token in memory only | `system_admin` |
 | PATCH | `/ocabra/config` | Patch server configuration | `system_admin` |
 | GET | `/ocabra/config/overrides` | Settings saved from the panel | `system_admin` |
 | DELETE | `/ocabra/config/overrides/{key}` | Forget a setting saved from the panel | `system_admin` |

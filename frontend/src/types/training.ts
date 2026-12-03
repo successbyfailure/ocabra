@@ -3,6 +3,7 @@
 export type TrainingDatasetStatus = "draft" | "building" | "ready" | "failed" | "cancelled"
 export type TrainingJobStatus =
   | "queued"
+  | "validating"
   | "launching"
   | "running"
   | "uploading"

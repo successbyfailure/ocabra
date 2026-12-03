@@ -262,6 +262,7 @@ function SettingsDialog({
                 Pasar el HF_TOKEN a los pods
                 <span className="block text-xs text-muted-foreground">
                   Necesario para modelos con acceso restringido en Hugging Face. El token viaja a una máquina de terceros.
+                  En modo 0 data no va en la configuración del pod: el hub se lo pasa por el túnel y solo vive en memoria.
                 </span>
               </span>
             </label>
@@ -464,8 +465,9 @@ function LaunchDialog({
             <span>
               <span className="font-medium">Modo 0 data</span>
               <span className="block text-xs text-muted-foreground">
-                El nodo no guarda nada de las peticiones ni de quién las hace, ni recibe tu token de Hugging
-                Face. Va a Secure Cloud. No protege frente al dueño de la máquina.
+                El nodo no guarda nada de las peticiones ni de quién las hace. Tu token de Hugging Face, si
+                está activado «Pasar el HF_TOKEN», solo lo tiene en memoria. Va a Secure Cloud. No protege
+                frente al dueño de la máquina.
               </span>
             </span>
           </label>

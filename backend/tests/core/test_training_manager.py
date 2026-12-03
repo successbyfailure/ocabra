@@ -177,8 +177,17 @@ def test_evento_de_progreso_con_las_claves_del_trainer():
     train = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(train)
     state = SimpleNamespace(global_step=5, max_steps=30, epoch=0.0123456)
-    event = train.progress_event({"loss": 1.5, "epoch": 0.01, "grad_norm": 2.0, "flag": True}, state, 2**31)
-    assert event == {"loss": 1.5, "epoch": 0.012, "grad_norm": 2.0, "step": 5, "total_steps": 30, "vram_gib": 2.0}
+    event = train.progress_event(
+        {"loss": 1.5, "epoch": 0.01, "grad_norm": 2.0, "flag": True}, state, 2**31
+    )
+    assert event == {
+        "loss": 1.5,
+        "epoch": 0.012,
+        "grad_norm": 2.0,
+        "step": 5,
+        "total_steps": 30,
+        "vram_gib": 2.0,
+    }
     tm.parse_event("@@ " + __import__("json").dumps({"event": "progress", **event}))
 
 
@@ -197,6 +206,43 @@ def test_repo_sin_cuantizar_para_convertir_a_gguf():
     spec = importlib.util.spec_from_file_location("train_script", tm.SCRIPTS_DIR / "train.py")
     train = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(train)
-    assert train.unquantized_repo("unsloth/gemma-4-E2B-it-unsloth-bnb-4bit") == "unsloth/gemma-4-E2B-it"
+    assert (
+        train.unquantized_repo("unsloth/gemma-4-E2B-it-unsloth-bnb-4bit")
+        == "unsloth/gemma-4-E2B-it"
+    )
     assert train.unquantized_repo("unsloth/gemma-3-12b-it-bnb-4bit") == "unsloth/gemma-3-12b-it"
     assert train.unquantized_repo("unsloth/gemma-4-12b-it") == "unsloth/gemma-4-12b-it"
+
+
+def test_el_pod_recibe_los_textos_preparados_y_no_el_dataset_en_crudo(tmp_path: Path):
+    import tarfile
+
+    (tmp_path / "data").mkdir()
+    for name, body in (
+        ("job.json", "{}"),
+        ("train.py", "# trainer"),
+        ("data/train.jsonl", "x" * 1000),
+        ("data/prepared_train.jsonl", '{"text": "a"}\n'),
+        ("data/prepared_eval.jsonl", '{"text": "b"}\n'),
+        ("data/check.jsonl", '{"messages": []}\n'),
+    ):
+        (tmp_path / name).write_text(body)
+    tm._write_bundle(tmp_path)
+    with tarfile.open(tmp_path / "bundle.tgz") as tar:
+        names = sorted(tar.getnames())
+    assert names == [
+        "data/check.jsonl",
+        "data/prepared_eval.jsonl",
+        "data/prepared_train.jsonl",
+        "job.json",
+        "train.py",
+    ]
+
+
+def test_la_validacion_corre_sin_gpu():
+    from ocabra.docker_agent import ops
+
+    argv = ops._training_argv("validate", "12345678-1234-1234-1234-123456789abc", None, "/srv/t")
+    assert "--gpus" not in argv and "CUDA_VISIBLE_DEVICES=" in argv
+    assert argv[-4:] == ["/work/train.py", "--job", "/work/job.json", "--validate"]
+    assert "/srv/t/jobs/12345678-1234-1234-1234-123456789abc:/work" in argv

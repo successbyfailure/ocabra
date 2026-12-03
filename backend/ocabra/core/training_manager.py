@@ -42,7 +42,7 @@ from ocabra.db.training import TrainingDataset, TrainingJob
 logger = structlog.get_logger(__name__)
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "training"
-ACTIVE = ("queued", "launching", "running", "uploading")
+ACTIVE = ("queued", "validating", "launching", "running", "uploading")
 LOCAL_RUNNING = ("launching", "running", "uploading")
 # Lo que un pod puede subir (rutas relativas a out/).
 ARTIFACT_RE = re.compile(
@@ -204,6 +204,13 @@ class TrainingManager:
             for job in rows:
                 job.status = "failed"
                 job.error = "La api se reinició durante el entrenamiento local"
+                job.finished_at = datetime.now(UTC)
+            validating = (
+                await session.execute(select(TrainingJob).where(TrainingJob.status == "validating"))
+            ).scalars()
+            for job in validating:
+                job.status = "failed"
+                job.error = "La api se reinició mientras se validaba en el hub; vuelve a lanzarlo"
                 job.finished_at = datetime.now(UTC)
             datasets = (
                 await session.execute(
@@ -497,7 +504,7 @@ class TrainingManager:
             job = await session.get(TrainingJob, job_id)
             if job is None or job.status != "queued":
                 return None
-            job.status, job.phase, job.started_at = "launching", phase, datetime.now(UTC)
+            job.status, job.phase, job.started_at = "validating", phase, datetime.now(UTC)
             await session.commit()
             await session.refresh(job)
             return job
@@ -536,12 +543,62 @@ class TrainingManager:
                 apply_job_event(job, event)
             await session.commit()
 
+    async def _validate(self, job_id: uuid.UUID, folder: Path) -> bool:
+        """``train.py --validate`` en el hub (CPU): falla gratis, antes de pagar.
+
+        Comprueba parámetros, repos y plantilla, y deja los textos preparados;
+        si va bien, ``job.json`` pasa a usarlos. Devuelve False si el trabajo
+        falló (ya finalizado) o lo cancelaron.
+        """
+        from ocabra.core import docker_ops
+
+        log = folder / "log.txt"
+        code: int | None = None
+        checks: dict[str, Any] | None = None
+        lines = docker_ops.stream("training.run", kind="validate", id=str(job_id))
+        try:
+            with log.open("a", encoding="utf-8") as handle:
+                handle.write("[hub] validando en el hub (CPU) antes de entrenar\n")
+                async for line in lines:
+                    if line.startswith(docker_ops.EXIT_MARKER):
+                        code = int(line[len(docker_ops.EXIT_MARKER) :])
+                        break
+                    handle.write(line + "\n")
+                    handle.flush()
+                    event = parse_event(line)
+                    if (
+                        event
+                        and event.get("event") == "done"
+                        and isinstance(event.get("validation"), dict)
+                    ):
+                        checks = event["validation"]
+                    elif event and event.get("event") == "error":
+                        await self._apply_events(job_id, [event], force=True)
+        finally:
+            await lines.aclose()
+        if code != 0 or checks is None:
+            tail = "\n".join(tail_lines(log, 20))
+            await self._finalize(
+                job_id,
+                ok=False,
+                error=f"La validación en el hub falló (no se ha entrenado):\n{tail}"[:4000],
+            )
+            return False
+        job_file = folder / "job.json"
+        spec = json.loads(job_file.read_text())
+        spec["dataset"].update(
+            prepared=True, check="data/check.jsonl", skipped=checks.get("skipped") or {}
+        )
+        job_file.write_text(json.dumps(spec, ensure_ascii=False, indent=2))
+        job = await self._set(job_id, report={"validation": checks})
+        return job is not None and job.status == "validating"
+
     # ── local ──
     async def _run_local(self, job_id: uuid.UUID) -> None:
         from ocabra.core import docker_ops
 
         async with self._local_lock:
-            job = await self._claim(job_id, "reserving")
+            job = await self._claim(job_id, "validating")
             if job is None:
                 return
             gpu = int(job.target_spec.get("gpu"))
@@ -551,6 +608,9 @@ class TrainingManager:
             folder = await self._prepare_folder(job)
             log = folder / "log.txt"
             code: int | None = None
+            if not await self._validate(job_id, folder):
+                return
+            await self._set(job_id, status="launching", phase="reserving")
             try:
                 if gm is not None:
                     state = await gm.get_state(gpu)
@@ -617,11 +677,14 @@ class TrainingManager:
         return url
 
     async def _run_pod(self, job_id: uuid.UUID) -> None:
-        job = await self._claim(job_id, "pod")
+        job = await self._claim(job_id, "validating")
         if job is None:
             return
         try:
             folder = await self._prepare_folder(job)
+            if not await self._validate(job_id, folder):
+                return
+            await self._set(job_id, status="launching", phase="pod")
             await asyncio.to_thread(_write_bundle, folder)
             token = secrets.token_urlsafe(32)
             hub = await self._hub_url()
@@ -881,9 +944,14 @@ def _write_at(path: Path, offset: int, data: bytes) -> None:
 
 
 def _write_bundle(folder: Path) -> None:
-    """``bundle.tgz`` con lo que necesita el pod: job.json, train.py y los datos."""
+    """``bundle.tgz`` con lo que necesita el pod: job.json, train.py y los textos
+    ya preparados en el hub (más unos ejemplos en crudo para comprobar la
+    plantilla); el dataset en crudo no viaja."""
     buf = io.BytesIO()
+    names = ["job.json", "train.py"]
+    names += [f"data/{n}" for n in ("prepared_train.jsonl", "prepared_eval.jsonl", "check.jsonl")]
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name in ("job.json", "train.py", "data"):
-            tar.add(folder / name, arcname=name)
+        for name in names:
+            if (folder / name).exists():
+                tar.add(folder / name, arcname=name)
     (folder / "bundle.tgz").write_bytes(buf.getvalue())

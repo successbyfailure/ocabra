@@ -209,6 +209,8 @@ class CloudNodeManager:
         self._lock = asyncio.Lock()
         # Background model loads started by the preload driver.
         self._preload_tasks: dict = {}
+        # Last attempt to hand the HF token to a zero_data node (peer_id → monotonic).
+        self._hf_token_sent: dict[str, float] = {}
         # Modelos que un benchmark ya borró del pod (node_id → ids): se marcan
         # «removed» en su precarga en la siguiente pasada del bucle (que es quien
         # escribe esa lista; hacerlo desde fuera pisaría su escritura).
@@ -712,6 +714,37 @@ class CloudNodeManager:
         ]
         return backend_items + items
 
+    async def _deliver_hf_token(self, row: Any, peer: Any, cfg: dict[str, Any]) -> None:
+        """Hand the hub's HF token to a zero_data node, in memory only.
+
+        A zero_data pod does not get ``HF_TOKEN`` in its RunPod ``env`` (RunPod
+        stores and shows it): when «pass HF token» is on, the hub sends it over
+        the tunnel and the node keeps it in its process (``PUT
+        /ocabra/config/hf-token``). The heartbeat says whether it has one, so a
+        restarted pod gets it again. Nodes older than 0.172.4 report nothing
+        (``hf_token is None``) and are left as they were.
+        """
+        token = getattr(self.fm.settings, "hf_token", "") or ""
+        if (
+            row.privacy_mode != "zero_data"
+            or not cfg.get("pass_hf_token")
+            or not token
+            or getattr(peer, "hf_token", None) is not False
+        ):
+            return
+        now = time.monotonic()
+        if now - self._hf_token_sent.get(peer.peer_id, 0.0) < 120:
+            return
+        self._hf_token_sent[peer.peer_id] = now
+        from ocabra.core.cloud.preload import _node_json
+
+        try:
+            await _node_json(self.fm, peer, "PUT", "/ocabra/config/hf-token", {"token": token})
+            peer.hf_token = True
+            logger.info("cloud_node_hf_token_delivered", node=row.name)
+        except Exception as exc:  # noqa: BLE001 — se reintenta en la siguiente vuelta
+            logger.warning("cloud_node_hf_token_failed", node=row.name, error=str(exc))
+
     def mark_preload_removed(self, node_id: str, model_ids: list[str]) -> None:
         """Note models a benchmark deleted from a pod (applied on the next tick)."""
         self._removed_preload.setdefault(str(node_id), set()).update(model_ids)
@@ -1051,6 +1084,8 @@ class CloudNodeManager:
                             else i
                             for i in row.preload_models
                         ]
+                    if peer is not None and peer.online:
+                        await self._deliver_hf_token(row, peer, cfg.get("settings") or {})
                     if (
                         peer is not None
                         and peer.online

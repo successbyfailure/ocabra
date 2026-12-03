@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.172.5 — 2026-12-03
+
+- **Entrenamientos: se validan en el hub antes de gastar GPU.** Antes de
+  alquilar el pod (o vaciar una GPU local) el hub comprueba en CPU los
+  parámetros, que existan los repos del modelo y aplica la plantilla a todo el
+  dataset; un fallo de configuración sale ahí, gratis. El pod recibe los textos
+  ya preparados (menos datos que bajar y ~3 min menos de pod). Nuevo estado
+  `validating`.
+- **Nodos en la nube en modo 0 data: el token de Hugging Face, solo en
+  memoria.** Si está activado «Pasar el HF_TOKEN», el hub se lo pasa al nodo
+  por el túnel y el nodo lo guarda solo en el proceso (no va en la
+  configuración del pod de RunPod ni se escribe en disco); si el pod se
+  reinicia, se lo vuelve a pasar. Nuevo `PUT /ocabra/config/hf-token` y campo
+  `hf_token` (sí/no, nunca el valor) en el heartbeat de federación.
+
 ## 0.172.4 — 2026-12-03
 
 - **Un modelo de chat de llama.cpp ya no queda anunciado como modelo de

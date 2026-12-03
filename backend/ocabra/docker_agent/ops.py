@@ -544,6 +544,7 @@ _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 _TRAINING_KINDS = {
     # kind: (subfolder, script and arguments inside the container, needs a GPU)
     "job": ("jobs", ["/work/train.py", "--job", "/work/job.json"], True),
+    "validate": ("jobs", ["/work/train.py", "--job", "/work/job.json", "--validate"], False),
     "dataset": ("datasets", ["/work/build_mix.py", "--recipe", "/work/recipe.json",
                              "--out", "/work/out"], False),
 }  # fmt: skip

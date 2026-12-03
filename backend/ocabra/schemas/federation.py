@@ -198,6 +198,10 @@ class HeartbeatResponse(BaseModel):
         default=None,
         description="«Mi servidor, mis reglas»: the rules this node applies to the caller (None = all allowed)",
     )
+    hf_token: bool | None = Field(
+        default=None,
+        description="Whether this node has a Hugging Face token (never the token); None from nodes older than 0.172.4",
+    )
 
 
 class PeerTestResult(BaseModel):

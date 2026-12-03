@@ -210,15 +210,127 @@ def unquantized_repo(repo: str) -> str:
     return repo
 
 
+def prepare_texts(
+    tokenizer: Any,
+    root: Path,
+    data: dict[str, Any],
+    template: str,
+    max_seq: int,
+    train_cfg: dict[str, Any],
+) -> tuple[dict[str, list[str]], dict[str, dict[str, int]]]:
+    """Textos de entrenamiento y evaluación con la plantilla aplicada y filtrados."""
+    texts: dict[str, list[str]] = {}
+    skipped: dict[str, dict[str, int]] = {}
+    for split in ("train", "eval"):
+        if not data.get(split):
+            continue
+        rendered, counts = render_split(tokenizer, root / data[split], template, max_seq)
+        skipped[split] = counts
+        if split == "eval":
+            # Evaluar no se cobra por paso pero sí por hora de pod: con unos
+            # cientos basta para ver si la loss de validación baja.
+            rendered = rendered[: int(train_cfg.get("eval_max_examples", 300))]
+        texts[split] = rendered
+    return texts, skipped
+
+
+def read_prepared(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8") as handle:
+        return [json.loads(line)["text"] for line in handle if line.strip()]
+
+
+def same_template(
+    tokenizer: Any, path: Path, template: str, prepared_first: str, scan: int = 50
+) -> bool:
+    """¿La plantilla de ahora produce el primer texto preparado en la validación?
+
+    Se busca entre los primeros ``scan`` ejemplos porque el primero pudo
+    quedar fuera por largo o por roto.
+    """
+    with path.open(encoding="utf-8") as handle:
+        for n, line in enumerate(handle):
+            if n >= scan:
+                break
+            if not line.strip():
+                continue
+            try:
+                if render(tokenizer, json.loads(line), template) == prepared_first:
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+    return False
+
+
+def validate(job: dict[str, Any], root: Path) -> dict[str, Any]:
+    """Comprueba en CPU todo lo que no necesita la GPU y deja los textos listos.
+
+    Se ejecuta en el hub antes de alquilar un pod o de vaciar una GPU local:
+    los fallos de configuración (un parámetro que la versión de TRL no admite,
+    un repo que no existe, una plantilla que no acepta los datos) aparecen aquí
+    gratis. Escribe ``data/prepared_{train,eval}.jsonl`` con la plantilla de
+    Unsloth ya aplicada, que el entrenamiento usa sin repetir ese trabajo.
+    """
+    emit("phase", phase="validating")
+    from huggingface_hub import model_info
+    from transformers import AutoTokenizer
+    from trl import SFTConfig
+    from unsloth.chat_templates import get_chat_template
+
+    train_cfg = job["train"]
+    max_seq = int(train_cfg.get("max_seq_len", 4096))
+    template = str(job.get("chat_template") or "gemma-4")
+    checks: dict[str, Any] = {}
+    model_info(job["base_model"])
+    checks["base_model"] = job["base_model"]
+    if job["gguf"].get("convert", True):
+        gguf_base = job["gguf"].get("base_model_id") or unquantized_repo(job["base_model"])
+        model_info(gguf_base)
+        checks["gguf_base_model"] = gguf_base
+    SFTConfig(**sft_args(train_cfg, max_seq, True, root / "out"), use_cpu=True)
+    tokenizer = get_chat_template(
+        AutoTokenizer.from_pretrained(job["base_model"]), chat_template=template
+    )
+    texts, skipped = prepare_texts(tokenizer, root, job["dataset"], template, max_seq, train_cfg)
+    if not texts.get("train"):
+        raise RuntimeError(f"No quedan ejemplos de entrenamiento: {skipped.get('train')}")
+    for split, rows in texts.items():
+        with (root / f"data/prepared_{split}.jsonl").open("w", encoding="utf-8") as handle:
+            for text in rows:
+                handle.write(json.dumps({"text": text}, ensure_ascii=False) + "\n")
+    # Los primeros ejemplos en crudo: con ellos el entrenamiento comprueba que
+    # su plantilla da lo mismo sin tener que llevarse el dataset entero.
+    with (
+        (root / job["dataset"]["train"]).open(encoding="utf-8") as src,
+        (root / "data/check.jsonl").open("w", encoding="utf-8") as dst,
+    ):
+        for n, line in enumerate(src):
+            if n >= 50:
+                break
+            dst.write(line)
+    checks["examples"] = {split: len(rows) for split, rows in texts.items()}
+    checks["skipped"] = skipped
+    return checks
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
+    ap.add_argument("--validate", action="store_true", help="solo comprobar y preparar, en CPU")
     args = ap.parse_args()
     job_path = Path(args.job)
     job = load_job(job_path)
     root = job_path.parent
     out = root / "out"
     out.mkdir(parents=True, exist_ok=True)
+    if args.validate:
+        started = time.time()
+        checks = validate(job, root)
+        checks["seconds"] = round(time.time() - started, 1)
+        (out / "validation.json").write_text(json.dumps(checks, ensure_ascii=False, indent=2))
+        emit("done", validation=checks)
+        return 0
     report: dict[str, Any] = {"job": job.get("id"), "base_model": job["base_model"]}
     started = time.time()
 
@@ -284,19 +396,24 @@ def main() -> int:
 
     emit("phase", phase="preparing")
     data = job["dataset"]
-    ds: dict[str, Any] = {}
-    skipped: dict[str, dict[str, int]] = {}
-    for split in ("train", "eval"):
-        if not data.get(split):
-            continue
-        texts, counts = render_split(tokenizer, root / data[split], template, max_seq)
-        skipped[split] = counts
-        if split == "eval":
-            # Evaluar no se cobra por paso pero sí por hora de pod: con unos
-            # cientos basta para ver si la loss de validación baja.
-            texts = texts[: int(train_cfg.get("eval_max_examples", 300))]
-        if texts:
-            ds[split] = Dataset.from_dict({"text": texts})
+    if data.get("prepared"):
+        # Validado en el hub: los textos ya vienen con la plantilla aplicada y
+        # filtrados por longitud (no se paga ese rato de CPU en el pod).
+        texts = {
+            split: read_prepared(root / f"data/prepared_{split}.jsonl")
+            for split in ("train", "eval")
+        }
+        skipped = data.get("skipped") or {}
+        if texts["train"] and not same_template(
+            tokenizer, root / (data.get("check") or data["train"]), template, texts["train"][0]
+        ):
+            # La plantilla del entrenamiento no coincide con la de la validación:
+            # mejor volver a aplicarla que entrenar con otro formato.
+            emit("metric", prepared_mismatch=True)
+            texts, skipped = prepare_texts(tokenizer, root, data, template, max_seq, train_cfg)
+    else:
+        texts, skipped = prepare_texts(tokenizer, root, data, template, max_seq, train_cfg)
+    ds: dict[str, Any] = {split: Dataset.from_dict({"text": t}) for split, t in texts.items() if t}
     if "train" not in ds:
         raise RuntimeError(f"No quedan ejemplos de entrenamiento: {skipped.get('train')}")
     report["examples"] = {split: len(ds[split]) for split in ds}

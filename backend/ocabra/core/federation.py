@@ -197,6 +197,7 @@ class PeerState:
     # What the peer reports about its own CUDA (see core/cuda_probe.py).
     cuda: dict[str, Any] | None = None
     privacy_mode: str | None = None  # from its heartbeat: functional | zero_data
+    hf_token: bool | None = None  # from its heartbeat: has a Hugging Face token (None = old node)
     rules: dict[str, Any] | None = None  # our adjustments for it in «rules» mode
     their_rules: dict[str, Any] | None = None  # what it applies to us (its heartbeat)
     requests_proxied: int = 0
@@ -781,6 +782,7 @@ class FederationManager:
                 str(data["privacy_mode"]) if isinstance(data.get("privacy_mode"), str) else None
             )
             peer.their_rules = data.get("rules") if isinstance(data.get("rules"), dict) else None
+            peer.hf_token = data["hf_token"] if isinstance(data.get("hf_token"), bool) else None
             logger.info(
                 "federation_peer_heartbeat_ok",
                 peer=peer.name,

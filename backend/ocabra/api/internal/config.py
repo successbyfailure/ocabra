@@ -445,6 +445,39 @@ async def _load_global_schedules() -> list[dict[str, Any]]:
     return global_schedule_rows_to_payload(rows)
 
 
+class HfTokenIn(BaseModel):
+    token: str = Field(min_length=1, max_length=400)
+
+
+@router.put(
+    "/config/hf-token",
+    summary="Set the Hugging Face token in memory only",
+    description=(
+        "Sets this process's Hugging Face token without saving it anywhere "
+        "(neither server_config nor disk): it is lost on restart. Used by the hub "
+        "for cloud nodes in zero_data mode, which must not keep it in their pod "
+        "configuration. The heartbeat reports only whether one is set."
+    ),
+)
+async def set_hf_token_in_memory(
+    body: HfTokenIn, _user: UserContext = Depends(require_role("system_admin"))
+) -> dict[str, bool]:
+    """Set ``HF_TOKEN`` for this process (settings and environment), in memory.
+
+    Parameters:
+        body: ``{"token": "hf_..."}``.
+
+    Returns:
+        ``{"hf_token": true}``.
+    """
+    import os
+
+    settings.hf_token = body.token
+    # Los workers que lanzamos (vLLM, diffusers…) heredan el entorno.
+    os.environ["HF_TOKEN"] = body.token
+    return {"hf_token": True}
+
+
 @router.get(
     "/config",
     summary="Get server configuration",

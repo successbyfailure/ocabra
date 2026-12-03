@@ -1,12 +1,13 @@
 import type { TrainingDatasetStatus, TrainingJob, TrainingJobStatus } from "@/types"
 
-export const ACTIVE_JOB: TrainingJobStatus[] = ["queued", "launching", "running", "uploading"]
+export const ACTIVE_JOB: TrainingJobStatus[] = ["queued", "validating", "launching", "running", "uploading"]
 
 const LABELS: Record<TrainingJobStatus | TrainingDatasetStatus, [string, string]> = {
   draft: ["Sin construir", "bg-muted text-muted-foreground"],
   building: ["Construyendo", "bg-blue-500/15 text-blue-300"],
   ready: ["Listo", "bg-emerald-500/15 text-emerald-300"],
   queued: ["En cola", "bg-muted text-muted-foreground"],
+  validating: ["Validando en el hub", "bg-blue-500/15 text-blue-300"],
   launching: ["Arrancando", "bg-blue-500/15 text-blue-300"],
   running: ["Entrenando", "bg-blue-500/15 text-blue-300"],
   uploading: ["Subiendo", "bg-blue-500/15 text-blue-300"],
