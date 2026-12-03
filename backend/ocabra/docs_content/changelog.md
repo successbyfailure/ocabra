@@ -16,6 +16,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.174.0 — 2026-12-03
+
+- Sin cambios en la API. Playground: la pestaña Embeddings usa
+  `/v1/embeddings` y enseña la similitud entre textos, y la transcripción
+  permite elegir idioma y separar hablantes (`diarize`).
+
 ## 0.173.0 — 2026-12-03
 
 - Sin cambios en la API. Esta versión rehace el Playground del panel (la

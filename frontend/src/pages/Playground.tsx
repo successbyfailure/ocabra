@@ -340,6 +340,7 @@ export function Playground({ active = true }: { active?: boolean }) {
           <div className={cn(pane("audio"), "overflow-y-auto")}>
             <AudioInterface
               modelId={modelFor("audio")}
+              backendType={modelOf("audio")?.backendType ?? null}
               canTranscribe={Boolean(modelOf("audio")?.capabilities.audioTranscription)}
               canTTS={Boolean(modelOf("audio")?.capabilities.tts)}
             />
@@ -349,6 +350,8 @@ export function Playground({ active = true }: { active?: boolean }) {
           <div className={cn(pane("embeddings"), "overflow-y-auto")}>
             <PoolingInterface
               modelId={modelFor("embeddings")}
+              embeddingsCapable={Boolean(modelOf("embeddings")?.capabilities.embeddings)}
+              poolingCapable={Boolean(modelOf("embeddings")?.capabilities.pooling)}
               scoreCapable={Boolean(modelOf("embeddings")?.capabilities.score)}
               rerankCapable={Boolean(modelOf("embeddings")?.capabilities.rerank)}
               classificationCapable={Boolean(modelOf("embeddings")?.capabilities.classification)}

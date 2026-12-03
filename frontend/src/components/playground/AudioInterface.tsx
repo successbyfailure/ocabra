@@ -5,14 +5,27 @@ import { toast } from "sonner"
 import { playgroundFetch } from "@/lib/playgroundNode"
 interface AudioInterfaceProps {
   modelId: string
+  /** Para saber si puede separar hablantes. */
+  backendType?: string | null
   canTranscribe?: boolean
   canTTS?: boolean
 }
 
 interface TranscriptionSegment {
-  start: string
-  end: string
+  start: number
+  end: number
   text: string
+  speaker?: string
+}
+
+/** Backends que separan hablantes (diarize=true): el resto lo rechaza. */
+const DIARIZATION_BACKENDS = new Set(["whisper", "whisper_cpp"])
+const SPEAKER_COLORS = ["text-sky-300", "text-amber-300", "text-emerald-300", "text-fuchsia-300", "text-rose-300", "text-lime-300"]
+const STT_LANGUAGES: [string, string][] = [["", "Detectar"], ["es", "Español"], ["en", "Inglés"], ["ca", "Catalán"], ["fr", "Francés"], ["de", "Alemán"], ["it", "Italiano"], ["pt", "Portugués"]]
+
+const clock = (sec: number) => {
+  const s = Math.max(0, Math.floor(sec))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`
 }
 
 interface VoiceInfo {
@@ -70,7 +83,7 @@ async function blobToWav(blob: Blob, targetSr = 16000): Promise<Blob> {
   return new Blob([wavBuf], { type: "audio/wav" })
 }
 
-export function AudioInterface({ modelId, canTranscribe = true, canTTS = true }: AudioInterfaceProps) {
+export function AudioInterface({ modelId, backendType = null, canTranscribe = true, canTTS = true }: AudioInterfaceProps) {
   // Transcription state
   const [recording, setRecording] = useState(false)
   const [audioUrl, setAudioUrl] = useState<string | null>(null)
@@ -78,6 +91,11 @@ export function AudioInterface({ modelId, canTranscribe = true, canTTS = true }:
   const [transcript, setTranscript] = useState("")
   // Antes salía en el panel de parámetros del chat, donde no pintaba nada.
   const [format, setFormat] = useState<"text" | "json" | "verbose_json">("verbose_json")
+  const [sttLanguage, setSttLanguage] = useState("")
+  const [diarize, setDiarize] = useState(false)
+  const canDiarize = DIARIZATION_BACKENDS.has(String(backendType ?? ""))
+  // Separar hablantes necesita los segmentos: fuerza «con tiempos».
+  const effectiveFormat = diarize && canDiarize ? "verbose_json" : format
   const [segments, setSegments] = useState<TranscriptionSegment[]>([])
   const [runningTranscription, setRunningTranscription] = useState(false)
 
@@ -162,7 +180,9 @@ export function AudioInterface({ modelId, canTranscribe = true, canTTS = true }:
       const form = new FormData()
       form.append("file", audioBlob, "audio.webm")
       form.append("model", modelId)
-      form.append("response_format", format)
+      form.append("response_format", effectiveFormat)
+      if (sttLanguage) form.append("language", sttLanguage)
+      if (canDiarize) form.append("diarize", diarize ? "true" : "false")
 
       const response = await playgroundFetch("/v1/audio/transcriptions", {
         method: "POST",
@@ -174,18 +194,19 @@ export function AudioInterface({ modelId, canTranscribe = true, canTTS = true }:
         const msg = err?.error?.message ?? err?.detail?.error?.message ?? (typeof err?.detail === "string" ? err.detail : null) ?? `HTTP ${response.status}`
         throw new Error(String(msg))
       }
-      if (format === "text") {
+      if (effectiveFormat === "text") {
         setTranscript(await response.text())
         setSegments([])
       } else {
         const payload = await response.json()
         setTranscript(String(payload?.text ?? ""))
         setSegments(
-          format === "verbose_json" && Array.isArray(payload?.segments)
-            ? payload.segments.map((s: { start?: number; end?: number; text?: string }) => ({
-                start: String(s?.start ?? ""),
-                end: String(s?.end ?? ""),
-                text: String(s?.text ?? ""),
+          effectiveFormat === "verbose_json" && Array.isArray(payload?.segments)
+            ? payload.segments.map((s: { start?: number; end?: number; text?: string; speaker?: string }) => ({
+                start: Number(s?.start ?? 0),
+                end: Number(s?.end ?? 0),
+                text: String(s?.text ?? "").trim(),
+                speaker: s?.speaker ? String(s.speaker) : undefined,
               }))
             : [],
         )
@@ -329,7 +350,26 @@ export function AudioInterface({ modelId, canTranscribe = true, canTTS = true }:
               </button>
             )}
             <select
-              value={format}
+              value={sttLanguage}
+              onChange={(e) => setSttLanguage(e.target.value)}
+              aria-label="Idioma del audio"
+              className="rounded-md border border-border bg-background px-2 py-2 text-sm"
+            >
+              {STT_LANGUAGES.map(([code, label]) => (
+                <option key={code} value={code}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            {canDiarize && (
+              <label className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-2 text-sm" title="Etiqueta quién habla en cada tramo (pyannote); tarda más">
+                <input type="checkbox" checked={diarize} onChange={(e) => setDiarize(e.target.checked)} />
+                Separar hablantes
+              </label>
+            )}
+            <select
+              value={effectiveFormat}
+              disabled={diarize && canDiarize}
               onChange={(e) => setFormat(e.target.value as typeof format)}
               aria-label="Formato de la transcripción"
               title="response_format de /v1/audio/transcriptions"
@@ -348,12 +388,20 @@ export function AudioInterface({ modelId, canTranscribe = true, canTTS = true }:
           {audioUrl && <audio controls src={audioUrl} className="w-full" />}
           {transcript && (
             <div className="rounded-md border border-border bg-background/60 p-3">
-              <p className="text-sm">{transcript}</p>
+              {segments.length === 0 && <p className="text-sm">{transcript}</p>}
               {segments.length > 0 && (
-                <div className="mt-2 space-y-1 text-xs text-muted-foreground">
-                  {segments.map((s) => (
-                    <p key={`${s.start}-${s.end}`}>[{s.start} - {s.end}] {s.text}</p>
-                  ))}
+                <div className="mt-3 space-y-1 border-t border-border pt-2 text-sm" data-testid="stt-segments">
+                  {segments.map((s, i) => {
+                    const speakers = [...new Set(segments.map((x) => x.speaker).filter(Boolean))]
+                    const color = s.speaker ? SPEAKER_COLORS[speakers.indexOf(s.speaker) % SPEAKER_COLORS.length] : ""
+                    return (
+                      <p key={`${s.start}-${i}`} className="flex gap-2">
+                        <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">{clock(s.start)}</span>
+                        {s.speaker && <span className={`shrink-0 text-xs font-semibold ${color}`}>{s.speaker}</span>}
+                        <span>{s.text}</span>
+                      </p>
+                    )
+                  })}
                 </div>
               )}
             </div>
