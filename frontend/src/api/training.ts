@@ -36,6 +36,7 @@ export const trainingApiModule = {
       log: (id: string, tail = 300) =>
         request<{ lines: string[] }>("GET", `/ocabra/training/jobs/${enc(id)}/log?tail=${tail}`),
       cancel: (id: string) => request<TrainingJob>("POST", `/ocabra/training/jobs/${enc(id)}/cancel`),
+      resume: (id: string) => request<TrainingJob>("POST", `/ocabra/training/jobs/${enc(id)}/resume`, {}),
       createProfile: (id: string, data: { profile_id: string; display_name?: string | null }) =>
         request<{ profileId: string }>("POST", `/ocabra/training/jobs/${enc(id)}/profile`, data),
       remove: (id: string) => request<void>("DELETE", `/ocabra/training/jobs/${enc(id)}`),

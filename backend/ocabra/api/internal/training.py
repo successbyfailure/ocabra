@@ -60,6 +60,7 @@ DEFAULT_PARAMS: dict[str, Any] = {
         "eval_steps": 200,
         "eval_max_examples": 300,
         "logging_steps": 10,
+        "checkpoint_steps": 200,
         "seed": 3407,
     },
     "gguf": {"convert": True},
@@ -411,6 +412,43 @@ async def cancel_job(
         raise _err(exc) from exc
 
 
+class ResumeIn(BaseModel):
+    target: Literal["local", "pod"] | None = None
+    target_spec: dict[str, Any] | None = None
+
+    @field_validator("target_spec")
+    @classmethod
+    def _spec(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return JobCreate._spec(value) if value is not None else value
+
+
+@router.post(
+    "/training/jobs/{job_id}/resume", status_code=201, summary="Resume from the last checkpoint"
+)
+async def resume_job(
+    job_id: uuid.UUID,
+    request: Request,
+    body: ResumeIn | None = None,
+    user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, Any]:
+    """Queue a new job that continues a failed or cancelled one from its last checkpoint.
+
+    Parameters:
+        body: Optional new destination (``target``/``target_spec``); by default the same.
+
+    Returns:
+        The new job, in status ``queued``.
+    """
+    body = body or ResumeIn()
+    try:
+        row = await _manager(request).resume_job(
+            job_id, body.target, body.target_spec, user.user_id
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _err(exc) from exc
+    return _job_dict(row)
+
+
 @router.post("/training/jobs/{job_id}/profile", status_code=201, summary="Serve the trained LoRA")
 async def create_job_profile(
     job_id: uuid.UUID,
@@ -507,6 +545,7 @@ async def pod_artifact(
     request: Request,
     offset: int = Query(0, ge=0),
     final: bool = Query(False),
+    step: int = Query(0, ge=0),
 ) -> dict[str, int]:
     """One chunk of an artifact (report, GGUF LoRA, adapter) uploaded by the pod."""
     job = await _pod_job(request, job_id)
@@ -514,7 +553,7 @@ async def pod_artifact(
     if len(data) > 64 * 2**20:
         raise HTTPException(413, "Trozo demasiado grande (máximo 64 MiB)")
     try:
-        size = await _manager(request).pod_artifact(job, rel, data, offset, final)
+        size = await _manager(request).pod_artifact(job, rel, data, offset, final, step)
     except Exception as exc:  # noqa: BLE001
         raise _err(exc) from exc
     return {"size": size}

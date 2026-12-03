@@ -49,6 +49,8 @@ export interface TrainingTrainParams {
   eval_steps?: number
   eval_max_examples?: number
   logging_steps?: number
+  /** Cada cuántos pasos se guarda (y se sube al hub) un checkpoint; 0 = nunca. */
+  checkpoint_steps?: number
   seed?: number
 }
 
@@ -87,10 +89,18 @@ export interface TrainingJob {
     learning_rate?: number
     epoch?: number
     vram_gib?: number
+    elapsed_s?: number
+    eta_s?: number
   } | null
   curve: { loss?: [number, number][]; eval_loss?: [number, number][] } | null
   report: Record<string, unknown> | null
-  artifacts: { gguf?: string; gguf_mb?: number; adapter?: string } | null
+  artifacts: {
+    gguf?: string
+    gguf_mb?: number
+    adapter?: string
+    /** Último checkpoint guardado en el hub (para reanudar si el pod muere). */
+    checkpoint?: { step: number; path: string; mb: number; at: string }
+  } | null
   profileId: string | null
   podId: string | null
   costPerHr: number | null

@@ -101,9 +101,11 @@ def render_split(
             except Exception:  # noqa: BLE001 — una fila rota no tumba el entrenamiento
                 counts["invalid"] += 1
                 continue
-            if len(text_tokenizer(text, add_special_tokens=False)["input_ids"]) > max_seq:
+            n_tokens = len(text_tokenizer(text, add_special_tokens=False)["input_ids"])
+            if n_tokens > max_seq:
                 counts["too_long"] += 1
                 continue
+            counts["tokens"] = counts.get("tokens", 0) + n_tokens
             texts.append(text)
     return texts, counts
 
@@ -130,7 +132,18 @@ def sft_args(train_cfg: dict[str, Any], max_seq: int, has_eval: bool, out: Path)
         "eval_steps": int(train_cfg.get("eval_steps", 200)),
         "seed": int(train_cfg.get("seed", 3407)),
         "output_dir": str(out / "checkpoints"),
-        "save_strategy": "no",
+        # Checkpoints cada N pasos (adaptador + optimizador + scheduler): si el
+        # pod muere, se reanuda desde el último en vez de empezar de cero. Solo
+        # se guarda el último (el hub se lleva una copia).
+        **(
+            {
+                "save_strategy": "steps",
+                "save_steps": int(train_cfg["checkpoint_steps"]),
+                "save_total_limit": 1,
+            }
+            if int(train_cfg.get("checkpoint_steps") or 0) > 0
+            else {"save_strategy": "no"}
+        ),
         "report_to": "none",
         "disable_tqdm": True,
     }
@@ -314,6 +327,75 @@ def validate(job: dict[str, Any], root: Path) -> dict[str, Any]:
     return checks
 
 
+def token_stats(dataset: Any) -> dict[str, int]:
+    """Tokens de entrada y tokens que se entrenan (etiquetas distintas de -100)."""
+    total = trained = 0
+    if dataset is None or "input_ids" not in dataset.column_names:
+        return {}
+    has_labels = "labels" in dataset.column_names
+    for row in dataset:
+        total += len(row["input_ids"])
+        if has_labels:
+            trained += sum(1 for label in row["labels"] if label != -100)
+    out = {"examples": len(dataset), "input_tokens": total}
+    if has_labels:
+        out["trained_tokens"] = trained
+    return out
+
+
+def throughput(
+    metrics: dict[str, Any], steps: int, effective_batch: int, tokens: dict[str, int]
+) -> dict[str, Any]:
+    """Velocidad del entrenamiento: lo que hace falta para estimar el siguiente.
+
+    ``train_runtime`` incluye las evaluaciones intermedias, así que es la
+    velocidad «de pared» que se paga en un pod.
+    """
+    runtime = float(metrics.get("train_runtime") or 0)
+    out: dict[str, Any] = {
+        k: round(float(v), 4)
+        for k, v in metrics.items()
+        if isinstance(v, (int, float)) and k != "total_flos"
+    }
+    if runtime > 0 and steps > 0:
+        out["s_per_step"] = round(runtime / steps, 3)
+        examples = tokens.get("examples") or 0
+        if examples:
+            seen = min(steps * effective_batch, 10**12)
+            avg = (tokens.get("input_tokens") or 0) / examples
+            out["tokens_seen"] = int(seen * avg)
+            out["tokens_per_s"] = round(seen * avg / runtime, 1)
+    return out
+
+
+def library_versions() -> dict[str, str]:
+    """Versiones con las que se entrenó (para reproducir o comparar dos runs)."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    out = {}
+    for name in (
+        "torch",
+        "transformers",
+        "trl",
+        "peft",
+        "unsloth",
+        "unsloth_zoo",
+        "bitsandbytes",
+        "datasets",
+    ):
+        try:
+            out[name] = version(name)
+        except PackageNotFoundError:
+            continue
+    try:
+        import torch
+
+        out["cuda"] = str(torch.version.cuda)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
@@ -425,10 +507,25 @@ def main() -> int:
     class Events(TrainerCallback):
         def on_train_begin(self, args, state, control, **kwargs):
             total_steps["n"] = state.max_steps
+            total_steps["t0"] = time.time()
             emit("phase", phase="training", total_steps=state.max_steps)
 
+        def on_save(self, args, state, control, **kwargs):
+            emit(
+                "checkpoint",
+                step=state.global_step,
+                path=f"checkpoints/checkpoint-{state.global_step}",
+            )
+
         def on_log(self, args, state, control, logs=None, **kwargs):
-            emit("progress", **progress_event(logs or {}, state, torch.cuda.max_memory_reserved()))
+            event = progress_event(logs or {}, state, torch.cuda.max_memory_reserved())
+            elapsed = time.time() - total_steps.get("t0", time.time())
+            event["elapsed_s"] = round(elapsed, 1)
+            if state.global_step:
+                event["eta_s"] = round(
+                    elapsed / state.global_step * max(0, state.max_steps - state.global_step), 1
+                )
+            emit("progress", **event)
 
     trainer = SFTTrainer(
         model=model,
@@ -440,8 +537,20 @@ def main() -> int:
     )
     trainer = train_on_responses_only(trainer)
     report["masked_tool_responses"] = mask_tool_responses(trainer, tokenizer)
+    report["tokens"] = token_stats(trainer.train_dataset)
+    report["versions"] = library_versions()
+    emit("metric", tokens=report["tokens"], versions=report["versions"])
     torch.cuda.reset_peak_memory_stats()
-    stats = trainer.train()
+    resume = job.get("resume_from")
+    if resume and not (root / resume).is_dir():
+        raise RuntimeError(f"No está el checkpoint desde el que reanudar: {resume}")
+    if resume:
+        emit("metric", resumed_from=resume)
+    stats = trainer.train(resume_from_checkpoint=str(root / resume) if resume else None)
+    effective_batch = int(train_cfg.get("batch_size", 2)) * int(train_cfg.get("grad_accum", 4))
+    report["throughput"] = throughput(
+        stats.metrics, trainer.state.global_step, effective_batch, report["tokens"]
+    )
     report["train_s"] = round(stats.metrics["train_runtime"], 1)
     report["train_loss"] = round(stats.metrics["train_loss"], 4)
     report["peak_vram_gib"] = round(torch.cuda.max_memory_reserved() / 2**30, 2)
@@ -453,7 +562,7 @@ def main() -> int:
         else:
             emit("phase", phase="evaluating")
             report["eval_loss"] = round(trainer.evaluate()["eval_loss"], 4)
-    emit("metric", **{k: report[k] for k in ("train_s", "train_loss", "peak_vram_gib") if k in report},
+    emit("metric", **{k: report[k] for k in ("train_s", "train_loss", "peak_vram_gib", "throughput") if k in report},
          **({"eval_loss": report["eval_loss"]} if "eval_loss" in report else {}))  # fmt: skip
 
     emit("phase", phase="saving")

@@ -246,3 +246,62 @@ def test_la_validacion_corre_sin_gpu():
     assert "--gpus" not in argv and "CUDA_VISIBLE_DEVICES=" in argv
     assert argv[-4:] == ["/work/train.py", "--job", "/work/job.json", "--validate"]
     assert "/srv/t/jobs/12345678-1234-1234-1234-123456789abc:/work" in argv
+
+
+def _train_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("train_script", tm.SCRIPTS_DIR / "train.py")
+    train = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(train)
+    return train
+
+
+def test_velocidad_y_tokens_del_entrenamiento():
+    train = _train_module()
+
+    class FakeDataset(list):
+        column_names = ["input_ids", "labels"]
+
+    ds = FakeDataset(
+        [
+            {"input_ids": [1, 2, 3, 4], "labels": [-100, -100, 3, 4]},
+            {"input_ids": [5, 6], "labels": [-100, 6]},
+        ]
+    )
+    tokens = train.token_stats(ds)
+    assert tokens == {"examples": 2, "input_tokens": 6, "trained_tokens": 3}
+    out = train.throughput(
+        {"train_runtime": 100.0, "train_loss": 1.2, "total_flos": 9e18},
+        10,
+        4,
+        {"examples": 40, "input_tokens": 40000},
+    )
+    # 10 pasos × 4 ejemplos × 1000 tokens de media = 40.000 tokens en 100 s
+    assert (
+        out["s_per_step"] == 10.0 and out["tokens_seen"] == 40000 and out["tokens_per_s"] == 400.0
+    )
+    assert "total_flos" not in out
+    assert isinstance(train.library_versions(), dict)
+
+
+def test_checkpoint_para_reanudar(tmp_path: Path):
+    import tarfile
+
+    assert tm.ARTIFACT_RE.match("checkpoint.tar.gz")
+    # Checkpoint local (carpeta) → pod: se empaqueta en resume/.
+    src = tmp_path / "old" / "checkpoint-400"
+    src.mkdir(parents=True)
+    (src / "adapter_model.safetensors").write_bytes(b"x" * 10)
+    pod_job = tmp_path / "pod"
+    tm._place_checkpoint(src, 400, pod_job, "pod")
+    with tarfile.open(pod_job / "resume" / "checkpoint.tar.gz") as tar:
+        assert "checkpoint-400/adapter_model.safetensors" in tar.getnames()
+    # Checkpoint de un pod (tar) → local: se desempaqueta en out/checkpoints/.
+    local_job = tmp_path / "local"
+    tm._place_checkpoint(pod_job / "resume" / "checkpoint.tar.gz", 400, local_job, "local")
+    assert (local_job / "out/checkpoints/checkpoint-400/adapter_model.safetensors").exists()
+    # Y job.json apunta a él.
+    job = _job(params={"resume": {"job": "x", "step": 400, "path": str(src)}})
+    assert tm.build_job_file(job)["resume_from"] == "out/checkpoints/checkpoint-400"
+    assert "resume_from" not in tm.build_job_file(_job())

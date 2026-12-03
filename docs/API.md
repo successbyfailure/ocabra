@@ -417,6 +417,7 @@ hub o en un pod de RunPod (ver `docs/tasks/training-plan.md`). Las rutas
 | GET | `/ocabra/training/jobs/{job_id}` | Get a training job | `model_manager` |
 | GET | `/ocabra/training/jobs/{job_id}/log` | Training job log | `model_manager` |
 | POST | `/ocabra/training/jobs/{job_id}/cancel` | Cancel a training job | `model_manager` |
+| POST | `/ocabra/training/jobs/{job_id}/resume` | Resume from the last checkpoint | `model_manager` |
 | POST | `/ocabra/training/jobs/{job_id}/profile` | Serve the trained LoRA | `model_manager` |
 | DELETE | `/ocabra/training/jobs/{job_id}` | Delete a finished job | `model_manager` |
 | GET | `/ocabra/training/pod/{job_id}/bundle` | Job package for its pod | token del trabajo |

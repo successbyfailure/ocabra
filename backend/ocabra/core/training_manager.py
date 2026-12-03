@@ -46,7 +46,7 @@ ACTIVE = ("queued", "validating", "launching", "running", "uploading")
 LOCAL_RUNNING = ("launching", "running", "uploading")
 # Lo que un pod puede subir (rutas relativas a out/).
 ARTIFACT_RE = re.compile(
-    r"^(report\.json|[A-Za-z0-9._-]+\.gguf|lora/adapter_(config\.json|model\.safetensors))$"
+    r"^(report\.json|checkpoint\.tar\.gz|[A-Za-z0-9._-]+\.gguf|lora/adapter_(config\.json|model\.safetensors))$"
 )
 CURVE_MAX_POINTS = 2000
 PROGRESS_SAVE_EVERY_S = 10.0
@@ -155,6 +155,11 @@ def build_job_file(job: TrainingJob) -> dict[str, Any]:
         "train": params.get("train") or {},
         "gguf": params.get("gguf") or {"convert": True},
         "dataset": {"train": "data/train.jsonl", "eval": "data/eval.jsonl"},
+        **(
+            {"resume_from": f"out/checkpoints/checkpoint-{params['resume']['step']}"}
+            if params.get("resume")
+            else {}
+        ),
     }
 
 
@@ -493,6 +498,11 @@ class TrainingManager:
                 )
             else:
                 (folder / "data" / f"{split}.jsonl").write_text("")
+        resume = (job.params or {}).get("resume")
+        if resume:
+            await asyncio.to_thread(
+                _place_checkpoint, Path(resume["path"]), int(resume["step"]), folder, job.target
+            )
         (folder / "job.json").write_text(
             json.dumps(build_job_file(job), ensure_ascii=False, indent=2)
         )
@@ -637,7 +647,13 @@ class TrainingManager:
                             handle.write(line + "\n")
                             handle.flush()
                             event = parse_event(line)
-                            if event:
+                            if event and event.get("event") == "checkpoint":
+                                await self._record_checkpoint(
+                                    job_id,
+                                    int(event.get("step") or 0),
+                                    str(folder / "out" / str(event.get("path"))),
+                                )
+                            elif event:
                                 await self._apply_events(job_id, [event])
                 finally:
                     await lines.aclose()
@@ -776,7 +792,7 @@ class TrainingManager:
         )
 
     async def pod_artifact(
-        self, job: TrainingJob, rel: str, data: bytes, offset: int, final: bool
+        self, job: TrainingJob, rel: str, data: bytes, offset: int, final: bool, step: int = 0
     ) -> int:
         """Escribe un trozo de un artefacto en ``offset``; con ``final`` lo da por completo."""
         if job.status not in ACTIVE:
@@ -785,14 +801,35 @@ class TrainingManager:
             raise TrainingError("Artefacto no permitido")
         if offset < 0:
             raise TrainingError("offset no válido")
-        if job.status != "uploading":
+        checkpoint = rel == "checkpoint.tar.gz"
+        if not checkpoint and job.status != "uploading":
             await self._set(job.id, status="uploading", phase="uploading")
         dest = self.root / "jobs" / str(job.id) / "out" / rel
         tmp = dest.with_name(dest.name + ".part")
         await asyncio.to_thread(_write_at, tmp, offset, data)
         if final:
             tmp.replace(dest)
+            if checkpoint:
+                await self._record_checkpoint(job.id, step, str(dest))
         return offset + len(data)
+
+    async def _record_checkpoint(self, job_id: uuid.UUID, step: int, path: str) -> None:
+        """El último checkpoint completo del trabajo (en el hub), para reanudar."""
+        async with AsyncSessionLocal() as session:
+            job = await session.get(TrainingJob, job_id)
+            if job is None:
+                return
+            size = await asyncio.to_thread(_path_size, Path(path))
+            job.artifacts = {
+                **(job.artifacts or {}),
+                "checkpoint": {
+                    "step": step,
+                    "path": path,
+                    "mb": round(size / 2**20, 1),
+                    "at": datetime.now(UTC).isoformat(),
+                },
+            }
+            await session.commit()
 
     async def pod_finish(self, job: TrainingJob, exit_code: int, error: str | None) -> None:
         if job.status in ACTIVE:
@@ -864,7 +901,10 @@ class TrainingManager:
             if report_file.exists():
                 with contextlib.suppress(ValueError):
                     job.report = {**(job.report or {}), **json.loads(report_file.read_text())}
-            artifacts: dict[str, Any] = {}
+            # El checkpoint se conserva: sirve para reanudar si falló.
+            artifacts: dict[str, Any] = {
+                k: v for k, v in (job.artifacts or {}).items() if k == "checkpoint"
+            }
             gguf = next(iter(sorted(folder.glob("*.gguf"))), None)
             if ok and gguf is not None:
                 loras = Path(settings.models_dir) / "loras"
@@ -886,8 +926,45 @@ class TrainingManager:
             if not ok:
                 job.error = error or job.error or "Falló"
             job.finished_at = datetime.now(UTC)
+            if job.target == "pod" and job.cost_per_hr and job.started_at:
+                # Desde que se pidió el pod (incluye validar y arrancar): lo que
+                # factura RunPod es parecido; sirve para estimar el siguiente.
+                hours = (job.finished_at - job.started_at).total_seconds() / 3600
+                job.report = {
+                    **(job.report or {}),
+                    "pod_hours": round(hours, 3),
+                    "cost_usd": round(hours * job.cost_per_hr, 3),
+                }
             job.phase = None
             await session.commit()
+
+    async def resume_job(
+        self,
+        job_id: uuid.UUID,
+        target: str | None,
+        target_spec: dict | None,
+        user_id: uuid.UUID | None,
+    ) -> TrainingJob:
+        """Trabajo nuevo que sigue al anterior desde su último checkpoint."""
+        old = await self.get_job(job_id)
+        checkpoint = (old.artifacts or {}).get("checkpoint")
+        if old.status in ACTIVE:
+            raise TrainingError("El trabajo sigue en marcha", 409)
+        if not checkpoint or not await asyncio.to_thread(Path(checkpoint["path"]).exists):
+            raise TrainingError("Este trabajo no tiene un checkpoint guardado en el hub", 409)
+        resume = {"job": str(old.id), "step": checkpoint["step"], "path": checkpoint["path"]}
+        return await self.create_job(
+            {
+                "name": f"{old.name} · desde el paso {checkpoint['step']}",
+                "dataset_id": old.dataset_id,
+                "base_model": old.base_model,
+                "served_model_id": old.served_model_id,
+                "params": {**(old.params or {}), "resume": resume},
+                "target": target or old.target,
+                "target_spec": target_spec if target_spec is not None else old.target_spec,
+            },
+            user_id,
+        )
 
     async def create_profile(
         self, job_id: uuid.UUID, profile_id: str, display_name: str | None
@@ -931,6 +1008,37 @@ def _count_lines(path: Path) -> int:
         return sum(1 for _ in handle)
 
 
+def _path_size(path: Path) -> int:
+    if path.is_file():
+        return path.stat().st_size
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) if path.is_dir() else 0
+
+
+def _place_checkpoint(src: Path, step: int, folder: Path, target: str) -> None:
+    """Deja el checkpoint de un trabajo anterior donde lo busca el nuevo.
+
+    Viene como ``checkpoint.tar.gz`` (subido por un pod) o como carpeta
+    ``checkpoint-<paso>`` (local). Un pod lo recibe empaquetado en
+    ``resume/``; en local se deja en ``out/checkpoints/``.
+    """
+    if target == "pod":
+        dest = folder / "resume" / "checkpoint.tar.gz"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_file():
+            shutil.copy2(src, dest)
+        else:
+            with tarfile.open(dest, "w:gz") as tar:
+                tar.add(src, arcname=src.name)
+        return
+    checkpoints = folder / "out" / "checkpoints"
+    checkpoints.mkdir(parents=True, exist_ok=True)
+    if src.is_file():
+        with tarfile.open(src, "r:gz") as tar:
+            tar.extractall(checkpoints, filter="data")
+    else:
+        shutil.copytree(src, checkpoints / f"checkpoint-{step}", dirs_exist_ok=True)
+
+
 def _write_at(path: Path, offset: int, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if offset == 0:
@@ -950,6 +1058,7 @@ def _write_bundle(folder: Path) -> None:
     buf = io.BytesIO()
     names = ["job.json", "train.py"]
     names += [f"data/{n}" for n in ("prepared_train.jsonl", "prepared_eval.jsonl", "check.jsonl")]
+    names.append("resume/checkpoint.tar.gz")
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for name in names:
             if (folder / name).exists():

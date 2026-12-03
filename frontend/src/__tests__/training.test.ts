@@ -43,3 +43,32 @@ describe("entrenamiento", () => {
     expect(statsTable({ total: 3 })).toBeNull()
   })
 })
+
+describe("estadísticas del entrenamiento", () => {
+  it("resume velocidad, tokens, coste y versiones", async () => {
+    const { reportFacts } = await import("@/pages/training/TrainingJobDetail")
+    const facts = Object.fromEntries(
+      reportFacts({
+        throughput: { tokens_per_s: 1234.5, s_per_step: 9.87 },
+        tokens: { input_tokens: 19000000, trained_tokens: 4000000 },
+        cost_usd: 1.234,
+        pod_hours: 5.6,
+        versions: { torch: "2.11.0", trl: "1.18.0" },
+      }),
+    )
+    expect(Object.keys(facts)).toEqual([
+      "Velocidad", "Por paso", "Tokens del dataset", "Tokens que se entrenan", "Coste del pod", "Versiones",
+    ])
+    expect(facts.Versiones).toBe("torch 2.11.0 · trl 1.18.0")
+  })
+
+  it("estima lo que falta y el coste en marcha", async () => {
+    const { liveEstimate } = await import("@/pages/training/TrainingJobDetail")
+    const running = job({
+      status: "running", target: "pod", costPerHr: 0.6, startedAt: "2026-12-03T00:00:00Z",
+      progress: { step: 100, total_steps: 400, eta_s: 3 * 3600 + 600 },
+    })
+    expect(liveEstimate(running, Date.parse("2026-12-03T02:00:00Z"))).toBe("faltan 3 h 10 min · ~1.20 $ hasta ahora")
+    expect(liveEstimate(job({ status: "queued" }))).toBeNull()
+  })
+})

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { Link } from "react-router"
-import { Ban, BarChart3, Loader2, Sparkles, Trash2 } from "lucide-react"
+import { Ban, BarChart3, Loader2, RotateCcw, Sparkles, Trash2 } from "lucide-react"
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { toast } from "sonner"
 import { api } from "@/api/client"
@@ -14,6 +14,39 @@ export function curveRows(curve: TrainingJob["curve"]): { step: number; loss?: n
   for (const [step, value] of curve?.loss ?? []) rows.set(step, { ...rows.get(step), step, loss: value })
   for (const [step, value] of curve?.eval_loss ?? []) rows.set(step, { ...rows.get(step), step, eval_loss: value })
   return [...rows.values()].sort((a, b) => a.step - b.step)
+}
+
+const num = (v: unknown, digits = 0) => (typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: digits }) : "—")
+
+/** Lo que sirve para estimar el siguiente entrenamiento: velocidad, tokens y coste. */
+export function reportFacts(report: Record<string, unknown>): [string, string][] {
+  const t = (report.throughput ?? {}) as Record<string, unknown>
+  const tokens = (report.tokens ?? {}) as Record<string, unknown>
+  const versions = (report.versions ?? {}) as Record<string, string>
+  const out: [string, string][] = []
+  if (t.tokens_per_s != null) out.push(["Velocidad", `${num(t.tokens_per_s)} tokens/s`])
+  if (t.s_per_step != null) out.push(["Por paso", `${num(t.s_per_step, 2)} s`])
+  if (tokens.input_tokens != null) out.push(["Tokens del dataset", num(tokens.input_tokens)])
+  if (tokens.trained_tokens != null) out.push(["Tokens que se entrenan", num(tokens.trained_tokens)])
+  if (report.cost_usd != null) out.push(["Coste del pod", `${num(report.cost_usd, 2)} $ (${num(report.pod_hours, 2)} h)`])
+  const v = ["torch", "transformers", "trl", "unsloth"].filter((k) => versions[k]).map((k) => `${k} ${versions[k]}`)
+  if (v.length) out.push(["Versiones", v.join(" · ")])
+  return out
+}
+
+/** «faltan 3 h 10 min · ~0,85 $ hasta ahora» mientras entrena. */
+export function liveEstimate(job: TrainingJob, now = Date.now()): string | null {
+  const parts: string[] = []
+  const eta = job.progress?.eta_s
+  if (typeof eta === "number" && job.status === "running") {
+    const minutes = Math.round(eta / 60)
+    parts.push(`faltan ${minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`}`)
+  }
+  if (job.target === "pod" && job.costPerHr && job.startedAt) {
+    const hours = ((job.finishedAt ? Date.parse(job.finishedAt) : now) - Date.parse(job.startedAt)) / 3_600_000
+    if (hours > 0) parts.push(`~${(hours * job.costPerHr).toFixed(2)} $ hasta ahora`)
+  }
+  return parts.length ? parts.join(" · ") : null
 }
 
 const REPORT_KEYS: [string, string, (v: unknown) => string][] = [
@@ -113,7 +146,7 @@ export function TrainingJobDetail({ job, onChanged }: { job: TrainingJob; onChan
               {job.progress?.loss != null ? ` · loss ${job.progress.loss.toFixed(4)}` : ""}
               {job.progress?.vram_gib != null ? ` · ${job.progress.vram_gib} GiB` : ""}
             </span>
-            <span>{elapsed(job.startedAt, job.finishedAt)}</span>
+            <span>{[liveEstimate(job), elapsed(job.startedAt, job.finishedAt)].filter(Boolean).join(" · ")}</span>
           </div>
           <div className="h-1.5 overflow-hidden rounded-full bg-muted">
             <div className="h-full bg-primary transition-all" style={{ width: `${pct ?? 0}%` }} />
@@ -137,6 +170,32 @@ export function TrainingJobDetail({ job, onChanged }: { job: TrainingJob; onChan
         </div>
       )}
 
+      {job.artifacts?.checkpoint && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-xs">
+          <span className="text-muted-foreground">
+            Checkpoint en el hub: paso {job.artifacts.checkpoint.step} · {job.artifacts.checkpoint.mb} MiB ·{" "}
+            {new Date(job.artifacts.checkpoint.at).toLocaleString()}
+          </span>
+          {(job.status === "failed" || job.status === "cancelled") && (
+            <button
+              type="button"
+              onClick={() =>
+                void api.training.jobs
+                  .resume(job.id)
+                  .then(() => {
+                    toast.success("Reanudando desde el checkpoint")
+                    onChanged()
+                  })
+                  .catch((e: unknown) => toast.error(e instanceof Error ? e.message : "No se pudo reanudar"))
+              }
+              className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-primary-foreground"
+            >
+              <RotateCcw size={12} /> Reanudar desde el paso {job.artifacts.checkpoint.step}
+            </button>
+          )}
+        </div>
+      )}
+
       {job.error && <pre className="whitespace-pre-wrap rounded-md bg-red-500/10 p-2 text-xs text-red-200">{job.error}</pre>}
 
       <div className="grid gap-2 text-xs sm:grid-cols-3">
@@ -147,6 +206,17 @@ export function TrainingJobDetail({ job, onChanged }: { job: TrainingJob; onChan
           </div>
         ))}
       </div>
+
+      {reportFacts(report).length > 0 && (
+        <div className="grid gap-2 text-xs sm:grid-cols-3">
+          {reportFacts(report).map(([text, value]) => (
+            <div key={text} className="rounded-md bg-muted/30 px-2 py-1.5">
+              <p className="text-muted-foreground">{text}</p>
+              <p className="font-mono">{value}</p>
+            </div>
+          ))}
+        </div>
+      )}
 
       {job.status === "completed" && job.artifacts?.gguf && (
         <div className="space-y-2 rounded-md border border-border p-3">

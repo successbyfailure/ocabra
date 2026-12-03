@@ -134,11 +134,82 @@ def upload(out: Path, shipper: Shipper) -> None:
                         break
 
 
+class CheckpointUploader:
+    """Sube al hub cada checkpoint del entrenador mientras sigue entrenando.
+
+    Empaqueta ``checkpoint-<paso>`` (adaptador, optimizador, scheduler,
+    estado) y lo sube en trozos como ``checkpoint.tar.gz``; si llega otro antes
+    de acabar, el viejo se abandona (vale el último). Si el pod muere, el hub
+    conserva el último completo para reanudar.
+    """
+
+    def __init__(self, shipper: Shipper) -> None:
+        self.shipper = shipper
+        self.pending: tuple[Path, int] | None = None
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.stopping = False
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
+
+    def submit(self, path: Path, step: int) -> None:
+        with self.lock:
+            self.pending = (path, step)
+        self.wake.set()
+
+    def loop(self) -> None:
+        while True:
+            self.wake.wait()
+            self.wake.clear()
+            with self.lock:
+                job, self.pending = self.pending, None
+            if job is None:
+                if self.stopping:
+                    return
+                continue
+            path, step = job
+            try:
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+                    tar.add(path, arcname=path.name)
+                data = buf.getvalue()
+                for offset in range(0, len(data), CHUNK):
+                    piece = data[offset : offset + CHUNK]
+                    final = offset + len(piece) >= len(data)
+                    query = f"?offset={offset}&step={step}" + ("&final=1" if final else "")
+                    request(
+                        "PUT",
+                        f"/artifacts/checkpoint.tar.gz{query}",
+                        piece,
+                        ctype="application/octet-stream",
+                        timeout=300,
+                        attempts=10,
+                    )
+                self.shipper.add(
+                    f"[pod_runner] checkpoint del paso {step} en el hub ({len(data) / 2**20:.1f} MiB)"
+                )
+            except Exception as exc:  # noqa: BLE001 — el siguiente checkpoint lo vuelve a intentar
+                self.shipper.add(
+                    f"[pod_runner] no se pudo subir el checkpoint del paso {step}: {exc}"
+                )
+
+    def close(self) -> None:
+        self.stopping = True
+        self.wake.set()
+        self.thread.join(timeout=1800)
+
+
 def main() -> int:
     WORK.mkdir(parents=True, exist_ok=True)
     bundle = request("GET", "/bundle", timeout=900)
     with tarfile.open(fileobj=io.BytesIO(bundle), mode="r:gz") as tar:
         tar.extractall(WORK, filter="data")
+    resume = WORK / "resume" / "checkpoint.tar.gz"
+    if resume.exists():
+        # Reanudar: el checkpoint del trabajo anterior va a out/checkpoints/.
+        (WORK / "out" / "checkpoints").mkdir(parents=True, exist_ok=True)
+        with tarfile.open(resume, mode="r:gz") as tar:
+            tar.extractall(WORK / "out" / "checkpoints", filter="data")
     shipper = Shipper()
     shipper.add(f"[pod_runner] paquete descargado ({len(bundle) / 2**20:.1f} MiB)")
     # El token de Hugging Face no va en el env del pod (RunPod lo guarda y lo
@@ -158,10 +229,21 @@ def main() -> int:
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=child_env,
     )  # fmt: skip
     assert proc.stdout is not None
+    checkpoints = CheckpointUploader(shipper)
     for line in proc.stdout:
         line = line.rstrip("\n")
         print(line, flush=True)
         shipper.add(line)
+        if line.startswith("@@ ") and '"checkpoint"' in line:
+            try:
+                event = json.loads(line[3:])
+            except ValueError:
+                event = {}
+            if event.get("event") == "checkpoint":
+                checkpoints.submit(
+                    WORK / "out" / str(event.get("path")), int(event.get("step") or 0)
+                )
+    checkpoints.close()
     code = proc.wait()
     try:
         if code == 0:

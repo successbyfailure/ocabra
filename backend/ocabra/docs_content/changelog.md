@@ -16,6 +16,20 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.172.6 — 2026-12-03
+
+- **Entrenamientos: checkpoints en el hub y reanudar.** Cada 200 pasos (por
+  defecto, `checkpoint_steps`) el entrenador guarda un checkpoint (adaptador,
+  optimizador y estado); un pod lo sube al hub mientras sigue entrenando. Si el
+  pod muere o se cancela, `POST /ocabra/training/jobs/{id}/resume` (botón
+  «Reanudar» en la página) crea un trabajo que continúa desde ese paso, en pod o
+  en local.
+- **Entrenamientos: más estadísticas.** Velocidad (tokens/s, s/paso), tokens del
+  dataset y tokens que se entrenan, versiones de las librerías y coste del pod;
+  mientras entrena, la página muestra lo que falta y el coste hasta ahora.
+- Receta de serie `tool-calling-v1-15k`: 15k ejemplos centrados en llamadas en
+  paralelo (33 %) y en no llamar o preguntar (42 %).
+
 ## 0.172.5 — 2026-12-03
 
 - **Entrenamientos: se validan en el hub antes de gastar GPU.** Antes de

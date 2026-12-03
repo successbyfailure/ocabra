@@ -49,6 +49,7 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
   const [batch, setBatch] = useState("2")
   const [accum, setAccum] = useState("4")
   const [seq, setSeq] = useState("4096")
+  const [ckpt, setCkpt] = useState("200")
   const [experts, setExperts] = useState(true)
   const [busy, setBusy] = useState(false)
 
@@ -63,6 +64,7 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
     setBatch(String(d.batch_size ?? 2))
     setAccum(String(d.grad_accum ?? 4))
     setSeq(String(d.max_seq_len ?? 4096))
+    setCkpt(String(d.checkpoint_steps ?? 200))
     if (!datasetId && ready[0]) setDatasetId(ready[0].id)
     if (gpu === null && options?.gpus.length) {
       const biggest = [...options.gpus].sort((a, b) => b.totalVramMb - a.totalVramMb)[0]
@@ -113,10 +115,11 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
         batch_size: num(batch, 2),
         grad_accum: num(accum, 4),
         max_seq_len: num(seq, 4096),
+        checkpoint_steps: num(ckpt, 200),
       },
       gguf: { convert: true },
     }),
-    [base, defaults, rank, experts, epochs, maxSteps, lr, batch, accum, seq],
+    [base, defaults, rank, experts, epochs, maxSteps, lr, batch, accum, seq, ckpt],
   )
 
   const submit = async () => {
@@ -269,6 +272,7 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
                 ["Batch por GPU", batch, setBatch],
                 ["Acumulación", accum, setAccum],
                 ["Longitud máx. (tokens)", seq, setSeq],
+                ["Checkpoint cada (pasos, 0 = no)", ckpt, setCkpt],
               ].map(([text, value, set]) => (
                 <div key={text as string}>
                   <label className={label}>{text as string}</label>
