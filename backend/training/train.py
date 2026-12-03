@@ -28,9 +28,23 @@ import time
 from pathlib import Path
 from typing import Any
 
+# (fase, instante de inicio): para saber cuánto se va en CPU (preparar el
+# dataset) frente a GPU en un pod que se paga por hora.
+PHASES: list[tuple[str, float]] = []
+
 
 def emit(event: str, **data: Any) -> None:
+    if event == "phase" and data.get("phase"):
+        PHASES.append((str(data["phase"]), time.time()))
     print("@@ " + json.dumps({"event": event, **data}, ensure_ascii=False), flush=True)
+
+
+def phase_seconds(phases: list[tuple[str, float]], end: float) -> dict[str, float]:
+    """Segundos de cada fase (la última hasta ``end``)."""
+    out: dict[str, float] = {}
+    for (name, start), nxt in zip(phases, [*phases[1:], ("", end)], strict=False):
+        out[name] = round(out.get(name, 0.0) + nxt[1] - start, 1)
+    return out
 
 
 def load_job(path: Path) -> dict[str, Any]:
@@ -183,6 +197,19 @@ def progress_event(logs: dict[str, Any], state: Any, vram_bytes: int) -> dict[st
     return event
 
 
+def unquantized_repo(repo: str) -> str:
+    """El repo sin cuantizar de uno bnb-4bit de Unsloth.
+
+    ``convert_lora_to_gguf`` lee la configuración del modelo base y no admite
+    bitsandbytes («Quant method is not yet supported»): con
+    ``unsloth/gemma-4-E2B-it-unsloth-bnb-4bit`` falló la primera conversión.
+    """
+    for suffix in ("-unsloth-bnb-4bit", "-bnb-4bit"):
+        if repo.endswith(suffix):
+            return repo[: -len(suffix)]
+    return repo
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
@@ -264,6 +291,10 @@ def main() -> int:
             continue
         texts, counts = render_split(tokenizer, root / data[split], template, max_seq)
         skipped[split] = counts
+        if split == "eval":
+            # Evaluar no se cobra por paso pero sí por hora de pod: con unos
+            # cientos basta para ver si la loss de validación baja.
+            texts = texts[: int(train_cfg.get("eval_max_examples", 300))]
         if texts:
             ds[split] = Dataset.from_dict({"text": texts})
     if "train" not in ds:
@@ -298,8 +329,13 @@ def main() -> int:
     report["train_loss"] = round(stats.metrics["train_loss"], 4)
     report["peak_vram_gib"] = round(torch.cuda.max_memory_reserved() / 2**30, 2)
     if "eval" in ds:
-        emit("phase", phase="evaluating")
-        report["eval_loss"] = round(trainer.evaluate()["eval_loss"], 4)
+        # Si la última evaluación periódica cayó en el último paso, no repetirla.
+        last = next((h for h in reversed(trainer.state.log_history) if "eval_loss" in h), None)
+        if last and last.get("step") == trainer.state.global_step:
+            report["eval_loss"] = round(last["eval_loss"], 4)
+        else:
+            emit("phase", phase="evaluating")
+            report["eval_loss"] = round(trainer.evaluate()["eval_loss"], 4)
     emit("metric", **{k: report[k] for k in ("train_s", "train_loss", "peak_vram_gib") if k in report},
          **({"eval_loss": report["eval_loss"]} if "eval_loss" in report else {}))  # fmt: skip
 
@@ -317,7 +353,7 @@ def main() -> int:
         env = {**os.environ, "PYTHONPATH": str(llama / "gguf-py")}
         cmd = [sys.executable, str(llama / "convert_lora_to_gguf.py"), str(lora_dir),
                "--outtype", "f16", "--outfile", str(gguf_path)]  # fmt: skip
-        base_id = job["gguf"].get("base_model_id") or job["base_model"]
+        base_id = job["gguf"].get("base_model_id") or unquantized_repo(job["base_model"])
         cmd += ["--base-model-id", base_id]
         conv = subprocess.run(cmd, env=env, capture_output=True, text=True)
         if conv.returncode == 0 and gguf_path.exists():
@@ -328,6 +364,7 @@ def main() -> int:
             print(report["gguf_error"], flush=True)
 
     report["total_s"] = round(time.time() - started, 1)
+    report["phase_s"] = phase_seconds(PHASES, time.time())
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
     emit("done", report=report)
     return 0

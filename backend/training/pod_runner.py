@@ -141,9 +141,21 @@ def main() -> int:
         tar.extractall(WORK, filter="data")
     shipper = Shipper()
     shipper.add(f"[pod_runner] paquete descargado ({len(bundle) / 2**20:.1f} MiB)")
+    # El token de Hugging Face no va en el env del pod (RunPod lo guarda y lo
+    # muestra): se pide al hub y solo vive en el entorno del proceso hijo.
+    child_env = dict(os.environ)
+    try:
+        secrets = json.loads(request("GET", "/secrets", attempts=5))
+    except Exception as exc:  # noqa: BLE001 — sin token se descarga igual, más despacio
+        secrets = {}
+        shipper.add(f"[pod_runner] sin secretos del hub: {exc}")
+    if secrets.get("hf_token"):
+        child_env["HF_TOKEN"] = secrets["hf_token"]
+        shipper.add("[pod_runner] token de Hugging Face recibido (solo en memoria)")
+    del secrets
     proc = subprocess.Popen(
         [sys.executable, "-u", str(WORK / "train.py"), "--job", str(WORK / "job.json")],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=child_env,
     )  # fmt: skip
     assert proc.stdout is not None
     for line in proc.stdout:

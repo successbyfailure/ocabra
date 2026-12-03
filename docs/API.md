@@ -420,6 +420,7 @@ hub o en un pod de RunPod (ver `docs/tasks/training-plan.md`). Las rutas
 | POST | `/ocabra/training/jobs/{job_id}/profile` | Serve the trained LoRA | `model_manager` |
 | DELETE | `/ocabra/training/jobs/{job_id}` | Delete a finished job | `model_manager` |
 | GET | `/ocabra/training/pod/{job_id}/bundle` | Job package for its pod | token del trabajo |
+| GET | `/ocabra/training/pod/{job_id}/secrets` | Hugging Face token the pod keeps in memory only | token del trabajo |
 | POST | `/ocabra/training/pod/{job_id}/events` | Trainer events and log from the pod | token del trabajo |
 | PUT | `/ocabra/training/pod/{job_id}/artifacts/{rel:path}` | Artifact chunk uploaded by the pod | token del trabajo |
 | POST | `/ocabra/training/pod/{job_id}/finish` | The pod finished | token del trabajo |

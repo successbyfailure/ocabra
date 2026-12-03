@@ -46,6 +46,7 @@ export interface TrainingTrainParams {
   warmup_ratio?: number
   scheduler?: string
   eval_steps?: number
+  eval_max_examples?: number
   logging_steps?: number
   seed?: number
 }

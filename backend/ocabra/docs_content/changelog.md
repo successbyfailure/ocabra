@@ -16,6 +16,20 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.172.3 — 2026-12-03
+
+- **Entrenamientos en pod: el token de Hugging Face del hub solo vive en
+  memoria.** El pod lo pide al hub por su canal con token y se lo pasa al
+  entrenador como entorno del proceso; no va en la configuración del pod de
+  RunPod (que la guarda y la muestra) ni se escribe en disco. Antes las
+  descargas del pod iban sin autenticar (más lentas y con límite de peticiones).
+- Entrenamientos: la evaluación usa como mucho 300 ejemplos
+  (`eval_max_examples`) y no se repite al final si el último paso ya evaluó; el
+  informe trae el tiempo de cada fase (`phase_s`).
+- Entrenamientos sobre un modelo base cuantizado de Unsloth (`…-bnb-4bit`):
+  el LoRA ya se convierte a GGUF (se usa el repo sin cuantizar para la
+  configuración; antes fallaba con «Quant method is not yet supported»).
+
 ## 0.172.0 — 2026-12-03
 
 - **Entrenamientos LoRA/QLoRA desde oCabra** (página **Entrenamiento**, rol

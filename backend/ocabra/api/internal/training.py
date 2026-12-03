@@ -58,6 +58,7 @@ DEFAULT_PARAMS: dict[str, Any] = {
         "warmup_ratio": 0.03,
         "scheduler": "cosine",
         "eval_steps": 200,
+        "eval_max_examples": 300,
         "logging_steps": 10,
         "seed": 3407,
     },
@@ -471,6 +472,16 @@ async def pod_bundle(job_id: uuid.UUID, request: Request) -> FileResponse:
     except Exception as exc:  # noqa: BLE001
         raise _err(exc) from exc
     return FileResponse(path, media_type="application/gzip", filename="bundle.tgz")
+
+
+@router.get("/training/pod/{job_id}/secrets", include_in_schema=False)
+async def pod_secrets(job_id: uuid.UUID, request: Request) -> dict[str, str]:
+    """Secrets the pod keeps in memory only (the hub's Hugging Face token)."""
+    job = await _pod_job(request, job_id)
+    try:
+        return _manager(request).pod_secrets(job)
+    except Exception as exc:  # noqa: BLE001
+        raise _err(exc) from exc
 
 
 class PodEvents(BaseModel):

@@ -686,6 +686,18 @@ class TrainingManager:
             raise TrainingError("El trabajo ya no está en marcha", 409)
         return self.root / "jobs" / str(job.id) / "bundle.tgz"
 
+    def pod_secrets(self, job: TrainingJob) -> dict[str, str]:
+        """Secretos que el pod usa en memoria (nunca en su configuración de RunPod).
+
+        Lo que va en ``env`` del pod lo guarda RunPod y se ve en su panel y su
+        API; esto lo pide el propio pod por su canal con token y ``pod_runner``
+        se lo pasa al entrenador solo como entorno del proceso, sin escribirlo
+        en disco. Solo mientras el trabajo está en marcha.
+        """
+        if job.status not in ("launching", "running"):
+            raise TrainingError("El trabajo ya no está en marcha", 409)
+        return {"hf_token": settings.hf_token or ""}
+
     async def pod_events(self, job: TrainingJob, events: list[dict], log: list[str]) -> None:
         if job.status not in ACTIVE:
             raise TrainingError("El trabajo ya terminó", 409)

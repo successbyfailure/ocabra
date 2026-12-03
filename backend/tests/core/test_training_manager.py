@@ -180,3 +180,23 @@ def test_evento_de_progreso_con_las_claves_del_trainer():
     event = train.progress_event({"loss": 1.5, "epoch": 0.01, "grad_norm": 2.0, "flag": True}, state, 2**31)
     assert event == {"loss": 1.5, "epoch": 0.012, "grad_norm": 2.0, "step": 5, "total_steps": 30, "vram_gib": 2.0}
     tm.parse_event("@@ " + __import__("json").dumps({"event": "progress", **event}))
+
+
+def test_secretos_del_pod_solo_mientras_entrena(monkeypatch):
+    manager = tm.TrainingManager(app=None)
+    monkeypatch.setattr(tm.settings, "hf_token", "hf_x")
+    assert manager.pod_secrets(_job(status="running")) == {"hf_token": "hf_x"}
+    for status in ("completed", "failed", "cancelled", "uploading"):
+        with pytest.raises(tm.TrainingError):
+            manager.pod_secrets(_job(status=status))
+
+
+def test_repo_sin_cuantizar_para_convertir_a_gguf():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("train_script", tm.SCRIPTS_DIR / "train.py")
+    train = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(train)
+    assert train.unquantized_repo("unsloth/gemma-4-E2B-it-unsloth-bnb-4bit") == "unsloth/gemma-4-E2B-it"
+    assert train.unquantized_repo("unsloth/gemma-3-12b-it-bnb-4bit") == "unsloth/gemma-3-12b-it"
+    assert train.unquantized_repo("unsloth/gemma-4-12b-it") == "unsloth/gemma-4-12b-it"
