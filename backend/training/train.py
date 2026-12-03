@@ -122,6 +122,67 @@ def sft_args(train_cfg: dict[str, Any], max_seq: int, has_eval: bool, out: Path)
     }
 
 
+def mask_spans(input_ids: list[int], labels: list[int], start_id: int, end_id: int) -> list[int]:
+    """Quita del aprendizaje lo que va entre ``start_id`` y ``end_id`` (este incluido).
+
+    En Gemma 4 la respuesta de una herramienta va dentro del turno del modelo
+    (``<|tool_call>…<tool_call|><|tool_response>response:…<tool_response|>``),
+    así que entrenar «solo las respuestas» también le enseñaría a inventarse lo
+    que devuelve la herramienta. Se sigue entrenando ``<|tool_response>`` (la
+    señal de que espera el resultado) y lo que escribe después del resultado.
+    """
+    out = list(labels)
+    inside = False
+    for i, token in enumerate(input_ids):
+        if inside:
+            out[i] = -100
+            if token == end_id:
+                inside = False
+        elif token == start_id:
+            inside = True
+    return out
+
+
+def mask_tool_responses(trainer: Any, tokenizer: Any) -> int:
+    """Aplica :func:`mask_spans` a los datasets del trainer; devuelve los ejemplos tocados."""
+    text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    start = text_tokenizer.convert_tokens_to_ids("<|tool_response>")
+    end = text_tokenizer.convert_tokens_to_ids("<tool_response|>")
+    unk = getattr(text_tokenizer, "unk_token_id", None)
+    if not isinstance(start, int) or not isinstance(end, int) or unk in (start, end):
+        return 0
+    touched = 0
+    for attr in ("train_dataset", "eval_dataset"):
+        dataset = getattr(trainer, attr, None)
+        if dataset is None or "labels" not in dataset.column_names:
+            continue
+
+        def fix(row: dict) -> dict:
+            return {"labels": mask_spans(row["input_ids"], row["labels"], start, end)}
+
+        setattr(trainer, attr, dataset.map(fix))
+        touched += len(dataset)
+    return touched
+
+
+def progress_event(logs: dict[str, Any], state: Any, vram_bytes: int) -> dict[str, Any]:
+    """Un evento de progreso: lo que registra el trainer más paso, total y VRAM.
+
+    ``logs`` ya trae ``epoch`` (y puede traer más claves): se combinan en un
+    solo dict en vez de pasarlas dos veces a ``emit`` (tumbó el primer paso).
+    """
+    event = {
+        k: v for k, v in logs.items() if isinstance(v, (int, float)) and not isinstance(v, bool)
+    }
+    event.update(
+        step=state.global_step,
+        total_steps=state.max_steps,
+        epoch=round(state.epoch or 0, 3),
+        vram_gib=round(vram_bytes / 2**30, 2),
+    )
+    return event
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
@@ -219,15 +280,7 @@ def main() -> int:
             emit("phase", phase="training", total_steps=state.max_steps)
 
         def on_log(self, args, state, control, logs=None, **kwargs):
-            logs = logs or {}
-            emit(
-                "progress",
-                step=state.global_step,
-                total_steps=state.max_steps,
-                epoch=round(state.epoch or 0, 3),
-                **{k: v for k, v in logs.items() if isinstance(v, (int, float))},
-                vram_gib=round(torch.cuda.max_memory_reserved() / 2**30, 2),
-            )
+            emit("progress", **progress_event(logs or {}, state, torch.cuda.max_memory_reserved()))
 
     trainer = SFTTrainer(
         model=model,
@@ -238,6 +291,7 @@ def main() -> int:
         callbacks=[Events()],
     )
     trainer = train_on_responses_only(trainer)
+    report["masked_tool_responses"] = mask_tool_responses(trainer, tokenizer)
     torch.cuda.reset_peak_memory_stats()
     stats = trainer.train()
     report["train_s"] = round(stats.metrics["train_runtime"], 1)

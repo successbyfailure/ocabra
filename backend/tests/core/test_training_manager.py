@@ -154,3 +154,29 @@ def test_montaje_de_la_api():
     ]
     assert ops._mount_source(mounts, "/data/training") == "/srv/ocabra/data/training"
     assert ops._mount_source(mounts, "/data/otra") is None
+
+
+def test_no_se_entrena_lo_que_devuelve_la_herramienta():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("train_script", tm.SCRIPTS_DIR / "train.py")
+    train = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(train)
+    # modelo: <|tool_call>(48) call(7) <tool_call|>(49) <|tool_response>(50) resp(8) resp(9) <tool_response|>(51) texto(10)
+    ids = [105, 48, 7, 49, 50, 8, 9, 51, 10, 106]
+    labels = [-100, 48, 7, 49, 50, 8, 9, 51, 10, 106]
+    assert train.mask_spans(ids, labels, 50, 51) == [-100, 48, 7, 49, 50, -100, -100, -100, 10, 106]
+    assert train.mask_spans([1, 2], [1, 2], 50, 51) == [1, 2]
+
+
+def test_evento_de_progreso_con_las_claves_del_trainer():
+    import importlib.util
+    from types import SimpleNamespace
+
+    spec = importlib.util.spec_from_file_location("train_script", tm.SCRIPTS_DIR / "train.py")
+    train = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(train)
+    state = SimpleNamespace(global_step=5, max_steps=30, epoch=0.0123456)
+    event = train.progress_event({"loss": 1.5, "epoch": 0.01, "grad_norm": 2.0, "flag": True}, state, 2**31)
+    assert event == {"loss": 1.5, "epoch": 0.012, "grad_norm": 2.0, "step": 5, "total_steps": 30, "vram_gib": 2.0}
+    tm.parse_event("@@ " + __import__("json").dumps({"event": "progress", **event}))
