@@ -19,8 +19,11 @@ interface Mesh {
 export function Model3DInterface({ active = true }: { active?: boolean }) {
   const [image, setImage] = useState<PickedImage | null>(null)
   const [seed, setSeed] = useState("1234")
-  const [faces, setFaces] = useState(500_000)
-  const [texture, setTexture] = useState(2048)
+  // Por debajo de los de Microsoft (500k/2048): la exportación de la malla va
+  // por CPU con la 3090 reservada, y con 500k caras llegó a 25+ min bloqueando
+  // a los modelos de chat de los usuarios (03/12). Se pueden subir en Opciones.
+  const [faces, setFaces] = useState(200_000)
+  const [texture, setTexture] = useState(1024)
   const [remesh, setRemesh] = useState(1)
   const [running, setRunning] = useState(false)
   const [startedAt, setStartedAt] = useState<number | null>(null)
@@ -110,7 +113,7 @@ export function Model3DInterface({ active = true }: { active?: boolean }) {
             {running ? `Generando… ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}` : "Generar 3D"}
           </button>
           <p className="text-xs text-muted-foreground">
-            Usa el servicio TRELLIS.2: si está parado lo arranca (la primera vez tarda unos minutos) y cada modelo lleva 1-3 min en la GPU grande.
+            Usa el servicio TRELLIS.2 en la GPU grande, que queda ocupada hasta que termina (más caras = exportación más larga). Si estaba parado, arrancarlo tarda unos minutos.
           </p>
         </div>
         <div className="flex min-h-[20rem] flex-col gap-2">
