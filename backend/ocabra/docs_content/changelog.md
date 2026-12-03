@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.175.1 — 2026-12-03
+
+- **`/v1/audio/generate` (música con ACE-Step) volvía a funcionar a medias:
+  el worker se caía al arrancar** con `getpwuid(): uid not found` y la
+  petición acababa en 503. Pasaba desde que la api corre sin root: torch pide
+  el nombre del usuario para su caché y el uid del contenedor no tiene uno.
+  Ahora la api da un nombre a todos sus workers.
+- `POST /ocabra/3d/generate`: la fase de la generación (muestreo, exportación
+  de la malla…) se ve en el estado del servicio TRELLIS.2 mientras trabaja, y
+  el servicio ya no se intenta descargar por inactividad a mitad de un modelo.
+
 ## 0.175.0 — 2026-12-03
 
 - **`POST /ocabra/3d/generate`** (nuevo, rol `user`): convierte la foto de un

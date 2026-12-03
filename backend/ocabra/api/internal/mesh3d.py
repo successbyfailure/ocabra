@@ -78,8 +78,12 @@ async def _wait_alive(request: Request, base: str) -> None:
             await asyncio.sleep(3.0)
 
 
-async def _follow_events(client: httpx.AsyncClient, url: str) -> list[Any]:
-    """Read a Gradio ``/gradio_api/call/...`` event stream until it ends."""
+async def _follow_events(client: httpx.AsyncClient, url: str, on_progress=None) -> list[Any]:
+    """Read a Gradio ``/gradio_api/call/...`` event stream until it ends.
+
+    ``on_progress(label)`` gets the phase TRELLIS.2 publishes on every
+    ``generating`` event (its «Estado» box: sampling 3/12, exporting…).
+    """
     event = ""
     async with client.stream("GET", url) as stream:
         stream.raise_for_status()
@@ -90,6 +94,13 @@ async def _follow_events(client: httpx.AsyncClient, url: str) -> list[Any]:
                 data = line[5:].strip()
                 if event == "complete":
                     return json.loads(data)
+                if event == "generating" and on_progress is not None:
+                    try:
+                        outputs = json.loads(data)
+                    except ValueError:
+                        continue
+                    if isinstance(outputs, list) and len(outputs) > 1 and isinstance(outputs[1], str):
+                        await on_progress(outputs[1])
                 if event == "error":
                     detail = json.loads(data) if data and data != "null" else None
                     raise HTTPException(status_code=502, detail=f"TRELLIS.2: {detail or 'generation failed'}")
@@ -145,7 +156,17 @@ async def generate_3d(
     base = settings.trellis2_base_url.rstrip("/")
     await _wait_alive(request, base)
     sm = request.app.state.service_manager
-    await sm.touch(SERVICE_ID, detail="playground 3d")
+    await sm.touch(SERVICE_ID, detail="Preparando la generación 3D…")
+    last = {"label": None}
+
+    async def progress(label: str) -> None:
+        # Each phase goes to the service state: the Services page and the
+        # Playground show it, and the activity keeps the idle reaper away
+        # (03/12: it tried to unload TRELLIS.2 mid-generation, CPU export).
+        if label == last["label"]:
+            return
+        last["label"] = label
+        await sm.touch(SERVICE_ID, runtime_loaded=True, detail=label)
 
     async with _client(GENERATE_TIMEOUT_S) as client:
         try:
@@ -169,7 +190,9 @@ async def generate_3d(
             )
             call.raise_for_status()
             event_id = call.json()["event_id"]
-            result = await _follow_events(client, f"{base}/gradio_api/call/_generate/{event_id}")
+            result = await _follow_events(
+                client, f"{base}/gradio_api/call/_generate/{event_id}", on_progress=progress
+            )
             glb = result[0] if result else None
             glb_path = glb.get("path") if isinstance(glb, dict) else None
             if not glb_path:
@@ -180,8 +203,8 @@ async def generate_3d(
             logger.warning("trellis2_generate_failed", error=str(exc))
             raise HTTPException(status_code=502, detail=f"TRELLIS.2 request failed: {exc}") from exc
 
-    await sm.touch(SERVICE_ID)
     status = result[1] if len(result) > 1 and isinstance(result[1], str) else ""
+    await sm.touch(SERVICE_ID, runtime_loaded=True, detail=status or "Modelo 3D generado")
     match = _SECONDS_RE.search(status)
     headers = {"Content-Disposition": 'inline; filename="model.glb"'}
     if match:

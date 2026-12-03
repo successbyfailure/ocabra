@@ -1,6 +1,7 @@
 import { createElement, useEffect, useState } from "react"
 import { Download } from "lucide-react"
 import { toast } from "sonner"
+import { api } from "@/api/client"
 import { playgroundFetch } from "@/lib/playgroundNode"
 import { download, errorOf, PickImage, type PickedImage } from "@/components/playground/PickImage"
 
@@ -26,6 +27,8 @@ export function Model3DInterface({ active = true }: { active?: boolean }) {
   const [now, setNow] = useState(() => Date.now())
   const [mesh, setMesh] = useState<Mesh | null>(null)
   const [viewerReady, setViewerReady] = useState(false)
+  // Fase que publica TRELLIS.2 (el endpoint la deja en el estado del servicio).
+  const [phase, setPhase] = useState<string | null>(null)
 
   useEffect(() => {
     if (!active || viewerReady) return
@@ -35,7 +38,17 @@ export function Model3DInterface({ active = true }: { active?: boolean }) {
   useEffect(() => {
     if (!running) return
     const t = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(t)
+    const poll = window.setInterval(() => {
+      api.services
+        .list()
+        .then((list) => setPhase(list.find((sv) => sv.serviceId === "trellis2")?.detail ?? null))
+        .catch(() => {})
+    }, 3000)
+    return () => {
+      window.clearInterval(t)
+      window.clearInterval(poll)
+      setPhase(null)
+    }
   }, [running])
 
   const run = async () => {
@@ -124,7 +137,14 @@ export function Model3DInterface({ active = true }: { active?: boolean }) {
             </>
           ) : (
             <div className="flex flex-1 items-center justify-center rounded-md border border-dashed border-border text-sm text-muted-foreground">
-              {running ? "Generando el modelo…" : "El modelo 3D sale aquí, para girarlo y descargarlo."}
+              {running ? (
+                <div className="max-w-md space-y-1 text-center" data-testid="model3d-phase">
+                  <p>Generando el modelo… {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}</p>
+                  <p className="text-xs">{phase ?? "Arrancando TRELLIS.2 (si estaba parado tarda unos minutos)…"}</p>
+                </div>
+              ) : (
+                "El modelo 3D sale aquí, para girarlo y descargarlo."
+              )}
             </div>
           )}
         </div>

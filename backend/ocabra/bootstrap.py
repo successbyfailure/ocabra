@@ -62,6 +62,23 @@ def _find_tokenizer_for_engine(engine_name: str, models_root) -> str | None:
     return str(best) if best else None
 
 
+
+def ensure_login_name() -> None:
+    """Give the process (and every worker it spawns) a login name.
+
+    The api runs as a bare uid (``user: 1000`` in compose) with no entry in the
+    image's ``/etc/passwd``. ``getpass.getuser()`` falls back to that file
+    when ``LOGNAME``/``USER`` are unset and raises ``KeyError: getpwuid(): uid
+    not found``; torch calls it to name its compile cache, so the ACE-Step
+    worker died on start (03/12, first song from the Playground). Any uid works:
+    these are only read, never used to look anything up.
+    """
+    import os
+
+    name = os.environ.get("LOGNAME") or os.environ.get("USER") or "ocabra"
+    os.environ.setdefault("LOGNAME", name)
+    os.environ.setdefault("USER", name)
+
 async def _scan_and_register_trtllm_engines(model_manager) -> None:
     """Discover compiled TRT-LLM engines on disk and register any not yet in the model manager."""
     from pathlib import Path
@@ -264,6 +281,7 @@ async def _startup(app: FastAPI, teardown: _Teardown) -> None:
     import os
 
     os.environ["CUDA_DEVICE_ORDER"] = settings.cuda_device_order or "PCI_BUS_ID"
+    ensure_login_name()
     await gpu_manager.start()
     gpu_manager.fix_default_gpu_index()
     teardown.push("gpu_manager", gpu_manager.stop)

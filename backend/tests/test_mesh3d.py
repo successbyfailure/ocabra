@@ -18,6 +18,7 @@ class _Services:
         self.state = SimpleNamespace(enabled=enabled)
         self.started = 0
         self.touched = 0
+        self.details: list[str] = []
 
     async def get_state(self, sid):
         return self.state if sid == "trellis2" else None
@@ -27,6 +28,8 @@ class _Services:
 
     async def touch(self, sid, **kw):
         self.touched += 1
+        if kw.get("detail"):
+            self.details.append(kw["detail"])
 
 
 def _gradio(handler_log):
@@ -77,6 +80,8 @@ def test_genera_el_glb_y_devuelve_los_segundos(app):
     assert resp.headers["x-ocabra-seconds"] == "74.2"
     assert "POST /gradio_api/call/_generate" in log and services.touched >= 1
     assert services.started == 0  # ya estaba vivo
+    # Cada fase llega al estado del servicio (Servicios y Playground la enseñan).
+    assert "Generando" in services.details and services.details[-1].startswith("Generado en 74.2s")
 
 
 def test_servicio_desactivado_da_409(app):
