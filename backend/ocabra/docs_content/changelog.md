@@ -16,6 +16,18 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.175.0 — 2026-12-03
+
+- **`POST /ocabra/3d/generate`** (nuevo, rol `user`): convierte la foto de un
+  objeto en un modelo 3D texturizado (GLB, `model/gltf-binary`) con el servicio
+  TRELLIS.2. Multipart con `image` y, opcionales, `seed`, `decimation_target`
+  (100k–1M caras), `texture_size` (1024–4096) y `remesh_band` (1–4, súbelo si
+  salen huecos). Si el servicio está parado lo arranca: la primera llamada puede
+  tardar unos minutos; después, 1–3 min por modelo. La cabecera
+  `X-Ocabra-Seconds` trae lo que tardó la generación.
+- Playground del panel: escalado de imagen y de vídeo, generación de música y
+  una pestaña 3D (usan los endpoints que ya existían y el nuevo).
+
 ## 0.174.1 — 2026-12-03
 
 - **Federación → Nube muestra los pods de entrenamiento en marcha** (trabajo,

@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   estimate: { predict: vi.fn(async () => null) },
   federation: { getPeers: vi.fn(async () => []) },
   config: { get: vi.fn(async () => ({})) },
+  services: { list: vi.fn(async () => [] as { serviceId: string; enabled: boolean }[]) },
 }))
 vi.mock("@/api/client", () => ({ api }))
 vi.mock("@/stores/agentsStore", () => ({
@@ -75,5 +76,19 @@ describe("Playground", () => {
     await waitFor(() => expect(screen.getByTestId("model-picker").textContent).toContain("GLaDOS"))
     fireEvent.click(screen.getByRole("tab", { name: /Texto/ }))
     expect(screen.getByTestId("model-picker").textContent).toContain("Gemma")
+  })
+
+  it("un upscaler en Imagen abre «Escalar» y la pestaña 3D sale si hay TRELLIS.2", async () => {
+    api.services.list.mockResolvedValue([{ serviceId: "trellis2", enabled: true }])
+    api.models.list.mockResolvedValue([
+      model("llamacpp_mks/gemma", "Gemma", "loaded", { chat: true }),
+      model("upscaler/x4", "UltraSharp x4", "configured", { imageUpscaling: true, videoUpscaling: true }, "upscaler"),
+    ])
+    renderPlayground()
+    expect(await screen.findByRole("tab", { name: /3D/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole("tab", { name: /Imagen/ }))
+    expect(await screen.findByTestId("upscale-image")).toBeTruthy()
+    fireEvent.click(screen.getByRole("tab", { name: /Vídeo/ }))
+    expect(await screen.findByTestId("upscale-video")).toBeTruthy()
   })
 })

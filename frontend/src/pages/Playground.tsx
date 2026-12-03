@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import {
   AudioLines,
+  Box,
   Clapperboard,
   Image as ImageIcon,
   Layers,
@@ -18,6 +19,10 @@ import { useAgentsStore } from "@/stores/agentsStore"
 import { AudioInterface } from "@/components/playground/AudioInterface"
 import { ChatInterface } from "@/components/playground/ChatInterface"
 import { ImageInterface } from "@/components/playground/ImageInterface"
+import { Model3DInterface } from "@/components/playground/Model3DInterface"
+import { MusicInterface } from "@/components/playground/MusicInterface"
+import { UpscaleImageInterface } from "@/components/playground/UpscaleImageInterface"
+import { UpscaleVideoInterface } from "@/components/playground/UpscaleVideoInterface"
 import { ModelSelector, ModelStatusChip } from "@/components/playground/ModelSelector"
 import { ParamsPanel, type PlaygroundParams } from "@/components/playground/ParamsPanel"
 import { PoolingInterface } from "@/components/playground/PoolingInterface"
@@ -27,7 +32,7 @@ import { VideoInterface, type VideoDraft } from "@/components/playground/VideoIn
 import { cn } from "@/lib/cn"
 import type { ModelState } from "@/types"
 
-type TaskTab = "text" | "image" | "video" | "audio" | "embeddings" | "realtime"
+type TaskTab = "text" | "image" | "video" | "audio" | "embeddings" | "realtime" | "3d"
 
 const isEncoder = (m: ModelState) => Boolean(m.capabilities.rerank || m.capabilities.score || (m.capabilities.embeddings && !m.capabilities.chat))
 
@@ -50,23 +55,24 @@ const TAB_DEFS: Array<{
     id: "image",
     label: "Imagen",
     icon: ImageIcon,
-    matches: (m) => m.capabilities.imageGeneration || m.capabilities.imageEditing,
-    emptyHint: "No hay modelos de imagen. Instala qwen-image-2.1 o qwen-image-edit-plus desde Get models.",
+    // Generar, editar o escalar (upscalers): el modelo elegido decide la herramienta.
+    matches: (m) => m.capabilities.imageGeneration || m.capabilities.imageEditing || Boolean(m.capabilities.imageUpscaling),
+    emptyHint: "No hay modelos de imagen. Instala qwen-image-2.1, qwen-image-edit-plus o un upscaler desde Get models.",
   },
   {
     id: "video",
     label: "Vídeo",
     icon: Clapperboard,
     // Por backend también: un modelo que nunca se ha cargado aún no publica capacidades.
-    matches: (m) => Boolean(m.capabilities.videoGeneration) || m.backendType === "comfyui_video",
-    emptyHint: "No hay modelos de vídeo. Instala el backend comfyui_video y LTX-2.5.",
+    matches: (m) => Boolean(m.capabilities.videoGeneration) || m.backendType === "comfyui_video" || Boolean(m.capabilities.videoUpscaling),
+    emptyHint: "No hay modelos de vídeo. Instala el backend comfyui_video y LTX-2.5, o un upscaler.",
   },
   {
     id: "audio",
     label: "Audio",
     icon: AudioLines,
-    matches: (m) => m.capabilities.audioTranscription || m.capabilities.tts,
-    emptyHint: "No hay modelos de audio (transcripción o voz).",
+    matches: (m) => m.capabilities.audioTranscription || m.capabilities.tts || m.capabilities.musicGeneration,
+    emptyHint: "No hay modelos de audio (transcripción, voz o música).",
   },
   {
     id: "embeddings",
@@ -74,6 +80,14 @@ const TAB_DEFS: Array<{
     icon: Layers,
     matches: (m) => m.capabilities.embeddings || m.capabilities.pooling || m.capabilities.rerank || Boolean(m.capabilities.score),
     emptyHint: "No hay modelos de embeddings ni rerank.",
+  },
+  {
+    id: "3d",
+    label: "3D",
+    icon: Box,
+    // Sin modelo: usa el servicio TRELLIS.2 (solo sale si existe).
+    matches: () => false,
+    emptyHint: "",
   },
   {
     id: "realtime",
@@ -86,9 +100,9 @@ const TAB_DEFS: Array<{
 
 function suggestTab(model: ModelState | null): TaskTab {
   if (!model) return "text"
-  if (model.capabilities.imageGeneration || model.capabilities.imageEditing) return "image"
-  if (model.capabilities.videoGeneration || model.backendType === "comfyui_video") return "video"
-  if (model.capabilities.audioTranscription || model.capabilities.tts) return "audio"
+  if (model.capabilities.imageGeneration || model.capabilities.imageEditing || model.capabilities.imageUpscaling) return "image"
+  if (model.capabilities.videoGeneration || model.backendType === "comfyui_video" || model.capabilities.videoUpscaling) return "video"
+  if (model.capabilities.audioTranscription || model.capabilities.tts || model.capabilities.musicGeneration) return "audio"
   if (isEncoder(model) || model.capabilities.pooling) return "embeddings"
   return "text"
 }
@@ -117,6 +131,13 @@ export function Playground({ active = true }: { active?: boolean }) {
   const [imageDraft, setImageDraft] = useState<{ url: string; prompt: string } | null>(null)
   const [videoDraft, setVideoDraft] = useState<VideoDraft | null>(null)
 
+  const [has3d, setHas3d] = useState(false)
+  useEffect(() => {
+    api.services
+      .list()
+      .then((list) => setHas3d(list.some((sv) => sv.serviceId === "trellis2" && sv.enabled)))
+      .catch(() => setHas3d(false))
+  }, [])
   const agents = useAgentsStore((s) => s.agents)
   const fetchAgents = useAgentsStore((s) => s.fetchAll)
 
@@ -215,9 +236,9 @@ export function Playground({ active = true }: { active?: boolean }) {
     <div className="flex h-[calc(100dvh-7.5rem)] min-h-[520px] flex-col gap-3" data-testid="playground">
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex flex-wrap items-center gap-0.5 rounded-md border border-border bg-card p-0.5" role="tablist">
-          {TAB_DEFS.map((def) => {
+          {TAB_DEFS.filter((def) => def.id !== "3d" || has3d).map((def) => {
             const Icon = def.icon
-            const count = def.id === "realtime" ? null : modelsFor(def.id).length
+            const count = def.id === "realtime" || def.id === "3d" ? null : modelsFor(def.id).length
             const on = tab === def.id
             return (
               <button
@@ -245,7 +266,7 @@ export function Playground({ active = true }: { active?: boolean }) {
         </div>
       </div>
 
-      {tab !== "realtime" && (
+      {tab !== "realtime" && tab !== "3d" && (
         <div className="relative z-30 flex flex-wrap items-center gap-2">
           <ModelSelector models={filteredModels} selectedModelId={selectedModelId} onSelect={select} agents={tab === "text" ? agents : []} />
           <ModelStatusChip model={effectiveModel} agentModel={Boolean(selectedAgent)} />
@@ -279,7 +300,7 @@ export function Playground({ active = true }: { active?: boolean }) {
         </div>
       )}
 
-      {tab !== "realtime" && filteredModels.length === 0 && !selectedAgent && (
+      {tab !== "realtime" && tab !== "3d" && filteredModels.length === 0 && !selectedAgent && (
         <div role="status" className="rounded-md border border-border bg-card px-3 py-3 text-sm text-muted-foreground">
           {TAB_DEFS.find((t) => t.id === tab)?.emptyHint}
         </div>
@@ -312,6 +333,9 @@ export function Playground({ active = true }: { active?: boolean }) {
         )}
         {visited.has("image") && (
           <div className={cn(pane("image"), "overflow-y-auto")}>
+            {modelOf("image")?.capabilities.imageUpscaling && !modelOf("image")?.capabilities.imageGeneration && !modelOf("image")?.capabilities.imageEditing ? (
+              <UpscaleImageInterface modelId={modelFor("image")} active={active && tab === "image"} />
+            ) : (
             <ImageInterface
               modelId={modelFor("image")}
               canGenerate={Boolean(modelOf("image")?.capabilities.imageGeneration)}
@@ -329,21 +353,30 @@ export function Playground({ active = true }: { active?: boolean }) {
                   : undefined
               }
             />
+            )}
           </div>
         )}
         {visited.has("video") && (
           <div className={cn(pane("video"), "overflow-y-auto")}>
-            <VideoInterface modelId={modelFor("video")} draft={videoDraft} onDraftConsumed={() => setVideoDraft(null)} />
+            {modelOf("video")?.capabilities.videoUpscaling && !modelOf("video")?.capabilities.videoGeneration && modelOf("video")?.backendType !== "comfyui_video" ? (
+              <UpscaleVideoInterface modelId={modelFor("video")} />
+            ) : (
+              <VideoInterface modelId={modelFor("video")} draft={videoDraft} onDraftConsumed={() => setVideoDraft(null)} />
+            )}
           </div>
         )}
         {visited.has("audio") && (
           <div className={cn(pane("audio"), "overflow-y-auto")}>
+            {modelOf("audio")?.capabilities.musicGeneration ? (
+              <MusicInterface modelId={modelFor("audio")} />
+            ) : (
             <AudioInterface
               modelId={modelFor("audio")}
               backendType={modelOf("audio")?.backendType ?? null}
               canTranscribe={Boolean(modelOf("audio")?.capabilities.audioTranscription)}
               canTTS={Boolean(modelOf("audio")?.capabilities.tts)}
             />
+            )}
           </div>
         )}
         {visited.has("embeddings") && (
@@ -356,6 +389,11 @@ export function Playground({ active = true }: { active?: boolean }) {
               rerankCapable={Boolean(modelOf("embeddings")?.capabilities.rerank)}
               classificationCapable={Boolean(modelOf("embeddings")?.capabilities.classification)}
             />
+          </div>
+        )}
+        {visited.has("3d") && (
+          <div className={cn(pane("3d"), "overflow-y-auto")}>
+            <Model3DInterface active={active && tab === "3d"} />
           </div>
         )}
         {visited.has("realtime") && (

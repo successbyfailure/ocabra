@@ -469,6 +469,7 @@ TRELLIS.2, ComfyUI, A1111, ACE-Step y Unsloth Studio. Los propios servicios llam
 | GET | `/ocabra/sessions` | List live Realtime sessions | `system_admin` |
 | POST | `/ocabra/sessions/{session_id}/kill` | Force-close a Realtime session | `system_admin` |
 | POST | `/ocabra/video/upscale` | Upscale a video segment | `user` |
+| POST | `/ocabra/3d/generate` | Generate a 3D model (GLB) from an image | `user` |
 
 ## Estadísticas
 
