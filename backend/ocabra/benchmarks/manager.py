@@ -2958,6 +2958,9 @@ class BenchmarkManager:
             # Entre que queda listo y la primera petición no hay tráfico: margen.
             "idle_shutdown_minutes": 60,
         }
+        extra = await self._extra_pod_profiles(registry, bench_of)
+        if extra:
+            launch["extra_profiles"] = extra
         request = await cloud.requests.create(
             gpu_type_ids=list(spec.get("gpu_type_ids") or []),
             launch=launch,
@@ -2978,6 +2981,53 @@ class BenchmarkManager:
                 run_id, f"No hubo máquina para el benchmark: {request.get('lastError')}"
             )
         self.notify()
+
+    async def _extra_pod_profiles(
+        self, registry: object, bench_of: dict[str, list[str]]
+    ) -> dict[str, list[dict[str, object]]]:
+        """Perfiles medidos que el pod no crea solo: los que cargan un LoRA.
+
+        El pod replica el modelo base y su perfil por defecto; un perfil con
+        ``llama_cpp.lora`` (un LoRA entrenado aquí) hay que crearlo allí con su
+        fichero, su muestreo y su preset por defecto.
+        """
+        out: dict[str, list[dict[str, object]]] = {}
+        for base_id, models in bench_of.items():
+            for model in models:
+                profile = await bench_profile(registry, model)
+                overrides = getattr(profile, "load_overrides", None) or {}
+                if not (
+                    isinstance(overrides, dict) and (overrides.get("llama_cpp") or {}).get("lora")
+                ):
+                    continue
+                presets = [
+                    p for p in (getattr(profile, "runtime_presets", None) or []) if p.is_default
+                ]
+                preset = None
+                if presets:
+                    p = presets[0]
+                    preset = {
+                        "preset_key": p.preset_key,
+                        "label": p.label,
+                        "context_mode": p.context_mode,
+                        "context_tokens": p.context_tokens,
+                        "parallelism": p.parallelism,
+                        "kv_cache_dtype": p.kv_cache_dtype,
+                        "enabled": True,
+                        "is_default": True,
+                    }
+                out.setdefault(base_id, []).append(
+                    {
+                        "profile_id": profile.profile_id,
+                        "display_name": profile.display_name,
+                        "description": profile.description,
+                        "category": profile.category,
+                        "load_overrides": overrides,
+                        "request_defaults": profile.request_defaults,
+                        "runtime_preset": preset,
+                    }
+                )
+        return out
 
     async def _pod_model_id(self, model: str) -> str | None:
         """El modelo nuestro (o el despliegue aún por crear) que el pod monta para *model*."""

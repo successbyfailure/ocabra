@@ -643,6 +643,70 @@ DOWNLOAD_STALL_RETRIES = 2
 MAX_TRANSIENT_FAILURES = 5
 
 
+LORA_CHUNK = 8 * 2**20
+
+
+async def copy_profile(fm: Any, peer: Any, node_model_id: str, spec: dict[str, Any]) -> None:
+    """Crea en el nodo un perfil nuestro (con su LoRA, si lo lleva).
+
+    El fichero del LoRA solo existe aquí (lo entrenó oCabra): se sube por el
+    túnel en trozos a ``models/loras/`` del nodo y el perfil apunta a esa ruta.
+    Si el perfil ya existe en el nodo (un reintento), se deja.
+    """
+    pid = spec["profile_id"]
+    existing = await fm.proxy_get(peer, f"/ocabra/profiles/{pid}")
+    if existing.status_code == 200:
+        return
+    overrides = copy.deepcopy(spec.get("load_overrides") or {})
+    lora = ((overrides.get("llama_cpp") or {}) if isinstance(overrides, dict) else {}).get("lora")
+    if isinstance(lora, str) and lora:
+        path = Path(lora)
+        if not await asyncio.to_thread(path.is_file):
+            raise CloudError(f"El LoRA de {pid} no está en el hub: {lora}", 400)
+        size = (await asyncio.to_thread(path.stat)).st_size
+        node_path = None
+        with path.open("rb") as handle:  # noqa: ASYNC230 — trozos de 8 MiB
+            offset = 0
+            while True:
+                data = await asyncio.to_thread(handle.read, LORA_CHUNK)
+                final = offset + len(data) >= size
+                query = f"?offset={offset}" + ("&final=true" if final else "")
+                resp = await fm.proxy_raw(
+                    peer, "PUT", f"/ocabra/models/loras/{path.name}{query}", data,
+                    {"content-type": "application/octet-stream"},
+                )  # fmt: skip
+                try:
+                    body = (await resp.aread()).decode(errors="replace")
+                finally:
+                    await resp.aclose()
+                if resp.status_code >= 400:
+                    raise CloudError(f"El nodo no aceptó el LoRA de {pid}: {body[:200]}", 502)
+                offset += len(data)
+                if final:
+                    node_path = json.loads(body).get("path")
+                    break
+        overrides["llama_cpp"]["lora"] = node_path
+    body = {
+        "profile_id": pid,
+        "display_name": spec.get("display_name"),
+        "description": spec.get("description"),
+        "category": spec.get("category") or "llm",
+        "load_overrides": overrides or None,
+        "request_defaults": spec.get("request_defaults"),
+        "enabled": True,
+        "is_default": False,
+    }
+    await _node_json(fm, peer, "POST", f"/ocabra/models/{node_model_id}/profiles", body)
+    preset = spec.get("runtime_preset")
+    if preset:
+        try:
+            await _node_json(fm, peer, "POST", f"/ocabra/profiles/{pid}/runtime-presets", preset)
+        except CloudError as exc:
+            # El preset de aquí puede no caber en esa GPU: el perfil usa
+            # entonces la configuración del modelo, como los demás del pod.
+            logger.warning("cloud_preload_profile_preset_failed", profile=pid, error=str(exc))
+
+
 def _load_task(fm: Any, peer: Any, node_model_id: str) -> asyncio.Task:
     return asyncio.create_task(
         fm.proxy_request(peer, f"/ocabra/models/{node_model_id}/load", {}, {}, timeout=900),
@@ -706,6 +770,13 @@ async def _start_step(fm: Any, peer: Any, item: dict, tasks: dict, key: tuple) -
         item["status"] = "loading"
         tasks[key] = _load_task(fm, peer, item["node_model_id"])
         return False
+    if kind == "profile":
+        item.update(status="installing", phase=step.get("label"))
+        tasks[key] = asyncio.create_task(
+            copy_profile(fm, peer, item["node_model_id"], step["profile"]),
+            name=f"cloud-preload-profile-{step['profile']['profile_id']}",
+        )
+        return False
     if kind == "defaults":
         # Los perfiles que el nodo creó al registrar el modelo, con nuestros
         # request_defaults: sin esto un pod mide con los del llama-server
@@ -717,9 +788,10 @@ async def _start_step(fm: Any, peer: Any, item: dict, tasks: dict, key: tuple) -
             # aunque otro despliegue del modelo se registrara antes.
             key = model_id.split("/", 1)[1]
             current = await fm.proxy_get(peer, f"/ocabra/logical-models/{key}")
-            if current.status_code == 200 and (current.json() or {}).get(
-                "defaultBackend"
-            ) not in (None, wanted):
+            if current.status_code == 200 and (current.json() or {}).get("defaultBackend") not in (
+                None,
+                wanted,
+            ):
                 await _node_json(
                     fm, peer, "PATCH", f"/ocabra/logical-models/{key}", {"defaultBackend": wanted}
                 )
@@ -864,6 +936,15 @@ async def _poll_step(fm: Any, peer: Any, item: dict, tasks: dict, key: tuple) ->
         if now - float(item["progress_at"]) > DOWNLOAD_STALL_S:
             await _restart_stalled_download(fm, peer, item, job)
         return False
+    if kind == "profile":
+        task = tasks.get(key)
+        if task is None:
+            return await _start_step(fm, peer, item, tasks, key)
+        if not task.done():
+            return False
+        tasks.pop(key, None)
+        task.result()  # un error del nodo sube como CloudError
+        return True
     if kind == "load":
         task = tasks.get(key)
         if task is None:
@@ -969,6 +1050,16 @@ async def _drive_item(fm: Any, peer: Any, active: dict, tasks: dict) -> None:
                     pod_preset(row) if (backend or str(row.backend_type)) != "ollama" else None,
                     await hub_default_backend(fm.session_factory, row) if backend is None else None,
                 )
+            if active.get("extra_profiles"):
+                # Perfiles de la batería que no son el de por defecto (un LoRA
+                # entrenado aquí): se crean en el nodo, con su fichero, antes
+                # de cargar.
+                load = next((i for i, s in enumerate(steps) if s.get("kind") == "load"), len(steps))
+                extra = [
+                    {"kind": "profile", "profile": spec, "label": f"perfil {spec['profile_id']}"}
+                    for spec in active["extra_profiles"]
+                ]
+                steps = [*steps[:load], *extra, *steps[load:]]
             if active.get("load") is False:
                 # «Solo descargar»: on the node, ready, loaded when asked for.
                 steps = [s for s in steps if s["kind"] != "load"]

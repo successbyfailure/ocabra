@@ -530,8 +530,13 @@ class CloudNodeManager:
         backends: list[str] | None = None,
         benchmark_prefetch: bool = False,
         container_disk_gb: int | None = None,
+        extra_profiles: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         """Create a pod that joins us as a swarm peer. Returns the node.
+
+        *extra_profiles*: ``{model_id: [profile spec]}``, profiles of ours
+        (e.g. a LoRA trained here) to create on the node for that model,
+        with their adapter file (see ``preload.copy_profile``).
 
         *container_disk_gb*: the pod's disk for this launch (None = the
         provider default, ``container_disk_gb`` in its settings).
@@ -553,6 +558,10 @@ class CloudNodeManager:
             for item in preload_items:
                 if item.get("kind") != "backend":
                     item.update(benchmark_prefetch=True, load=False)
+        for item in preload_items:
+            specs = (extra_profiles or {}).get(str(item.get("model_id")))
+            if specs:
+                item["extra_profiles"] = specs
 
         cfg = (await self.get_provider(provider))["settings"]
         hub_url = (cfg.get("hub_url") or getattr(self.fm.settings, "public_url", "") or "").rstrip(

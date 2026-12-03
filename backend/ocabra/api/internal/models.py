@@ -565,6 +565,64 @@ async def get_model_capacity(
     return report
 
 
+@router.put(
+    "/models/loras/{name}",
+    summary="Upload a LoRA file in chunks",
+    description=(
+        "Writes one chunk of a GGUF LoRA into ``models/loras/<name>`` "
+        "(``?offset=``; ``final=1`` on the last). Used by the hub to give a "
+        "cloud node the adapter of a profile it benchmarks there."
+    ),
+)
+async def upload_lora_chunk(
+    name: str,
+    request: Request,
+    offset: int = 0,
+    final: bool = False,
+    _user: UserContext = Depends(require_role("system_admin")),
+) -> dict:
+    """Store one chunk of a LoRA adapter on this node.
+
+    Args:
+        name: File name, ``[A-Za-z0-9._-]+.gguf`` (no paths).
+        offset: Byte offset of this chunk; 0 starts the file again.
+        final: The last chunk: the file becomes visible under its name.
+
+    Returns:
+        ``{path, size}`` with the path to use in ``load_overrides.llama_cpp.lora``.
+    """
+    import asyncio
+    import re
+    from pathlib import Path
+
+    from ocabra.config import settings
+
+    if not re.fullmatch(r"[A-Za-z0-9._-]+\.gguf", name) or offset < 0:
+        raise HTTPException(status_code=400, detail="Nombre u offset no válido")
+    data = await request.body()
+    if len(data) > 64 * 2**20:
+        raise HTTPException(status_code=413, detail="Trozo demasiado grande (máximo 64 MiB)")
+    dest = Path(settings.models_dir) / "loras" / name
+    part = dest.with_name(name + ".part")
+
+    def write() -> int:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if offset == 0:
+            part.write_bytes(b"")
+        elif not part.exists() or part.stat().st_size < offset:
+            raise HTTPException(status_code=409, detail="Falta un trozo anterior")
+        with part.open("r+b") as handle:
+            handle.seek(offset)
+            handle.write(data)
+            handle.truncate()
+        if final:
+            part.replace(dest)
+        return offset + len(data)
+
+    size = await asyncio.to_thread(write)
+    return {"path": str(dest), "size": size}
+
+
 @router.get(
     "/models/{model_id:path}/weights",
     summary="Model weights file",
@@ -2223,9 +2281,7 @@ async def _resolve_capabilities_payload(
         capabilities = await backend.get_capabilities(state.backend_model_id)
         payload = capabilities.to_dict()
     except Exception:  # noqa: BLE001 — sin backend vivo, caen los defaults configurados
-        logger.debug(
-            "capabilities_backend_probe_failed", model_id=state.model_id, exc_info=True
-        )
+        logger.debug("capabilities_backend_probe_failed", model_id=state.model_id, exc_info=True)
         payload = dict(current_payload)
 
     return await asyncio.to_thread(_apply_capability_fallbacks, state, payload)

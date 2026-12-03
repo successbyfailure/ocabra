@@ -245,6 +245,7 @@ Formato de Ollama sobre cualquier backend de oCabra, no solo sobre el daemon Oll
 | GET | `/ocabra/models/{model_id:path}/capacity` | Model VRAM capacity plan | `user` |
 | GET | `/ocabra/models/{model_id:path}/speculative-candidates` | List speculative-decoding draft candidates | `user` |
 | GET | `/ocabra/models/{model_id:path}/weights` | Model weights file | `user` |
+| PUT | `/ocabra/models/loras/{name}` | Upload a LoRA file in chunks | `system_admin` |
 | GET | `/ocabra/models/{model_id:path}/insights` | Measured behaviour of a model, for the model editor | `user` |
 | GET | `/ocabra/models/{model_id:path}/config-schema` | Editable options of a model's backend | `user` |
 | GET | `/ocabra/models/{model_id:path}` | Get model state | `user` |

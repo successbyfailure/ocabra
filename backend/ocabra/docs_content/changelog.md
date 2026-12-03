@@ -16,6 +16,16 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.175.4 — 2026-12-03
+
+- **Benchmarks en pod de perfiles con un LoRA entrenado en oCabra.** Hasta ahora
+  el pod replicaba el modelo base y su perfil por defecto, así que un perfil con
+  `llama_cpp.lora` no existía allí y no se podía medir en el mismo hardware que
+  la base. Ahora la precarga crea ese perfil en el pod (mismo muestreo y preset
+  por defecto) y le sube el fichero del LoRA por el túnel. Nuevo
+  `PUT /ocabra/models/loras/{name}` en los nodos (por trozos, solo
+  `system_admin`); necesita nodos ≥ 0.175.4.
+
 ## 0.175.3 — 2026-12-03
 
 - `POST /ocabra/3d/generate`: los valores por defecto pasan a 150k caras
