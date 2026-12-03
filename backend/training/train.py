@@ -94,6 +94,34 @@ def render_split(
     return texts, counts
 
 
+def sft_args(train_cfg: dict[str, Any], max_seq: int, has_eval: bool, out: Path) -> dict[str, Any]:
+    """Argumentos de ``SFTConfig`` (TRL 1.18 / transformers 5 en la imagen)."""
+    epochs = train_cfg.get("epochs")
+    return {
+        "dataset_text_field": "text",
+        "max_length": max_seq,
+        "per_device_train_batch_size": int(train_cfg.get("batch_size", 2)),
+        "gradient_accumulation_steps": int(train_cfg.get("grad_accum", 4)),
+        # transformers 5: warmup_steps < 1 es una fracción de los pasos
+        # (warmup_ratio ya no existe; tumbó el primer entrenamiento en pod).
+        "warmup_steps": float(train_cfg.get("warmup_ratio", 0.03)),
+        "num_train_epochs": float(epochs) if epochs else 1.0,
+        "max_steps": int(train_cfg.get("max_steps", -1)),
+        "learning_rate": float(train_cfg.get("learning_rate", 2e-4)),
+        "lr_scheduler_type": str(train_cfg.get("scheduler", "cosine")),
+        "optim": "adamw_8bit",
+        "weight_decay": 0.001,
+        "logging_steps": int(train_cfg.get("logging_steps", 10)),
+        "eval_strategy": "steps" if has_eval else "no",
+        "eval_steps": int(train_cfg.get("eval_steps", 200)),
+        "seed": int(train_cfg.get("seed", 3407)),
+        "output_dir": str(out / "checkpoints"),
+        "save_strategy": "no",
+        "report_to": "none",
+        "disable_tqdm": True,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
@@ -201,33 +229,12 @@ def main() -> int:
                 vram_gib=round(torch.cuda.max_memory_reserved() / 2**30, 2),
             )
 
-    epochs = train_cfg.get("epochs")
     trainer = SFTTrainer(
         model=model,
         processing_class=tokenizer,
         train_dataset=ds["train"],
         eval_dataset=ds["eval"] if "eval" in ds else None,
-        args=SFTConfig(
-            dataset_text_field="text",
-            max_length=max_seq,
-            per_device_train_batch_size=int(train_cfg.get("batch_size", 2)),
-            gradient_accumulation_steps=int(train_cfg.get("grad_accum", 4)),
-            warmup_ratio=float(train_cfg.get("warmup_ratio", 0.03)),
-            num_train_epochs=float(epochs) if epochs else 1.0,
-            max_steps=int(train_cfg.get("max_steps", -1)),
-            learning_rate=float(train_cfg.get("learning_rate", 2e-4)),
-            lr_scheduler_type=str(train_cfg.get("scheduler", "cosine")),
-            optim="adamw_8bit",
-            weight_decay=0.001,
-            logging_steps=int(train_cfg.get("logging_steps", 10)),
-            eval_strategy="steps" if "eval" in ds else "no",
-            eval_steps=int(train_cfg.get("eval_steps", 200)),
-            seed=int(train_cfg.get("seed", 3407)),
-            output_dir=str(out / "checkpoints"),
-            save_strategy="no",
-            report_to="none",
-            disable_tqdm=True,
-        ),
+        args=SFTConfig(**sft_args(train_cfg, max_seq, "eval" in ds, out)),
         callbacks=[Events()],
     )
     trainer = train_on_responses_only(trainer)
