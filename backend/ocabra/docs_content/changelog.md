@@ -16,6 +16,14 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.172.8 — 2026-12-03
+
+- **Entrenamientos: imagen de Unsloth más nueva** (`unsloth/unsloth:core-v0.1.926-beta`,
+  Unsloth 2026.11.13, sin la interfaz de Studio). La anterior no admitía
+  `unsloth/gemma-4-12b-it` y el entrenamiento fallaba al cargar el modelo, ya en
+  la GPU. La validación en el hub comprueba ahora que la versión de Unsloth
+  conoce el modelo, para que eso falle antes de alquilar nada.
+
 ## 0.172.7 — 2026-12-03
 
 - **Federación → Nube: los pods de entrenamiento ya no salen como «huérfanos».**

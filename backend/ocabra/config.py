@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.172.7"
+APP_VERSION = "0.172.8"
 
 
 class Settings(BaseSettings):
@@ -726,7 +726,9 @@ class Settings(BaseSettings):
     # host). La imagen es la de Unsloth: local la lanza docker-agent en una GPU
     # del hub; en un pod, la misma imagen arranca pod_runner.py.
     training_data_dir: str = "/data/training"
-    training_image: str = "unsloth/unsloth:v0.1.924-beta"
+    # «core»: sin la interfaz de Studio (2 GB menos que bajar en cada pod).
+    # v0.1.924 no conocía gemma-4-12b-it (falló el primer entrenamiento real).
+    training_image: str = "unsloth/unsloth:core-v0.1.926-beta"
     # Tope de horas de un pod de entrenamiento: pasado, el vigilante lo termina
     # aunque no haya avisado del final (que no se quede facturando).
     training_pod_max_hours: float = 12.0

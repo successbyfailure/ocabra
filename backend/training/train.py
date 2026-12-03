@@ -296,6 +296,11 @@ def validate(job: dict[str, Any], root: Path) -> dict[str, Any]:
     template = str(job.get("chat_template") or "gemma-4")
     checks: dict[str, Any] = {}
     model_info(job["base_model"])
+    # Que esta versión de Unsloth conozca el modelo: si no, FastModel falla al
+    # cargar, ya en la GPU (gemma-4-12b-it con Unsloth 2026.11.11, 03/12).
+    from unsloth.models.loader_utils import get_model_name
+
+    get_model_name(job["base_model"], load_in_4bit=bool(job["lora"].get("load_in_4bit", True)))
     checks["base_model"] = job["base_model"]
     if job["gguf"].get("convert", True):
         gguf_base = job["gguf"].get("base_model_id") or unquantized_repo(job["base_model"])
