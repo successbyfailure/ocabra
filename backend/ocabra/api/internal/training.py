@@ -29,12 +29,17 @@ BASE_MODELS: list[dict[str, Any]] = [
         "base_model": "unsloth/gemma-4-12b-it",
         "chat_template": "gemma-4",
         "notes": "Densa: el ciclo LoRA → GGUF → perfil está validado (E2B, 27/11).",
+        # Medido (QLoRA + gradient checkpointing, 03/12): fijo + por 1000 tokens
+        # del batch (batch por GPU × longitud). Sin 4 bits o sin checkpointing
+        # no está medido: lo decide el batch automático al empezar.
+        "memory": {"qlora_gc": {"fixed_gib": 7.6, "per_1k_tokens_gib": 0.37}},
     },
     {
         "served_model_id": "llamacpp_mks/gemma4:26b",
         "base_model": "unsloth/gemma-4-26B-A4B-it",
         "chat_template": "gemma-4",
         "lora": {"experts": False},
+        "memory": {"qlora_gc": {"fixed_gib": 18.0, "per_1k_tokens_gib": 0.4}},
         "notes": "MoE: el LoRA de los expertos aún no convierte a GGUF; por defecto solo "
         "atención y la parte densa (pico medido 18,7 GiB: cabe en la 3090).",
     },
@@ -43,6 +48,7 @@ BASE_MODELS: list[dict[str, Any]] = [
         "base_model": "unsloth/gemma-4-E2B-it-unsloth-bnb-4bit",
         "chat_template": "gemma-4",
         "notes": "Pequeña: para probar el circuito en minutos.",
+        "memory": {"qlora_gc": {"fixed_gib": 11.7, "per_1k_tokens_gib": 0.12}},
     },
 ]
 
@@ -52,8 +58,11 @@ DEFAULT_PARAMS: dict[str, Any] = {
         "epochs": 1,
         "max_steps": -1,
         "learning_rate": 2e-4,
-        "batch_size": 2,
-        "grad_accum": 4,
+        # «auto»: el entrenador prueba al empezar el mayor batch por GPU que cabe
+        # y ajusta la acumulación para mantener effective_batch.
+        "batch_size": "auto",
+        "effective_batch": 8,
+        "grad_accum": 1,
         "max_seq_len": 4096,
         "warmup_ratio": 0.03,
         "scheduler": "cosine",

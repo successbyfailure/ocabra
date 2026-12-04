@@ -43,7 +43,10 @@ export interface TrainingTrainParams {
   epochs?: number
   max_steps?: number
   learning_rate?: number
-  batch_size?: number
+  /** «auto»: el entrenador prueba al empezar el mayor batch por GPU que cabe. */
+  batch_size?: number | "auto"
+  /** Ejemplos por paso de optimización (con batch automático). */
+  effective_batch?: number
   grad_accum?: number
   max_seq_len?: number
   warmup_ratio?: number
@@ -118,6 +121,8 @@ export interface TrainingBaseModel {
   chat_template: string
   lora?: TrainingLoraParams
   notes?: string
+  /** Memoria medida (GiB): fija + por cada 1000 tokens del batch por GPU. */
+  memory?: { qlora_gc?: { fixed_gib: number; per_1k_tokens_gib: number } }
 }
 
 export interface TrainingOptions {

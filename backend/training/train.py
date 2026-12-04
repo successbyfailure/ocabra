@@ -122,14 +122,94 @@ def render_split(
     return texts, counts
 
 
+def effective_batch_of(train_cfg: dict[str, Any]) -> int:
+    """Ejemplos por paso de optimización: lo que fija la dinámica del entrenamiento."""
+    if train_cfg.get("effective_batch"):
+        return int(train_cfg["effective_batch"])
+    batch = train_cfg.get("batch_size", 2)
+    return (int(batch) if str(batch) != "auto" else 8) * int(train_cfg.get("grad_accum", 4) or 1)
+
+
+def batch_of(train_cfg: dict[str, Any]) -> int:
+    batch = train_cfg.get("batch_size", 2)
+    return 1 if str(batch) == "auto" else int(batch)
+
+
+def accum_of(train_cfg: dict[str, Any]) -> int:
+    if str(train_cfg.get("batch_size")) == "auto":
+        return effective_batch_of(train_cfg)
+    return int(train_cfg.get("grad_accum", 4))
+
+
+def batch_candidates(effective: int) -> list[int]:
+    """Batches por GPU que dividen el efectivo, de mayor a menor (8 → 8, 4, 2, 1)."""
+    return [b for b in range(effective, 0, -1) if effective % b == 0]
+
+
+def probe_batch(model: Any, effective: int, seq_len: int, margin: float = 0.9) -> dict[str, Any]:
+    """El mayor batch por GPU que cabe con ejemplos del largo máximo.
+
+    Hace una pasada real (adelante y atrás) con ``seq_len`` tokens por ejemplo,
+    del mayor batch candidato al menor, y se queda con el primero que no da OOM
+    ni pasa de ``margin`` de la memoria de la tarjeta. Así el mismo trabajo
+    aprovecha una A40 o una H100 sin tocar el batch efectivo (pasos, learning
+    rate y comparabilidad iguales).
+    """
+    import torch
+
+    total = torch.cuda.get_device_properties(0).total_memory
+    tried: list[dict[str, Any]] = []
+    model.train()
+    for batch in batch_candidates(effective):
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        ids = torch.full((batch, seq_len), 1000, dtype=torch.long, device="cuda")
+        try:
+            out = model(input_ids=ids, attention_mask=torch.ones_like(ids), labels=ids)
+            out.loss.backward()
+            torch.cuda.synchronize()
+            peak = torch.cuda.max_memory_reserved()
+            ok = peak < total * margin
+        except torch.OutOfMemoryError:
+            peak, ok = None, False
+        except Exception as exc:  # noqa: BLE001 — la sonda no debe tumbar el entrenamiento
+            # Un fallo que no es de memoria: no se sabe medir aquí. Batch 1 con
+            # toda la acumulación es lento pero siempre correcto.
+            model.zero_grad(set_to_none=True)
+            torch.cuda.empty_cache()
+            return {
+                "batch": 1,
+                "grad_accum": effective,
+                "tried": tried,
+                "error": f"{type(exc).__name__}: {exc}"[:500],
+            }
+        finally:
+            model.zero_grad(set_to_none=True)
+            del ids
+            out = None  # noqa: F841
+            torch.cuda.empty_cache()
+        tried.append(
+            {"batch": batch, "peak_gib": round(peak / 2**30, 2) if peak else None, "ok": ok}
+        )
+        if ok:
+            return {"batch": batch, "grad_accum": effective // batch, "tried": tried}
+    return {
+        "batch": 1,
+        "grad_accum": effective,
+        "tried": tried,
+        "warning": "ni batch 1 cabe con margen",
+    }
+
+
 def sft_args(train_cfg: dict[str, Any], max_seq: int, has_eval: bool, out: Path) -> dict[str, Any]:
     """Argumentos de ``SFTConfig`` (TRL 1.18 / transformers 5 en la imagen)."""
     epochs = train_cfg.get("epochs")
     return {
         "dataset_text_field": "text",
         "max_length": max_seq,
-        "per_device_train_batch_size": int(train_cfg.get("batch_size", 2)),
-        "gradient_accumulation_steps": int(train_cfg.get("grad_accum", 4)),
+        "per_device_train_batch_size": batch_of(train_cfg),
+        "per_device_eval_batch_size": batch_of(train_cfg),
+        "gradient_accumulation_steps": accum_of(train_cfg),
         # transformers 5: warmup_steps < 1 es una fracción de los pasos
         # (warmup_ratio ya no existe; tumbó el primer entrenamiento en pod).
         "warmup_steps": float(train_cfg.get("warmup_ratio", 0.03)),
@@ -576,6 +656,20 @@ def main() -> int:
                 )
             emit("progress", **event)
 
+    if str(train_cfg.get("batch_size")) == "auto":
+        emit("phase", phase="sizing")
+        effective = effective_batch_of(train_cfg)
+        # Peor caso: un batch con ejemplos del largo máximo admitido.
+        chosen = probe_batch(model, effective, max_seq)
+        train_cfg = {
+            **train_cfg,
+            "batch_size": chosen["batch"],
+            "grad_accum": chosen["grad_accum"],
+            "effective_batch": effective,
+        }
+        report["auto_batch"] = chosen
+        emit("metric", auto_batch=chosen)
+
     trainer = SFTTrainer(
         model=model,
         processing_class=tokenizer,
@@ -608,7 +702,7 @@ def main() -> int:
     if resume:
         emit("metric", resumed_from=resume)
     stats = trainer.train(resume_from_checkpoint=str(root / resume) if resume else None)
-    effective_batch = int(train_cfg.get("batch_size", 2)) * int(train_cfg.get("grad_accum", 4))
+    effective_batch = effective_batch_of(train_cfg)
     report["throughput"] = throughput(
         stats.metrics, trainer.state.global_step, effective_batch, report["tokens"]
     )

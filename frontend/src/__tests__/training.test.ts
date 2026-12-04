@@ -72,3 +72,19 @@ describe("estadísticas del entrenamiento", () => {
     expect(liveEstimate(job({ status: "queued" }))).toBeNull()
   })
 })
+
+describe("memoria del entrenamiento", () => {
+  it("estima memoria y batch que cabe", async () => {
+    const { estimateMemory } = await import("@/pages/training/TrainingJobDialog")
+    const base = { served_model_id: "m", base_model: "b", chat_template: "gemma-4", memory: { qlora_gc: { fixed_gib: 7.6, per_1k_tokens_gib: 0.37 } } }
+    const opts = { fourBit: true, checkpointing: true, seq: 4096, effective: 8, auto: true, batch: 2 }
+    // A40 (48 GB): cabe batch 8 (~19.7 GiB, como se midió).
+    expect(estimateMemory(base, opts, 48)).toMatchObject({ batch: 8, fits: true })
+    // 3060 (12 GB): batch 2 (~10.6 GiB) dentro del 90 %.
+    expect(estimateMemory(base, opts, 12)).toMatchObject({ batch: 2, fits: true })
+    // 8 GB: ni batch 1 cabe con margen.
+    expect(estimateMemory(base, opts, 8)).toMatchObject({ batch: 1, fits: false })
+    // Sin 4 bits no hay medidas: null.
+    expect(estimateMemory(base, { ...opts, fourBit: false }, 48)).toBeNull()
+  })
+})

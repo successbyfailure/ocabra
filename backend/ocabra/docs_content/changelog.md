@@ -16,6 +16,16 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.175.8 — 2026-12-04
+
+- **Entrenamientos: batch automático según la GPU.** Con `batch_size: "auto"`
+  (ahora por defecto) y un `effective_batch` (8), el entrenador prueba al empezar
+  el mayor batch por GPU que cabe con ejemplos del largo máximo y ajusta la
+  acumulación para mantener el efectivo: el mismo trabajo aprovecha una A40 o una
+  H100 sin cambiar pasos ni learning rate. El informe guarda lo elegido
+  (`auto_batch`). El diálogo de lanzar estima la memoria según el modelo y la GPU
+  elegida y avisa si no cabe.
+
 ## 0.175.7 — 2026-12-04
 
 - Entrenamientos: opciones para aprovechar GPUs grandes. `lora.load_in_4bit`

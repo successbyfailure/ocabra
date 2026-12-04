@@ -4,7 +4,7 @@ import { AlertTriangle, Cloud, Cpu, Loader2 } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { StyledSelect } from "@/components/common/StyledSelect"
-import type { CloudGpuType, TrainingDataset, TrainingJob, TrainingOptions, TrainingParams } from "@/types"
+import type { CloudGpuType, TrainingBaseModel, TrainingDataset, TrainingJob, TrainingOptions, TrainingParams } from "@/types"
 
 interface Props {
   open: boolean
@@ -21,6 +21,24 @@ const label = "mb-1 block text-xs font-medium text-muted-foreground"
 export function podCostCap(gpu: CloudGpuType | undefined, cloud: "SECURE" | "COMMUNITY", hours: number): number | null {
   const price = cloud === "SECURE" ? gpu?.price_secure : gpu?.price_community
   return price ? price * hours : null
+}
+
+/** Memoria estimada y batch por GPU que cabría, o null si esa combinación no está medida. */
+export function estimateMemory(
+  base: TrainingBaseModel | undefined,
+  opts: { fourBit: boolean; checkpointing: boolean; seq: number; effective: number; auto: boolean; batch: number },
+  gpuGiB: number | null,
+): { gib: number; batch: number; fits: boolean } | null {
+  const m = base?.memory?.qlora_gc
+  if (!m || !opts.fourBit || !opts.checkpointing) return null
+  const at = (b: number) => m.fixed_gib + m.per_1k_tokens_gib * ((b * opts.seq) / 1000)
+  if (!opts.auto) {
+    const gib = at(opts.batch)
+    return { gib, batch: opts.batch, fits: gpuGiB === null || gib <= gpuGiB * 0.9 }
+  }
+  const candidates = Array.from({ length: opts.effective }, (_, i) => opts.effective - i).filter((b) => opts.effective % b === 0)
+  const best = candidates.find((b) => gpuGiB === null || at(b) <= gpuGiB * 0.9) ?? 1
+  return { gib: at(best), batch: best, fits: gpuGiB === null || at(best) <= gpuGiB * 0.9 }
 }
 
 function num(value: string, fallback: number): number {
@@ -50,6 +68,8 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
   const [accum, setAccum] = useState("4")
   const [seq, setSeq] = useState("4096")
   const [ckpt, setCkpt] = useState("200")
+  const [autoBatch, setAutoBatch] = useState(true)
+  const [effective, setEffective] = useState("8")
   const [experts, setExperts] = useState(true)
   const [fourBit, setFourBit] = useState(true)
   const [checkpointing, setCheckpointing] = useState(true)
@@ -67,6 +87,8 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
     setAccum(String(d.grad_accum ?? 4))
     setSeq(String(d.max_seq_len ?? 4096))
     setCkpt(String(d.checkpoint_steps ?? 200))
+    setAutoBatch(d.batch_size === "auto" || d.batch_size === undefined)
+    setEffective(String(d.effective_batch ?? 8))
     if (!datasetId && ready[0]) setDatasetId(ready[0].id)
     if (gpu === null && options?.gpus.length) {
       const biggest = [...options.gpus].sort((a, b) => b.totalVramMb - a.totalVramMb)[0]
@@ -99,6 +121,12 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
   const podType = gpuTypes.find((t) => t.id === podGpu)
   const cap = podCostCap(podType, cloud, maxHours)
   const localGpu = options?.gpus.find((g) => g.index === gpu)
+  const gpuGiB = target === "local" ? (localGpu ? localGpu.totalVramMb / 1024 : null) : (podType?.memory_gb ?? null)
+  const estimate = estimateMemory(
+    base,
+    { fourBit, checkpointing, seq: num(seq, 4096), effective: num(effective, 8), auto: autoBatch, batch: num(batch, 2) },
+    gpuGiB,
+  )
 
   const params = useMemo<TrainingParams>(
     () => ({
@@ -116,14 +144,15 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
         epochs: num(epochs, 1),
         max_steps: num(maxSteps, -1),
         learning_rate: num(lr, 0.0002),
-        batch_size: num(batch, 2),
-        grad_accum: num(accum, 4),
+        ...(autoBatch
+          ? { batch_size: "auto" as const, effective_batch: num(effective, 8), grad_accum: 1 }
+          : { batch_size: num(batch, 2), grad_accum: num(accum, 4) }),
         max_seq_len: num(seq, 4096),
         checkpoint_steps: num(ckpt, 200),
       },
       gguf: { convert: true },
     }),
-    [base, defaults, rank, experts, fourBit, checkpointing, epochs, maxSteps, lr, batch, accum, seq, ckpt],
+    [base, defaults, rank, experts, fourBit, checkpointing, epochs, maxSteps, lr, batch, accum, seq, ckpt, autoBatch, effective],
   )
 
   const submit = async () => {
@@ -265,6 +294,13 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
             )}
           </fieldset>
 
+          <p className={`mt-3 text-xs ${estimate && !estimate.fits ? "text-red-300" : "text-muted-foreground"}`}>
+            {estimate
+              ? `Memoria estimada: ~${estimate.gib.toFixed(1)} GiB con batch ${estimate.batch} por GPU${gpuGiB ? ` (de ${gpuGiB.toFixed(0)} GiB)` : ""}${estimate.fits ? "" : ": no cabe, baja el batch o la longitud"}.`
+              : "Memoria: sin medidas para esta combinación; con batch automático el entrenador elige el batch al empezar según la GPU."}
+            {autoBatch ? " El batch real lo fija el entrenador probando en la GPU." : ""}
+          </p>
+
           <details className="mt-4 rounded-md border border-border px-3 py-2">
             <summary className="cursor-pointer text-sm font-medium">Hiperparámetros</summary>
             <div className="mt-3 grid gap-3 sm:grid-cols-4">
@@ -273,8 +309,9 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
                 ["Pasos máx. (-1 = por épocas)", maxSteps, setMaxSteps],
                 ["Learning rate", lr, setLr],
                 ["Rango LoRA (r = alpha)", rank, setRank],
-                ["Batch por GPU", batch, setBatch],
-                ["Acumulación", accum, setAccum],
+                ...(autoBatch
+                  ? [["Batch efectivo (por paso)", effective, setEffective]]
+                  : [["Batch por GPU", batch, setBatch], ["Acumulación", accum, setAccum]]),
                 ["Longitud máx. (tokens)", seq, setSeq],
                 ["Checkpoint cada (pasos, 0 = no)", ckpt, setCkpt],
               ].map(([text, value, set]) => (
@@ -283,6 +320,10 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
                   <input className={input} value={value as string} onChange={(e) => (set as (v: string) => void)(e.target.value)} />
                 </div>
               ))}
+              <label className="flex items-center gap-2 text-xs sm:col-span-4">
+                <input type="checkbox" checked={autoBatch} onChange={(e) => setAutoBatch(e.target.checked)} />
+                Batch automático: al empezar prueba el mayor que cabe en la GPU y ajusta la acumulación para mantener el efectivo.
+              </label>
               <label className="flex items-center gap-2 text-xs sm:col-span-4">
                 <input type="checkbox" checked={fourBit} onChange={(e) => setFourBit(e.target.checked)} />
                 Pesos en 4 bits (QLoRA). Desmárcalo en GPUs grandes: sin cuantizar entrena más rápido.

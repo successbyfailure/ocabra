@@ -340,3 +340,16 @@ def test_modo_pensando_segun_el_ejemplo():
     assert not train.has_reasoning(
         [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]
     )
+
+
+def test_batch_automatico_conserva_el_efectivo():
+    train = _train_module()
+    assert train.batch_candidates(8) == [8, 4, 2, 1]
+    assert train.batch_candidates(12) == [12, 6, 4, 3, 2, 1]
+    auto = {"batch_size": "auto", "effective_batch": 8}
+    assert (train.batch_of(auto), train.accum_of(auto), train.effective_batch_of(auto)) == (1, 8, 8)
+    manual = {"batch_size": 2, "grad_accum": 4}
+    assert (train.batch_of(manual), train.accum_of(manual), train.effective_batch_of(manual)) == (2, 4, 8)
+    # Elegido por la sonda: el efectivo no cambia.
+    chosen = {"batch_size": 4, "grad_accum": 2, "effective_batch": 8}
+    assert train.effective_batch_of(chosen) == 8 and train.batch_of(chosen) * train.accum_of(chosen) == 8
