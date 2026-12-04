@@ -1,0 +1,158 @@
+{
+  "name": "tool-calling-v2-15k",
+  "version": 2,
+  "description": "Como tool-calling-v1-15k, pero conservando el razonamiento de las fuentes que lo traen: el LoRA aprende el modo «pensando» y el modo sin razonar (el v1 rompía el primero).",
+  "seed": 3407,
+  "eval_fraction": 0.02,
+  "categories": {
+    "parallel": 5000,
+    "ask_missing": 2000,
+    "cannot": 2000,
+    "no_call": 2000,
+    "no_tools": 300,
+    "single": 2200,
+    "multi_step": 800,
+    "multi_turn": 700
+  },
+  "normalize": {
+    "drop_tool_call_preamble": true,
+    "max_approx_tokens": 4096,
+    "keep_reasoning": true
+  },
+  "decontam": {
+    "enabled": true,
+    "bfcl_commit": "f7cf7359b7ac615a0b294831c5ba2bc95ee4a000",
+    "ngram": 13,
+    "exact_min_tokens": 4,
+    "function_set_ngram": 6
+  },
+  "sources": [
+    {
+      "id": "openeurollm",
+      "repo": "birgermoell/openeurollm-tool-use-v1",
+      "revision": "e30b5449ddeeb58b3adc442f1372c85ed61e91f8",
+      "license": "por fila (Apache-2.0 / CC-BY-4.0)",
+      "normalizer": "openeurollm",
+      "loader": {
+        "type": "parquet",
+        "files": [
+          "data/*.parquet"
+        ]
+      },
+      "max_rows": null,
+      "weight": 1.0,
+      "max_per_category": {
+        "parallel": 3250,
+        "single": 1907,
+        "multi_step": 624,
+        "multi_turn": 546,
+        "ask_missing": 2167,
+        "cannot": 1517,
+        "no_call": 1820,
+        "no_tools": 390
+      }
+    },
+    {
+      "id": "when2call",
+      "repo": "nvidia/When2Call",
+      "revision": "0582f7749df63a96fdc3070932e83e72396ace53",
+      "license": "CC-BY-4.0",
+      "normalizer": "when2call",
+      "loader": {
+        "type": "jsonl",
+        "file": "train/when2call_train_sft.jsonl",
+        "segments": 1
+      },
+      "max_rows": null,
+      "weight": {
+        "ask_missing": 0.4,
+        "cannot": 0.4,
+        "no_tools": 0.3,
+        "default": 0.0
+      },
+      "only_listed_categories": true,
+      "max_per_category": {
+        "ask_missing": 867,
+        "cannot": 650,
+        "no_tools": 117
+      }
+    },
+    {
+      "id": "toucan",
+      "repo": "Agent-Ark/Toucan-1.5M",
+      "revision": "0df3cf37f2abefb380370cfb02eabea2a35ae782",
+      "license": "Apache-2.0",
+      "normalizer": "toucan",
+      "loader": {
+        "type": "parquet",
+        "files": [
+          "SFT/*.parquet"
+        ],
+        "filter": {
+          "column": "subset_name",
+          "in": [
+            "single-turn-original",
+            "single-turn-diversify",
+            "multi-turn",
+            "irrelevant"
+          ]
+        }
+      },
+      "max_rows": null,
+      "weight": {
+        "parallel": 1.0,
+        "cannot": 0.8,
+        "no_call": 0.8,
+        "default": 0.6
+      },
+      "only_listed_categories": true,
+      "max_per_category": {
+        "parallel": 2438,
+        "single": 1192,
+        "multi_step": 416,
+        "multi_turn": 364,
+        "cannot": 1084,
+        "no_call": 1300,
+        "ask_missing": 217
+      }
+    },
+    {
+      "id": "nemotron_v4",
+      "repo": "nvidia/Nemotron-SFT-Agentic-v4",
+      "revision": "18b60c5a9925a85b6c45a6b6ca53e57a18701a51",
+      "license": "OpenMDW-1.1",
+      "normalizer": "nemotron",
+      "loader": {
+        "type": "jsonl",
+        "file": "data/tool_calling.jsonl",
+        "filter": {
+          "column": "parallel_tool_calls",
+          "equals": true
+        },
+        "segments": 1,
+        "max_bytes": 4000000000
+      },
+      "max_rows": 2500,
+      "weight": 0.8,
+      "only_listed_categories": true,
+      "max_per_category": {
+        "parallel": 1896
+      }
+    }
+  ],
+  "notes": [
+    "v2: keep_reasoning. Los ejemplos con razonamiento se entrenan en modo «pensando» (enable_thinking en la plantilla) y los demás sin razonar; el primer LoRA de gemma4:12b (v1, sin razonamiento) funcionaba bien sin razonar pero rompía el modo «pensando», que es el que llama.cpp usa por defecto.",
+    "15k: parallel 33 % y «no llamar o preguntar» 42 % (ask_missing+cannot+no_call+no_tools), las dos debilidades de la Final de gemma4:12b (paralelo 71,5 %, irrelevancia 72,5 %); single/multi_step/multi_turn para no aprender a negarse de más.",
+    "Topes por fuente = los de tool-calling-v1 escalados a estas cuotas con un 30 % de margen.",
+    "max_approx_tokens 4096: el entrenamiento descarta de todos modos lo que pase de 4096 tokens, y lo corto entrena más rápido.",
+    "parallel 12000 (26 %): la debilidad principal. Tres fuentes con pesos parecidos para no aprender el estilo de una sola: openeurollm (13k disponibles, tope 6000), Toucan SFT (ejecución real en MCP, tope 4500) y Nemotron v4 (solo filas con parallel_tool_calls=true, ~3,7 % del fichero, tope 3500).",
+    "«No llamar o preguntar» = ask_missing 6000 + cannot 6000 + no_call 5000 + no_tools 1000 = 18000 (39 %), en el rango 30-40 % de DATASETS.md. cannot/no_call son el equivalente a la irrelevancia de BFCL (herramientas presentes pero ninguna sirve); no_tools pesa poco porque BFCL siempre da herramientas.",
+    "single 6000, multi_step 5000, multi_turn 5000: anclan el uso normal de herramientas para que el modelo no aprenda a negarse de más; multiturno es la debilidad secundaria.",
+    "When2Call train_sft NO tiene llamadas (solo pedir el dato o decir que no): aporta ask_missing/cannot y pesa menos porque openeurollm ya incluye ~14,8k de sus filas (se deduplican). Nunca su test (sale de BFCL v2 Live).",
+    "Toucan: el subconjunto 'irrelevant' es un valor de subset_name dentro de la config SFT (no una config aparte). Su categoría (cannot/no_call/ask_missing) se deduce del texto de la respuesta.",
+    "drop_tool_call_preamble: la plantilla de gemma4 pinta el texto de un mensaje de asistente con tool_calls DESPUÉS de las respuestas de las herramientas (o tras la llamada si es el último), así que el 'Voy a buscar...' de Toucan/Nemotron acabaría desordenado; se quita.",
+    "max_approx_tokens 8192: conversaciones más largas (Nemotron con decenas de herramientas, respuestas MCP enormes de Toucan) no caben en el max_seq_length previsto y se descartan antes de muestrear.",
+    "Nemotron v4: las filas con parallel_tool_calls=true se concentran al principio del JSONL (3,7 % de las primeras ~289k filas; en una prueba con 16 tramos aleatorios, 6,9 GB leídos dieron solo 19 filas). Por eso se lee en un único tramo desde el principio: ~4.500 filas paralelas son ~120k líneas, ~2,4 GB de descarga; max_bytes corta a 4 GB.",
+    "Decontaminación propia contra BFCL v4 (commit del runner): 13-gramas del texto de usuario, pregunta exacta (>= 4 tokens) y mismo conjunto de funciones + pregunta parecida (6-gramas)."
+  ]
+}

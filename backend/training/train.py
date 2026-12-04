@@ -64,6 +64,13 @@ def as_gemma_message(message: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def has_reasoning(messages: list[dict[str, Any]]) -> bool:
+    return any(
+        m.get("role") == "assistant" and (m.get("reasoning_content") or m.get("reasoning"))
+        for m in messages
+    )
+
+
 def render(tokenizer: Any, row: dict[str, Any], template: str) -> str:
     messages = row["messages"]
     if template.startswith("gemma"):
@@ -71,6 +78,11 @@ def render(tokenizer: Any, row: dict[str, Any], template: str) -> str:
     kwargs: dict[str, Any] = {"tokenize": False, "add_generation_prompt": False}
     if row.get("tools"):
         kwargs["tools"] = row["tools"]
+    if template.startswith("gemma"):
+        # Con razonamiento, el ejemplo va en modo «pensando» (la plantilla pinta
+        # el canal con el razonamiento y no mete el bloque vacío); sin él, en modo
+        # sin razonar. Así el LoRA aprende los dos y no rompe el que no ve.
+        kwargs["enable_thinking"] = has_reasoning(row["messages"])
     text = tokenizer.apply_chat_template(messages, **kwargs)
     # El tokenizador añade <bos> al tokenizar: no duplicarlo.
     return text.removeprefix("<bos>")
@@ -170,27 +182,26 @@ def mask_spans(input_ids: list[int], labels: list[int], start_id: int, end_id: i
     return out
 
 
-def mask_inclusive(
-    input_ids: list[int], labels: list[int], start_id: int, end_id: int
-) -> list[int]:
-    """Quita del aprendizaje los bloques ``start_id … end_id``, ambos incluidos.
+def mask_sequence(input_ids: list[int], labels: list[int], pattern: list[int]) -> list[int]:
+    """Quita del aprendizaje cada aparición exacta de ``pattern``.
 
-    Para el canal de pensamiento de Gemma 4: la plantilla de Unsloth pone un
-    bloque vacío (``<|channel>thought\n<channel|>``) al principio de cada turno
-    del modelo, y el servidor (llama.cpp) ya lo mete en el prompt cuando no se
-    pide razonar. Si se entrena, el modelo aprende a escribirlo él y, servido,
-    lo repite en bucle (``<|channel>thought<|channel>thought…``) y sale basura:
-    pasó con el primer LoRA de gemma4:12b (03/12).
+    Para el bloque de pensamiento vacío de Gemma 4 (``<|channel>thought\n<channel|>``):
+    en modo sin razonar ya lo pone la plantilla del servidor en el prompt, así
+    que el modelo no debe aprender a escribirlo. Un bloque con razonamiento de
+    verdad no coincide con el patrón y sí se entrena.
     """
     out = list(labels)
-    inside = False
-    for i, token in enumerate(input_ids):
-        if token == start_id:
-            inside = True
-        if inside:
-            out[i] = -100
-            if token == end_id:
-                inside = False
+    n = len(pattern)
+    if not n:
+        return out
+    i = 0
+    while i <= len(input_ids) - n:
+        if input_ids[i : i + n] == pattern:
+            for j in range(i, i + n):
+                out[j] = -100
+            i += n
+        else:
+            i += 1
     return out
 
 
@@ -199,16 +210,12 @@ def mask_tool_responses(trainer: Any, tokenizer: Any) -> int:
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
     start = text_tokenizer.convert_tokens_to_ids("<|tool_response>")
     end = text_tokenizer.convert_tokens_to_ids("<tool_response|>")
-    channel_start = text_tokenizer.convert_tokens_to_ids("<|channel>")
-    channel_end = text_tokenizer.convert_tokens_to_ids("<channel|>")
+    empty_thought = text_tokenizer("<|channel>thought\n<channel|>", add_special_tokens=False)[
+        "input_ids"
+    ]
     unk = getattr(text_tokenizer, "unk_token_id", None)
     if not isinstance(start, int) or not isinstance(end, int) or unk in (start, end):
         return 0
-    channel = (
-        isinstance(channel_start, int)
-        and isinstance(channel_end, int)
-        and unk not in (channel_start, channel_end)
-    )
     touched = 0
     for attr in ("train_dataset", "eval_dataset"):
         dataset = getattr(trainer, attr, None)
@@ -217,8 +224,7 @@ def mask_tool_responses(trainer: Any, tokenizer: Any) -> int:
 
         def fix(row: dict) -> dict:
             labels = mask_spans(row["input_ids"], row["labels"], start, end)
-            if channel:
-                labels = mask_inclusive(row["input_ids"], labels, channel_start, channel_end)
+            labels = mask_sequence(row["input_ids"], labels, empty_thought)
             return {"labels": labels}
 
         setattr(trainer, attr, dataset.map(fix))
@@ -574,7 +580,19 @@ def main() -> int:
         args=SFTConfig(**sft_args(train_cfg, max_seq, "eval" in ds, out)),
         callbacks=[Events()],
     )
-    trainer = train_on_responses_only(trainer)
+    if template.startswith("gemma"):
+        # Partes explícitas: la que detecta Unsloth para los Gemma 4 que llevan
+        # bloque vacío incluye ese bloque en la respuesta, y entonces los
+        # ejemplos con razonamiento (que no lo llevan) quedaban sin entrenar.
+        # El bloque vacío se quita aparte (mask_sequence).
+        try:
+            trainer = train_on_responses_only(
+                trainer, instruction_part="<|turn>user\n", response_part="<|turn>model\n"
+            )
+        except ValueError:
+            trainer = train_on_responses_only(trainer)
+    else:
+        trainer = train_on_responses_only(trainer)
     report["masked_tool_responses"] = mask_tool_responses(trainer, tokenizer)
     report["tokens"] = token_stats(trainer.train_dataset)
     report["versions"] = library_versions()

@@ -1004,3 +1004,23 @@ def test_iter_lines_segments_cover_file_once():
     for start, end in zip(starts, ends, strict=True):
         ids += [json.loads(line)["i"] for line, _ in bm._iter_lines(fh, start, end, chunk=777)]
     assert ids == list(range(500))
+
+
+def test_keep_reasoning_guarda_el_razonamiento_aparte():
+    raw = [
+        {"role": "user", "content": "¿Tiempo en Madrid?"},
+        {"role": "assistant", "content": None, "reasoning_content": "Necesito llamar a get_weather.",
+         "tool_calls": [{"id": "a", "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\": \"Madrid\"}"}}]},
+        {"role": "tool", "tool_call_id": "a", "content": "20 grados"},
+        {"role": "assistant", "content": "<think>Ya tengo el dato.</think>Hace 20 grados."},
+    ]  # fmt: skip
+    kept = bm.build_conversation(raw, keep_reasoning=True)
+    assert kept[1]["reasoning_content"] == "Necesito llamar a get_weather."
+    assert kept[-1] == {
+        "role": "assistant",
+        "content": "Hace 20 grados.",
+        "reasoning_content": "Ya tengo el dato.",
+    }
+    dropped = bm.build_conversation(raw)
+    assert all("reasoning_content" not in m for m in dropped)
+    assert dropped[-1]["content"] == "Hace 20 grados."

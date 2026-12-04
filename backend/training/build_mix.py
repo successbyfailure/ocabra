@@ -304,7 +304,7 @@ def _raw_tool_calls(raw: Any) -> list[dict]:
 
 
 def build_conversation(
-    raw_messages: list[dict], drop_tool_call_preamble: bool = False
+    raw_messages: list[dict], drop_tool_call_preamble: bool = False, keep_reasoning: bool = False
 ) -> list[dict]:
     """Mensajes «tipo OpenAI» de cualquier fuente a la forma canónica.
 
@@ -337,7 +337,23 @@ def build_conversation(
             pending = []
             continue
         if role == "assistant":
-            text = strip_reasoning(content_to_text(raw.get("content")))
+            raw_text = content_to_text(raw.get("content"))
+            text = strip_reasoning(raw_text)
+            # Con keep_reasoning, el razonamiento de la fuente (reasoning_content
+            # o <think>…</think>) se guarda aparte: la plantilla de Gemma 4 lo
+            # pinta en su canal y así el LoRA aprende también el modo «pensando»
+            # (sin él lo rompía: 03/12, primer LoRA de gemma4:12b).
+            reasoning = ""
+            if keep_reasoning:
+                reasoning = content_to_text(
+                    raw.get("reasoning_content") or raw.get("reasoning")
+                ).strip()
+                if not reasoning:
+                    found = _THINK_RE.findall(raw_text or "")
+                    reasoning = "\n".join(
+                        re.sub(r"^<think>|</think>$", "", f, flags=re.IGNORECASE).strip()
+                        for f in found
+                    ).strip()
             calls = []
             for call in _raw_tool_calls(raw.get("tool_calls")):
                 new_id = f"call_{counter}"
@@ -358,10 +374,16 @@ def build_conversation(
                     prev["content"] = (prev["content"] + "\n\n" + text).strip()
                 if calls:
                     prev.setdefault("tool_calls", []).extend(calls)
+                if reasoning:
+                    prev["reasoning_content"] = (
+                        prev.get("reasoning_content", "") + "\n\n" + reasoning
+                    ).strip()
             else:
                 msg: dict[str, Any] = {"role": "assistant", "content": text}
                 if calls:
                     msg["tool_calls"] = calls
+                if reasoning:
+                    msg["reasoning_content"] = reasoning
                 msgs.append(msg)
                 pending = []
             pending.extend((c["id"], c["function"]["name"]) for c in calls)
@@ -625,7 +647,9 @@ def normalize_openeurollm(row: dict, opts: dict) -> dict:
     """
     tools = normalize_tools(row.get("tools"))
     messages = build_conversation(
-        list(row.get("messages") or []), opts.get("drop_tool_call_preamble", False)
+        list(row.get("messages") or []),
+        opts.get("drop_tool_call_preamble", False),
+        opts.get("keep_reasoning", False),
     )
     raw_cat = row.get("category") or ""
     category = OPENEUROLLM_CATEGORIES.get(raw_cat) or infer_category(messages, tools)
@@ -640,7 +664,9 @@ def normalize_when2call(row: dict, opts: dict) -> dict:
     """
     tools = normalize_tools(list(row.get("tools") or []))
     messages = build_conversation(
-        list(row.get("messages") or []), opts.get("drop_tool_call_preamble", False)
+        list(row.get("messages") or []),
+        opts.get("drop_tool_call_preamble", False),
+        opts.get("keep_reasoning", False),
     )
     if calls_per_turn(messages):
         category = infer_category(messages, tools)
@@ -692,7 +718,9 @@ def normalize_toucan(row: dict, opts: dict) -> dict:
             converted.append({"role": "tool", "content": msg.get("content")})
         else:
             converted.append(msg)
-    messages = build_conversation(converted, opts.get("drop_tool_call_preamble", False))
+    messages = build_conversation(
+        converted, opts.get("drop_tool_call_preamble", False), opts.get("keep_reasoning", False)
+    )
     subset = str(row.get("subset_name") or "")
     if subset == "irrelevant":
         if calls_per_turn(messages):
@@ -713,7 +741,9 @@ def normalize_nemotron(row: dict, opts: dict) -> dict:
     """
     tools = normalize_tools(row.get("tools"))
     messages = build_conversation(
-        list(row.get("messages") or []), opts.get("drop_tool_call_preamble", False)
+        list(row.get("messages") or []),
+        opts.get("drop_tool_call_preamble", False),
+        opts.get("keep_reasoning", False),
     )
     category = infer_category(messages, tools)
     return finish_example(messages, tools, category, None, "nemotron_v4:tool_calling")

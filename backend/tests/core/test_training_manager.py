@@ -307,10 +307,36 @@ def test_checkpoint_para_reanudar(tmp_path: Path):
     assert "resume_from" not in tm.build_job_file(_job())
 
 
-def test_no_se_entrena_el_bloque_de_pensamiento_vacio():
-    """03/12: entrenado, el modelo aprendía a escribir <|channel>thought<channel|> y servido lo repetía en bucle."""
+def test_no_se_entrena_el_bloque_de_pensamiento_vacio_pero_si_el_razonamiento():
+    """03/12: el primer LoRA de gemma4:12b se entrenó solo en modo sin razonar y rompía el modo «pensando»."""
     train = _train_module()
-    # <|turn>(105) model(4368) \n(107) <|channel>(100) thought(45518) \n(107) <channel|>(101) Hola(21529) <turn|>(106)
-    ids = [105, 4368, 107, 100, 45518, 107, 101, 21529, 106]
-    labels = [-100, -100, -100, 100, 45518, 107, 101, 21529, 106]
-    assert train.mask_inclusive(ids, labels, 100, 101) == [-100] * 7 + [21529, 106]
+    empty = [100, 45518, 107, 101]  # <|channel> thought \n <channel|>
+    # Sin razonar: el bloque vacío (lo pone el servidor en el prompt) no se entrena.
+    ids = [105, 4368, 107, *empty, 21529, 106]
+    assert train.mask_sequence(ids, list(ids), empty) == [
+        105,
+        4368,
+        107,
+        -100,
+        -100,
+        -100,
+        -100,
+        21529,
+        106,
+    ]
+    # Con razonamiento: el canal lleva texto, no coincide con el patrón y se entrena.
+    thinking = [105, 4368, 107, 100, 45518, 107, 777, 888, 107, 101, 21529, 106]
+    assert train.mask_sequence(thinking, list(thinking), empty) == thinking
+
+
+def test_modo_pensando_segun_el_ejemplo():
+    train = _train_module()
+    assert train.has_reasoning(
+        [
+            {"role": "user", "content": "x"},
+            {"role": "assistant", "content": "y", "reasoning_content": "z"},
+        ]
+    )
+    assert not train.has_reasoning(
+        [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]
+    )

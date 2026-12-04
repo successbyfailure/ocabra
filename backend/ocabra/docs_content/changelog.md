@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.175.6 — 2026-12-04
+
+- **Entrenamientos con Gemma 4: el LoRA aprende los dos modos, con y sin
+  razonamiento.** El primero se entrenó solo en modo sin razonar (sin el
+  razonamiento de las fuentes) y, servido con el razonamiento activado (lo que
+  hace llama.cpp por defecto), entraba en bucle; sin razonar funcionaba bien. Ahora
+  `build_mix` puede conservar el razonamiento (`normalize.keep_reasoning`), cada
+  ejemplo se pinta en su modo (`enable_thinking`) y solo se quita del aprendizaje
+  el bloque de pensamiento vacío, no el razonamiento. Receta nueva
+  `tool-calling-v2-15k`. Corrige lo que la 0.175.5 atribuyó al bloque vacío.
+
 ## 0.175.5 — 2026-12-03
 
 - **Entrenamientos con Gemma 4: no se entrena el bloque de pensamiento vacío.**
