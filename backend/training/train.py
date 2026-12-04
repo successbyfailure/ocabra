@@ -505,6 +505,10 @@ def main() -> int:
         "lora_dropout": float(lora.get("dropout", 0.0)),
         "bias": "none",
         "random_state": int(train_cfg.get("seed", 3407)),
+        # Recalcular activaciones ahorra memoria a costa de tiempo: en una GPU
+        # grande (H100 de 93 GB con la 12b en 20 GB) sobra memoria y conviene
+        # apagarlo (lora.gradient_checkpointing = false).
+        "use_gradient_checkpointing": lora.get("gradient_checkpointing", "unsloth"),
     }
     if lora.get("experts") is False:
         # MoE: el LoRA de los expertos (PEFT target_parameters) no convierte

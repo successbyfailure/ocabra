@@ -33,6 +33,8 @@ export interface TrainingLoraParams {
   dropout?: number
   mlp?: boolean
   load_in_4bit?: boolean
+  /** Recalcular activaciones (ahorra memoria, cuesta tiempo); false en GPUs grandes. */
+  gradient_checkpointing?: boolean | "unsloth"
   /** MoE: false = sin LoRA en los expertos (convertible a GGUF). */
   experts?: boolean
 }

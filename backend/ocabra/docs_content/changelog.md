@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.175.7 — 2026-12-04
+
+- Entrenamientos: opciones para aprovechar GPUs grandes. `lora.load_in_4bit`
+  (desactivarlo entrena LoRA sobre los pesos sin cuantizar en vez de QLoRA) y
+  `lora.gradient_checkpointing` (desactivarlo no recalcula activaciones). Con
+  memoria de sobra, las dos cosas hacen el entrenamiento bastante más rápido.
+
 ## 0.175.6 — 2026-12-04
 
 - **Entrenamientos con Gemma 4: el LoRA aprende los dos modos, con y sin

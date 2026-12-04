@@ -51,6 +51,8 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
   const [seq, setSeq] = useState("4096")
   const [ckpt, setCkpt] = useState("200")
   const [experts, setExperts] = useState(true)
+  const [fourBit, setFourBit] = useState(true)
+  const [checkpointing, setCheckpointing] = useState(true)
   const [busy, setBusy] = useState(false)
 
   const base = bases.find((b) => b.served_model_id === served)
@@ -106,6 +108,8 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
         r: num(rank, 16),
         alpha: num(rank, 16),
         ...(experts ? {} : { experts: false }),
+        load_in_4bit: fourBit,
+        ...(checkpointing ? {} : { gradient_checkpointing: false }),
       },
       train: {
         ...defaults.train,
@@ -119,7 +123,7 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
       },
       gguf: { convert: true },
     }),
-    [base, defaults, rank, experts, epochs, maxSteps, lr, batch, accum, seq, ckpt],
+    [base, defaults, rank, experts, fourBit, checkpointing, epochs, maxSteps, lr, batch, accum, seq, ckpt],
   )
 
   const submit = async () => {
@@ -279,6 +283,14 @@ export function TrainingJobDialog({ open, onOpenChange, options, datasets, onCre
                   <input className={input} value={value as string} onChange={(e) => (set as (v: string) => void)(e.target.value)} />
                 </div>
               ))}
+              <label className="flex items-center gap-2 text-xs sm:col-span-4">
+                <input type="checkbox" checked={fourBit} onChange={(e) => setFourBit(e.target.checked)} />
+                Pesos en 4 bits (QLoRA). Desmárcalo en GPUs grandes: sin cuantizar entrena más rápido.
+              </label>
+              <label className="flex items-center gap-2 text-xs sm:col-span-4">
+                <input type="checkbox" checked={checkpointing} onChange={(e) => setCheckpointing(e.target.checked)} />
+                Gradient checkpointing (ahorra memoria, cuesta tiempo). Desmárcalo si la GPU va sobrada.
+              </label>
               <label className="flex items-center gap-2 text-xs sm:col-span-4">
                 <input type="checkbox" checked={experts} onChange={(e) => setExperts(e.target.checked)} />
                 LoRA también en los expertos (MoE). Desmárcalo en la 26b: el de los expertos aún no se puede servir.
