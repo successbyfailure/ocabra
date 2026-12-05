@@ -848,6 +848,40 @@ def test_allocate_respects_caps_and_redistributes():
     assert bm.allocate(50, {"a": 10, "b": 5}, {"a": 1.0, "b": 1.0}) == {"a": 10, "b": 5}
 
 
+def _ex(source, reasoning):
+    msg = {"role": "assistant", "content": "ok"}
+    if reasoning:
+        msg["reasoning_content"] = "pienso"
+    return {"source": source, "category": "single", "messages": [msg]}
+
+
+def test_select_reasoning_share_prefers_reasoning_and_fills_the_gap():
+    pools = {
+        "a": {
+            "single": [_ex("a", True) for _ in range(30)] + [_ex("a", False) for _ in range(100)]
+        },
+        "b": {"single": [_ex("b", False) for _ in range(100)]},
+    }
+    sources = [{"id": "a"}, {"id": "b"}]
+    chosen, report = bm.select(pools, sources, {"single": 40}, random.Random(1), 0.75)
+    assert len(chosen) == 40
+    # Solo hay 30 con razonamiento: se cogen todos y el resto se rellena sin él.
+    assert sum(bm.has_reasoning(e) for e in chosen) == 30
+    rep = report["single"]
+    assert rep["reasoning_target"] == 30 and rep["reasoning_shortfall"] == 0
+    chosen, report = bm.select(pools, sources, {"single": 80}, random.Random(1), 0.75)
+    assert sum(bm.has_reasoning(e) for e in chosen) == 30
+    assert report["single"]["reasoning_shortfall"] == 30
+    assert len({id(e) for e in chosen}) == 80
+
+
+def test_reasoning_share_per_category():
+    assert bm.reasoning_share_for({"default": 0.75, "no_call": 0.5}, "no_call") == 0.5
+    assert bm.reasoning_share_for({"default": 0.75}, "single") == 0.75
+    assert bm.reasoning_share_for(None, "single") is None
+    assert bm.reasoning_share_for(2, "single") == 1.0
+
+
 def test_split_eval_stratified():
     rng = random.Random(1)
     exs = [{"category": "parallel", "i": i} for i in range(100)] + [

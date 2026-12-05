@@ -788,6 +788,8 @@ def approx_tokens(example: dict) -> int:
     chars = len(json.dumps(example["tools"], ensure_ascii=False))
     for m in example["messages"]:
         chars += len(m.get("content") or "")
+        # El razonamiento conservado (keep_reasoning) también se entrena.
+        chars += len(m.get("reasoning_content") or "")
         for c in m.get("tool_calls") or []:
             chars += len(c["function"]["name"]) + len(
                 json.dumps(c["function"]["arguments"], ensure_ascii=False)
@@ -845,35 +847,98 @@ def source_cap(spec: dict, category: str) -> int | None:
     return int(caps[category])
 
 
+def has_reasoning(example: dict) -> bool:
+    """¿Algún turno del asistente trae razonamiento (se entrena en modo «pensando»)?"""
+    return any(
+        m.get("role") == "assistant" and (m.get("reasoning_content") or "").strip()
+        for m in example.get("messages") or []
+    )
+
+
+def reasoning_share_for(spec: Any, category: str) -> float | None:
+    """Cuota de ejemplos con razonamiento de una categoría (``None`` = sin cuota).
+
+    La receta la da como número (todas las categorías) o como
+    ``{"default": 0.75, "no_call": 0.5}``.
+    """
+    if spec is None:
+        return None
+    value = spec.get(category, spec.get("default")) if isinstance(spec, dict) else spec
+    if value is None:
+        return None
+    return min(1.0, max(0.0, float(value)))
+
+
 def select(
     pools: dict[str, dict[str, list[dict]]],
     sources: list[dict],
     quotas: dict[str, int],
     rng: random.Random,
+    reasoning_share: Any = None,
 ) -> tuple[list[dict], dict]:
-    """Muestrea por categoría según cuotas y pesos. Devuelve (ejemplos, informe)."""
+    """Muestrea por categoría según cuotas y pesos. Devuelve (ejemplos, informe).
+
+    Con ``reasoning_share`` se reparte primero la parte con razonamiento (entre
+    las fuentes que lo traen, con sus pesos y topes) y después el resto sin él;
+    si no hay razonamiento suficiente, el hueco se rellena sin razonamiento y el
+    informe lo dice (``reasoning_shortfall``). Unsloth recomienda >= 75 % con
+    razonamiento para no perder el modo «pensando» de Gemma 4 / Qwen 3.
+    """
     chosen: list[dict] = []
     report: dict[str, Any] = {}
     by_id = {s["id"]: s for s in sources}
     for category, quota in quotas.items():
-        caps, weights = {}, {}
+        quota = int(quota)
+        share = reasoning_share_for(reasoning_share, category)
+        caps, weights, split = {}, {}, {}
         for sid, cats in pools.items():
             pool = cats.get(category) or []
             cap = source_cap(by_id[sid], category)
             caps[sid] = len(pool) if cap is None else min(cap, len(pool))
             weights[sid] = source_weight(by_id[sid], category)
-        alloc = allocate(int(quota), caps, weights)
-        for sid, n in alloc.items():
-            if n:
-                chosen.extend(rng.sample(pools[sid][category], n))
+            if share is not None:
+                with_r = [ex for ex in pool if has_reasoning(ex)]
+                without = [ex for ex in pool if not has_reasoning(ex)]
+                split[sid] = (with_r, without)
+        if share is None:
+            alloc = allocate(quota, caps, weights)
+            for sid, n in alloc.items():
+                if n:
+                    chosen.extend(rng.sample(pools[sid][category], n))
+            reasoning_alloc = None
+        else:
+            target = int(round(quota * share))
+            r_caps = {sid: min(caps[sid], len(split[sid][0])) for sid in caps}
+            reasoning_alloc = allocate(target, r_caps, weights)
+            got_r = sum(reasoning_alloc.values())
+            n_caps = {
+                sid: min(caps[sid] - reasoning_alloc[sid], len(split[sid][1])) for sid in caps
+            }
+            plain_alloc = allocate(quota - got_r, n_caps, weights)
+            alloc = {}
+            for sid in caps:
+                with_r, without = split[sid]
+                if reasoning_alloc[sid]:
+                    chosen.extend(rng.sample(with_r, reasoning_alloc[sid]))
+                if plain_alloc[sid]:
+                    chosen.extend(rng.sample(without, plain_alloc[sid]))
+                alloc[sid] = reasoning_alloc[sid] + plain_alloc[sid]
         got = sum(alloc.values())
         report[category] = {
-            "quota": int(quota),
+            "quota": quota,
             "selected": got,
-            "shortfall": max(0, int(quota) - got),
+            "shortfall": max(0, quota - got),
             "available": sum(len(cats.get(category) or []) for cats in pools.values()),
             "by_source": {k: v for k, v in alloc.items() if v},
         }
+        if reasoning_alloc is not None:
+            got_r = sum(reasoning_alloc.values())
+            report[category].update(
+                reasoning_target=int(round(quota * share)),
+                reasoning_selected=got_r,
+                reasoning_shortfall=max(0, int(round(quota * share)) - got_r),
+                reasoning_available=sum(len(split[sid][0]) for sid in split),
+            )
     return chosen, report
 
 
@@ -1276,7 +1341,9 @@ def run(
     ts = time.time()
     emit("progress", phase="select", source="*", done=0)
     rng = random.Random(seed)
-    chosen, quota_report = select(pools, sources, recipe["categories"], rng)
+    chosen, quota_report = select(
+        pools, sources, recipe["categories"], rng, recipe.get("reasoning_share")
+    )
     train, evalset = split_eval(chosen, float(recipe.get("eval_fraction", 0.02)), rng)
     for ex in train:
         source_stats[ex["source"]]["selected"][ex["category"]] += 1
@@ -1316,6 +1383,11 @@ def run(
             "eval": len(evalset),
             "selected": len(all_sel),
             "no_call_share": round(no_call / len(all_sel), 4) if all_sel else 0.0,
+            "reasoning_share": (
+                round(sum(has_reasoning(ex) for ex in all_sel) / len(all_sel), 4)
+                if all_sel
+                else 0.0
+            ),
             "read": sum(s["read"] for s in source_stats.values()),
             "invalid": sum(s["invalid"] for s in source_stats.values()),
             "duplicates": sum(s["duplicates"] for s in source_stats.values()),

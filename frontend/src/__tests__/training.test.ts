@@ -88,3 +88,19 @@ describe("memoria del entrenamiento", () => {
     expect(estimateMemory(base, { ...opts, fourBit: false }, 48)).toBeNull()
   })
 })
+
+describe("prueba tras entrenar", () => {
+  it("resume los dos modos y nombra los casos fallidos", async () => {
+    const { smokeText } = await import("@/pages/training/TrainingJobDetail")
+    const text = smokeText({
+      ok: false,
+      modes: { plain: { ok: 4, total: 4 }, thinking: { ok: 3, total: 4 } },
+      cases: [
+        { case: "parallel", thinking: true, problems: ["empty_thought"] },
+        { case: "json", thinking: false, problems: [] },
+      ],
+    })
+    expect(text).toBe("sin pensar 4/4 · pensando 3/4 — parallel (pensando): empty_thought")
+    expect(smokeText({ ok: null, error: "OOM" })).toBe("no se pudo hacer: OOM")
+  })
+})

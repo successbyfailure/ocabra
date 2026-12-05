@@ -29,9 +29,20 @@ export function reportFacts(report: Record<string, unknown>): [string, string][]
   if (tokens.input_tokens != null) out.push(["Tokens del dataset", num(tokens.input_tokens)])
   if (tokens.trained_tokens != null) out.push(["Tokens que se entrenan", num(tokens.trained_tokens)])
   if (report.cost_usd != null) out.push(["Coste del pod", `${num(report.cost_usd, 2)} $ (${num(report.pod_hours, 2)} h)`])
+  const smoke = report.smoke as { ok?: boolean | null; error?: string; modes?: Record<string, { ok: number; total: number }>; cases?: { case: string; thinking: boolean; problems: string[] }[] } | undefined
+  if (smoke) out.push(["Prueba tras entrenar", smokeText(smoke)])
   const v = ["torch", "transformers", "trl", "unsloth"].filter((k) => versions[k]).map((k) => `${k} ${versions[k]}`)
   if (v.length) out.push(["Versiones", v.join(" · ")])
   return out
+}
+
+/** «sin pensar 4/4 · pensando 2/4 (parallel: empty_thought…)» — la prueba de train.py. */
+export function smokeText(smoke: { ok?: boolean | null; error?: string; modes?: Record<string, { ok: number; total: number }>; cases?: { case: string; thinking: boolean; problems: string[] }[] }): string {
+  if (smoke.error) return `no se pudo hacer: ${smoke.error}`
+  const names: Record<string, string> = { plain: "sin pensar", thinking: "pensando" }
+  const modes = Object.entries(smoke.modes ?? {}).map(([k, m]) => `${names[k] ?? k} ${m.ok}/${m.total}`)
+  const failed = (smoke.cases ?? []).filter((c) => c.problems.length).map((c) => `${c.case}${c.thinking ? " (pensando)" : ""}: ${c.problems.join(", ")}`)
+  return [modes.join(" · "), ...failed].filter(Boolean).join(" — ")
 }
 
 /** «faltan 3 h 10 min · ~0,85 $ hasta ahora» mientras entrena. */

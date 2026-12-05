@@ -16,6 +16,19 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.177.0 — 2026-12-05
+
+- **Entrenamientos (`/ocabra/training/*`, administración):** el informe de un
+  trabajo terminado trae `smoke`: el modelo recién entrenado se prueba en los
+  dos modos de Gemma 4 (pensando y sin pensar) con el muestreo con el que se
+  sirve, y se anotan bucles del canal de pensamiento, bloque de pensamiento
+  vacío, rechazos, llamadas de más o de menos y JSON roto. Si falla, no hace
+  falta gastar una Final para saberlo.
+- Recetas de datasets con `reasoning_share` (cuota de ejemplos con
+  razonamiento por categoría); las estadísticas del dataset dicen la cuota
+  conseguida (`totals.reasoning_share`) y lo que faltó por categoría. Receta
+  nueva `tool-calling-v3-15k`.
+
 ## 0.176.0 — 2026-12-05
 
 - **`/ocabra/jobs`** (nuevo, rol `user`): trabajos largos con historial para

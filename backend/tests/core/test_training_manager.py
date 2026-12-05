@@ -371,3 +371,43 @@ def test_nan_e_infinito_no_llegan_a_postgres():
     assert job.progress["loss"] is None and job.progress["grad_norm"] is None
     assert job.curve == {}  # una loss que no es número no entra en la gráfica
     assert tm.finite({"a": [1.0, float("-inf")], "b": "x"}) == {"a": [1.0, None], "b": "x"}
+
+
+def test_smoke_verdict_detects_the_failures_of_v1_and_v2():
+    train = _train_module()
+    case = {"id": "parallel", "expect_calls": 2}
+    good = (
+        '<|channel>thought\nTwo cities.<channel|><|tool_call>call:get_weather{city:<|"|>Bilbao<|"|>}'
+        '<tool_call|><|tool_call>call:get_weather{city:<|"|>Seville<|"|>}<tool_call|><turn|>'
+    )
+    assert train.smoke_verdict(case, True, good, False)["ok"]
+    # v1 en modo «pensando»: bucle del canal sin terminar.
+    loop = "<|channel>thought<|channel>thought<|channel>thought"
+    assert set(train.smoke_verdict(case, True, loop, True)["problems"]) >= {
+        "loop_channel",
+        "no_end",
+    }
+    # v2: bloque vacío siempre.
+    empty = "<|channel>thought\n<channel|>" + good.split("<channel|>", 1)[1]
+    assert train.smoke_verdict(case, True, empty, False)["problems"] == ["empty_thought"]
+    assert train.smoke_verdict(case, False, empty, False)["ok"]
+    # Sobre-rechazo y JSON roto.
+    jcase = {"id": "json", "expect_calls": 0, "expect_json": True}
+    assert set(
+        train.smoke_verdict(jcase, False, "I'm unable to provide the JSON.<turn|>", False)[
+            "problems"
+        ]
+    ) == {
+        "refusal",
+        "invalid_json",
+    }
+    assert train.smoke_verdict(
+        jcase, False, '```json\n{"name": "Ana", "age": 31}\n```<turn|>', False
+    )["ok"]
+    summary = train.smoke_summary(
+        [
+            train.smoke_verdict(case, True, good, False),
+            train.smoke_verdict(case, True, empty, False),
+        ]
+    )
+    assert summary["modes"] == {"thinking": {"ok": 1, "total": 2}} and summary["ok"] is False

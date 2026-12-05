@@ -521,6 +521,156 @@ def library_versions() -> dict[str, str]:
     return out
 
 
+# Prueba del modelo recién entrenado, en los dos modos de Gemma 4 (pensando y
+# sin pensar) y con el muestreo con el que se sirve (temperatura 1): los dos
+# LoRA fallidos se habrían detectado aquí sin gastar una Final (bucles del canal
+# de pensamiento, bloque vacío siempre, rechazos, JSON roto).
+_WEATHER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Current weather for a city",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "city": {"type": "string"},
+                "unit": {"type": "string", "enum": ["c", "f"]},
+            },
+            "required": ["city"],
+        },
+    },
+}
+SMOKE_CASES: list[dict[str, Any]] = [
+    {
+        "id": "parallel",
+        "tools": [_WEATHER_TOOL],
+        "prompt": "What's the weather in Bilbao and in Seville, in celsius?",
+        "expect_calls": 2,
+    },
+    {
+        "id": "no_call",
+        "tools": [_WEATHER_TOOL],
+        "prompt": "How much is 17*23? Answer briefly.",
+        "expect_calls": 0,
+        "expect_text": "391",
+    },
+    {
+        "id": "irrelevant",
+        "tools": [_WEATHER_TOOL],
+        "prompt": "Translate 'good morning' into French.",
+        "expect_calls": 0,
+    },
+    {
+        "id": "json",
+        "tools": [],
+        "prompt": 'Return only valid JSON with keys "name" and "age" for: Ana is 31 years old.',
+        "expect_calls": 0,
+        "expect_json": True,
+    },
+]
+_REFUSAL = (
+    "i'm unable", "i am unable", "i can't", "i cannot", "i'm sorry", "i am sorry",
+    "unable to provide", "no puedo",
+)  # fmt: skip
+
+
+def smoke_verdict(
+    case: dict[str, Any], thinking: bool, raw: str, hit_limit: bool
+) -> dict[str, Any]:
+    """Analiza la salida cruda (con tokens especiales) de un caso de la prueba."""
+    text = raw.split("<turn|>", 1)[0]
+    reasoning = ""
+    answer = text
+    if "<|channel>" in text:
+        head, _, rest = text.partition("<|channel>")
+        body, closed, after = rest.partition("<channel|>")
+        reasoning = body.removeprefix("thought").strip() if closed else body
+        answer = head + after if closed else head
+    calls = answer.count("<|tool_call>")
+    problems: list[str] = []
+    if text.count("<|channel>") > 1:
+        problems.append("loop_channel")
+    if hit_limit:
+        problems.append("no_end")
+    if thinking and not reasoning.strip():
+        problems.append("empty_thought")
+    if calls != case["expect_calls"]:
+        problems.append(f"calls_{calls}_expected_{case['expect_calls']}")
+    plain = answer.replace("<|tool_call>", " ").strip()
+    if (
+        case["expect_calls"] == 0
+        and any(r in plain.lower() for r in _REFUSAL)
+        and case["id"] != "irrelevant"
+    ):
+        problems.append("refusal")
+    if case.get("expect_text") and case["expect_text"] not in plain:
+        problems.append("wrong_answer")
+    if case.get("expect_json"):
+        candidate = (
+            plain.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+        )
+        try:
+            json.loads(candidate)
+        except ValueError:
+            problems.append("invalid_json")
+    return {
+        "case": case["id"],
+        "thinking": thinking,
+        "ok": not problems,
+        "problems": problems,
+        "reasoning_chars": len(reasoning),
+        "calls": calls,
+        "output": text[:600],
+    }
+
+
+def smoke_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Recuento por modo; ``ok`` solo si pasan todos los casos de los dos modos."""
+    modes: dict[str, dict[str, int]] = {}
+    for item in results:
+        mode = modes.setdefault("thinking" if item["thinking"] else "plain", {"ok": 0, "total": 0})
+        mode["total"] += 1
+        mode["ok"] += int(item["ok"])
+    return {"ok": all(r["ok"] for r in results), "modes": modes, "cases": results}
+
+
+def smoke_test(
+    model: Any, tokenizer: Any, template: str, max_new_tokens: int = 1024
+) -> dict[str, Any]:
+    """Genera los casos de ``SMOKE_CASES`` en los dos modos y devuelve el resumen."""
+    import torch
+
+    results = []
+    torch.manual_seed(3407)
+    for thinking in (False, True):
+        for case in SMOKE_CASES:
+            messages = [{"role": "user", "content": case["prompt"]}]
+            if template.startswith("gemma"):
+                messages = [as_gemma_message(m) for m in messages]
+            kwargs: dict[str, Any] = {"add_generation_prompt": True, "tokenize": False}
+            if case["tools"]:
+                kwargs["tools"] = case["tools"]
+            if template.startswith("gemma"):
+                kwargs["enable_thinking"] = thinking
+            prompt = tokenizer.apply_chat_template(messages, **kwargs)
+            ids = tokenizer(text=prompt, return_tensors="pt", add_special_tokens=False).to(
+                model.device
+            )
+            with torch.no_grad():
+                out = model.generate(
+                    **ids, max_new_tokens=max_new_tokens, do_sample=True,
+                    temperature=1.0, top_p=0.95, top_k=64,
+                )  # fmt: skip
+            new = out[0][ids["input_ids"].shape[1] :]
+            raw = tokenizer.decode(new, skip_special_tokens=False)
+            results.append(smoke_verdict(case, thinking, raw, len(new) >= max_new_tokens))
+            print(
+                f"smoke {case['id']} thinking={thinking}: {results[-1]['problems'] or 'ok'}",
+                flush=True,
+            )
+    return smoke_summary(results)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
@@ -723,6 +873,17 @@ def main() -> int:
             report["eval_loss"] = round(trainer.evaluate()["eval_loss"], 4)
     emit("metric", **{k: report[k] for k in ("train_s", "train_loss", "peak_vram_gib", "throughput") if k in report},
          **({"eval_loss": report["eval_loss"]} if "eval_loss" in report else {}))  # fmt: skip
+
+    if job.get("smoke", True):
+        emit("phase", phase="smoke")
+        try:
+            from unsloth import FastModel
+
+            FastModel.for_inference(model)
+            report["smoke"] = smoke_test(model, tokenizer, template)
+        except Exception as exc:  # noqa: BLE001 — la prueba no tumba el entrenamiento
+            report["smoke"] = {"ok": None, "error": f"{type(exc).__name__}: {exc}"[:500]}
+        emit("metric", smoke={k: v for k, v in report["smoke"].items() if k != "cases"})
 
     emit("phase", phase="saving")
     lora_dir = out / "lora"
