@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 389 variables, pero una instalación solo necesita las de la
+oCabra lee 390 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -137,6 +137,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `VIDEO_MAX_SECONDS` | `10` | .env (avanzado; casi nunca hace falta) | /v1/videos: horas que se guarda un MP4 tras generarse (en OPENAI_FILES_DIR/videos), duración por defecto y tope en segundos, tamaño por defecto y tope de píxeles por fotograma (1280x704 cabe en 24 GB). |
 | `VIDEO_DEFAULT_SIZE` | `1280x704` | .env (avanzado; casi nunca hace falta) | /v1/videos: horas que se guarda un MP4 tras generarse (en OPENAI_FILES_DIR/videos), duración por defecto y tope en segundos, tamaño por defecto y tope de píxeles por fotograma (1280x704 cabe en 24 GB). |
 | `VIDEO_MAX_PIXELS` | `1048576` | .env (avanzado; casi nunca hace falta) | /v1/videos: horas que se guarda un MP4 tras generarse (en OPENAI_FILES_DIR/videos), duración por defecto y tope en segundos, tamaño por defecto y tope de píxeles por fotograma (1280x704 cabe en 24 GB). |
+| `MEDIA_JOB_RETENTION_HOURS` | `24` | .env (avanzado; casi nunca hace falta) | Horas que se guardan los resultados de los trabajos del Playground con historial (/ocabra/jobs: música, 3D, escalado). |
 | `VIDEO_MAX_IMAGE_MB` | `20` | .env (avanzado; casi nunca hace falta) | Tope de cada imagen de entrada (input_reference / last_frame), en MB. |
 | `BATCH_MAX_REQUESTS` | `50000` | .env (avanzado; casi nunca hace falta) | Peticiones por batch (más → 400 batch_too_large). |
 | `BATCH_MAX_CONCURRENCY` | `4` | .env (avanzado; casi nunca hace falta) | Peticiones simultáneas por batch. |

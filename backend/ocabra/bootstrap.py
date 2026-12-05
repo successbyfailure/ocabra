@@ -632,6 +632,13 @@ async def _startup(app: FastAPI, teardown: _Teardown) -> None:
     await video_job_manager.start()
     app.state.video_job_manager = video_job_manager
     teardown.push("video-job-manager", video_job_manager.stop)
+    # /ocabra/jobs: música, 3D y escalado del Playground con historial (core/media_jobs.py).
+    from ocabra.core.media_jobs import MediaJobManager
+
+    media_job_manager = MediaJobManager(app, _files_session_factory)
+    await media_job_manager.start()
+    app.state.media_job_manager = media_job_manager
+    teardown.push("media-job-manager", media_job_manager.stop)
     teardown.loop(
         "ollama-inventory-loop",
         lambda stop: _loops._ollama_inventory_loop(model_manager, stop, profile_registry),

@@ -359,7 +359,7 @@ export function Playground({ active = true }: { active?: boolean }) {
         {visited.has("video") && (
           <div className={cn(pane("video"), "overflow-y-auto")}>
             {modelOf("video")?.capabilities.videoUpscaling && !modelOf("video")?.capabilities.videoGeneration && modelOf("video")?.backendType !== "comfyui_video" ? (
-              <UpscaleVideoInterface modelId={modelFor("video")} />
+              <UpscaleVideoInterface modelId={modelFor("video")} active={active && tab === "video"} />
             ) : (
               <VideoInterface modelId={modelFor("video")} draft={videoDraft} onDraftConsumed={() => setVideoDraft(null)} />
             )}
@@ -368,7 +368,7 @@ export function Playground({ active = true }: { active?: boolean }) {
         {visited.has("audio") && (
           <div className={cn(pane("audio"), "overflow-y-auto")}>
             {modelOf("audio")?.capabilities.musicGeneration ? (
-              <MusicInterface modelId={modelFor("audio")} />
+              <MusicInterface modelId={modelFor("audio")} active={active && tab === "audio"} />
             ) : (
             <AudioInterface
               modelId={modelFor("audio")}

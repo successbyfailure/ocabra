@@ -13,6 +13,7 @@ import ocabra.db.cloud  # noqa: F401
 import ocabra.db.federation  # noqa: F401
 import ocabra.db.gpu_power_settings  # noqa: F401  (GpuPowerSetting)
 import ocabra.db.mcp  # noqa: F401  (MCPServer)
+import ocabra.db.media_jobs  # noqa: F401  (MediaJob)
 import ocabra.db.model_config  # noqa: F401  (includes ModelConfig + ModelProfile)
 import ocabra.db.openai_batches  # noqa: F401  (OpenAIFile + OpenAIBatch)
 import ocabra.db.server_config  # noqa: F401

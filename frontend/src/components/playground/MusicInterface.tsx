@@ -1,22 +1,13 @@
-import { useEffect, useState } from "react"
-import { Download, Shuffle } from "lucide-react"
+import { useState } from "react"
+import { Shuffle } from "lucide-react"
 import { toast } from "sonner"
-import { playgroundFetch } from "@/lib/playgroundNode"
-import { download, errorOf } from "@/components/playground/PickImage"
-
-interface Track {
-  id: string
-  url: string
-  prompt: string
-  seconds: number
-  took: number
-  format: string
-}
+import { JobList } from "@/components/playground/JobList"
+import { useMediaJobs } from "@/lib/mediaJobs"
 
 const field = "w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
 
 /** Generar música con ACE-Step (``/v1/audio/generate``). */
-export function MusicInterface({ modelId }: { modelId: string }) {
+export function MusicInterface({ modelId, active = true }: { modelId: string; active?: boolean }) {
   const [prompt, setPrompt] = useState("")
   const [lyrics, setLyrics] = useState("")
   const [duration, setDuration] = useState(30)
@@ -24,28 +15,17 @@ export function MusicInterface({ modelId }: { modelId: string }) {
   const [language, setLanguage] = useState("es")
   const [seed, setSeed] = useState("")
   const [format, setFormat] = useState("mp3")
-  const [running, setRunning] = useState(false)
-  const [startedAt, setStartedAt] = useState<number | null>(null)
-  const [now, setNow] = useState(() => Date.now())
-  const [tracks, setTracks] = useState<Track[]>([])
-
-  useEffect(() => {
-    if (!running) return
-    const t = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(t)
-  }, [running])
+  const [sending, setSending] = useState(false)
+  // En el servidor: sigue aunque se recargue o se cierre la pestaña.
+  const { jobs, submit, remove } = useMediaJobs("music", active)
 
   const run = async () => {
     if (!modelId) return toast.error("Elige un modelo")
     if (!prompt.trim()) return toast.error("Describe la música")
-    setRunning(true)
-    setStartedAt(Date.now())
-    const started = performance.now()
+    setSending(true)
     try {
-      const response = await playgroundFetch("/v1/audio/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      await submit(
+        JSON.stringify({
           model: modelId,
           prompt: prompt.trim(),
           ...(lyrics.trim() ? { lyrics: lyrics.trim(), vocal_language: language } : {}),
@@ -54,22 +34,16 @@ export function MusicInterface({ modelId }: { modelId: string }) {
           seed: seed ? Number(seed) : -1,
           response_format: format,
         }),
-      })
-      if (!response.ok) throw new Error(await errorOf(response))
-      const url = URL.createObjectURL(await response.blob())
-      setTracks((t) => [
-        { id: `${Date.now()}`, url, prompt: prompt.trim(), seconds: duration, took: (performance.now() - started) / 1000, format },
-        ...t,
-      ])
+        // Para el historial, sin el prompt (no se guarda).
+        { json: true, model: modelId, label: `${duration} s · ${format}${lyrics.trim() ? " · con letra" : " · instrumental"}` },
+      )
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "No se pudo generar")
+      toast.error(err instanceof Error ? err.message : "No se pudo encolar")
     } finally {
-      setRunning(false)
-      setStartedAt(null)
+      setSending(false)
     }
   }
 
-  const elapsed = startedAt ? Math.floor((now - startedAt) / 1000) : 0
   return (
     <div className="space-y-4 rounded-lg border border-border bg-card p-4" data-testid="music">
       <div className="grid gap-4 lg:grid-cols-2">
@@ -118,31 +92,19 @@ export function MusicInterface({ modelId }: { modelId: string }) {
               <option value="wav">WAV</option>
               <option value="flac">FLAC</option>
             </select>
-            <button type="button" onClick={() => void run()} disabled={running || !modelId} className="ml-auto rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">
-              {running ? `Componiendo… ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}` : "Generar música"}
+            <button type="button" onClick={() => void run()} disabled={sending || !modelId} className="ml-auto rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">
+              {sending ? "Encolando…" : "Generar música"}
             </button>
           </div>
         </div>
-        <div className="space-y-2">
-          {tracks.length === 0 ? (
-            <div className="flex h-full min-h-[12rem] items-center justify-center rounded-md border border-dashed border-border text-sm text-muted-foreground">
-              {running ? "Componiendo…" : "Las pistas generadas salen aquí."}
-            </div>
-          ) : (
-            tracks.map((t) => (
-              <div key={t.id} className="space-y-1 rounded-md border border-border bg-background/60 p-2">
-                <p className="truncate text-xs text-muted-foreground" title={t.prompt}>
-                  {t.prompt} · {t.seconds} s · en {t.took.toFixed(0)} s
-                </p>
-                <div className="flex items-center gap-2">
-                  <audio src={t.url} controls className="w-full" />
-                  <button type="button" onClick={() => download(t.url, `musica-${t.id}.${t.format}`)} className="rounded-md border border-border p-1.5 hover:bg-muted" title="Descargar">
-                    <Download size={14} />
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
+        <div className="min-w-0">
+          <JobList
+            jobs={jobs}
+            onRemove={(job) => void remove(job)}
+            fileName={(job) => `musica-${job.id.slice(0, 8)}.${job.mime?.includes("wav") ? "wav" : job.mime?.includes("flac") ? "flac" : "mp3"}`}
+            render={(_job, url) => <audio src={url} controls className="w-full" />}
+            empty="Las pistas salen aquí y se quedan 24 h: puedes cambiar de página, recargar o cerrar mientras se componen."
+          />
         </div>
       </div>
     </div>

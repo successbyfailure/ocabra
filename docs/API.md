@@ -471,6 +471,11 @@ TRELLIS.2, ComfyUI, A1111, ACE-Step y Unsloth Studio. Los propios servicios llam
 | POST | `/ocabra/sessions/{session_id}/kill` | Force-close a Realtime session | `system_admin` |
 | POST | `/ocabra/video/upscale` | Upscale a video segment | `user` |
 | POST | `/ocabra/3d/generate` | Generate a 3D model (GLB) from an image | `user` |
+| POST | `/ocabra/jobs/{kind}` | Queue a long generation (music, 3D, upscale) and keep its result | `user` |
+| GET | `/ocabra/jobs` | List my Playground jobs | `user` |
+| GET | `/ocabra/jobs/{job_id}` | Get one Playground job | `user` |
+| GET | `/ocabra/jobs/{job_id}/content` | Download a Playground job's result | `user` |
+| DELETE | `/ocabra/jobs/{job_id}` | Cancel or delete a Playground job | `user` |
 
 ## Estadísticas
 

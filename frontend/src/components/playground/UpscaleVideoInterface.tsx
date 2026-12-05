@@ -1,81 +1,56 @@
-import { useEffect, useRef, useState } from "react"
-import { Download, Upload } from "lucide-react"
+import { useRef, useState } from "react"
+import { Upload } from "lucide-react"
 import { toast } from "sonner"
-import { playgroundFetch } from "@/lib/playgroundNode"
-import { download, errorOf } from "@/components/playground/PickImage"
+import { JobList } from "@/components/playground/JobList"
+import { useMediaJobs, type MediaJob } from "@/lib/mediaJobs"
 
-interface Result {
-  url: string
-  name: string
-  stats: string
-  seconds: number
+const statsOf = (job: MediaJob) => {
+  const m = job.meta ?? {}
+  return [
+    m["x-ocabra-input-resolution"] && `${m["x-ocabra-input-resolution"]} → ${m["x-ocabra-delivered-height"] ? `${m["x-ocabra-delivered-height"]}p` : m["x-ocabra-model-resolution"] ?? "?"}`,
+    m["x-ocabra-frames"] && `${m["x-ocabra-frames"]} fotogramas`,
+    m["x-ocabra-vram-peak-mb"] && `pico ${Math.round(Number(m["x-ocabra-vram-peak-mb"]) / 1024)} GB VRAM`,
+  ]
+    .filter(Boolean)
+    .join(" · ")
 }
 
-/** Escalar/restaurar un vídeo corto (``/ocabra/video/upscale``). */
-export function UpscaleVideoInterface({ modelId }: { modelId: string }) {
+/** Escalar/restaurar un vídeo corto, como trabajo en el servidor. */
+export function UpscaleVideoInterface({ modelId, active = true }: { modelId: string; active?: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
   const [height, setHeight] = useState("")
-  const [running, setRunning] = useState(false)
-  const [startedAt, setStartedAt] = useState<number | null>(null)
-  const [now, setNow] = useState(() => Date.now())
-  const [result, setResult] = useState<Result | null>(null)
-
-  useEffect(() => {
-    if (!running) return
-    const t = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(t)
-  }, [running])
+  const [sending, setSending] = useState(false)
+  const { jobs, submit, remove } = useMediaJobs("upscale_video", active)
 
   const pick = (f: File | undefined) => {
     if (!f) return
     if (!f.type.startsWith("video/")) return toast.error("Eso no es un vídeo")
     setFile(f)
     setPreview(URL.createObjectURL(f))
-    setResult(null)
   }
 
   const run = async () => {
     if (!modelId || !file) return
-    setRunning(true)
-    setStartedAt(Date.now())
-    const started = performance.now()
+    setSending(true)
     try {
       const form = new FormData()
       form.append("file", file)
       form.append("model", modelId)
       if (height) form.append("target_height", height)
-      const response = await playgroundFetch("/ocabra/video/upscale", { method: "POST", body: form })
-      if (!response.ok) throw new Error(await errorOf(response))
-      const h = (k: string) => response.headers.get(`x-ocabra-${k}`)
-      const stats = [
-        h("input-resolution") && `${h("input-resolution")} → ${h("delivered-height") ? `${h("delivered-height")}p` : h("model-resolution")}`,
-        h("frames") && `${h("frames")} fotogramas`,
-        h("fps") && `${h("fps")} fps`,
-        h("vram-peak-mb") && `pico ${Math.round(Number(h("vram-peak-mb")) / 1024)} GB VRAM`,
-      ]
-        .filter(Boolean)
-        .join(" · ")
-      setResult({
-        url: URL.createObjectURL(await response.blob()),
-        name: `${file.name.replace(/\.[^.]+$/, "")}-escalado.mp4`,
-        stats,
-        seconds: (performance.now() - started) / 1000,
-      })
+      await submit(form, { model: modelId, label: `${(file.size / 1048576).toFixed(0)} MB · ${height ? `${height}p` : "altura del modelo"}` })
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "No se pudo escalar el vídeo")
+      toast.error(err instanceof Error ? err.message : "No se pudo encolar")
     } finally {
-      setRunning(false)
-      setStartedAt(null)
+      setSending(false)
     }
   }
 
-  const elapsed = startedAt ? Math.floor((now - startedAt) / 1000) : 0
   return (
     <div className="space-y-4 rounded-lg border border-border bg-card p-4" data-testid="upscale-video">
       <p className="text-xs text-muted-foreground">
-        Para clips cortos: el vídeo sube entero (máx. 512 MB) y vuelve sin audio. Tarda varias veces la duración del clip.
+        Para clips cortos: el vídeo sube entero (máx. 512 MB) y vuelve sin audio. Se procesa en el servidor: puedes cambiar de página o cerrar, y queda aquí 24 h.
       </p>
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="space-y-3">
@@ -104,29 +79,24 @@ export function UpscaleVideoInterface({ modelId }: { modelId: string }) {
                 <option value="2160">2160p</option>
               </select>
             </label>
-            <button type="button" onClick={() => void run()} disabled={running || !file || !modelId} className="ml-auto rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">
-              {running ? `Escalando… ${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}` : "Escalar vídeo"}
+            <button type="button" onClick={() => void run()} disabled={sending || !file || !modelId} className="ml-auto rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">
+              {sending ? "Subiendo…" : "Escalar vídeo"}
             </button>
           </div>
         </div>
-        <div>
-          {result ? (
-            <div className="space-y-2">
-              <video src={result.url} controls className="w-full rounded-md border border-border" />
-              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span>
-                  {result.stats} · {result.seconds.toFixed(0)} s
-                </span>
-                <button type="button" onClick={() => download(result.url, result.name)} className="ml-auto inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:bg-muted">
-                  <Download size={12} /> Descargar
-                </button>
+        <div className="min-w-0">
+          <JobList
+            jobs={jobs}
+            onRemove={(job) => void remove(job)}
+            fileName={(job) => `escalado-${job.id.slice(0, 8)}.mp4`}
+            render={(job, url) => (
+              <div className="space-y-1">
+                <video src={url} controls className="w-full rounded-md border border-border" />
+                {statsOf(job) && <p className="text-xs text-muted-foreground">{statsOf(job)}</p>}
               </div>
-            </div>
-          ) : (
-            <div className="flex h-full min-h-[12rem] items-center justify-center rounded-md border border-dashed border-border text-sm text-muted-foreground">
-              {running ? "Escalando…" : "El vídeo escalado sale aquí."}
-            </div>
-          )}
+            )}
+            empty="El vídeo escalado sale aquí."
+          />
         </div>
       </div>
     </div>

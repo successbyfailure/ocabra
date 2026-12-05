@@ -16,6 +16,22 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.176.0 — 2026-12-05
+
+- **`/ocabra/jobs`** (nuevo, rol `user`): trabajos largos con historial para
+  música, 3D y escalado. `POST /ocabra/jobs/{kind}` (`music`, `3d`,
+  `upscale_image`, `upscale_video`) recibe exactamente el cuerpo que mandarías
+  a `/v1/audio/generate`, `/ocabra/3d/generate`, `/v1/images/upscale` u
+  `/ocabra/video/upscale`, y contesta al momento (202) con el trabajo. Sigue
+  corriendo aunque el cliente se desconecte. `GET /ocabra/jobs` lista los tuyos,
+  `GET /ocabra/jobs/{id}` da el estado, `GET /ocabra/jobs/{id}/content` el
+  resultado (24 h, `MEDIA_JOB_RETENTION_HOURS`) y `DELETE` cancela o borra.
+  - La entrada (prompt, imagen, vídeo) no se guarda: vive en memoria hasta que
+    corre. Si el servidor se reinicia, lo pendiente queda como fallido.
+  - En un nodo en modo `zero_data` contesta 403: usa el endpoint directo.
+- El Playground usa estos trabajos: cerrar o recargar la pestaña ya no pierde
+  la canción, el modelo 3D o el escalado.
+
 ## 0.175.9 — 2026-12-05
 
 - Entrenamientos: un `NaN` o infinito en las métricas del entrenador ya no

@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.175.9"
+APP_VERSION = "0.176.0"
 
 
 class Settings(BaseSettings):
@@ -867,6 +867,9 @@ class Settings(BaseSettings):
     # /v1/videos (core/video_jobs.py). Los MP4 van a <openai_files_dir>/videos
     # y se borran a las ``video_retention_hours`` de terminar, como en OpenAI.
     video_retention_hours: int = 24
+    # Resultados de los trabajos del Playground (/ocabra/jobs: música, 3D,
+    # escalado): se borran a las tantas horas de terminar.
+    media_job_retention_hours: int = 24
     video_default_seconds: int = 5
     video_max_seconds: int = 10
     video_default_size: str = "1280x704"
