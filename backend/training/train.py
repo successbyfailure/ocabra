@@ -624,6 +624,14 @@ def smoke_verdict(
     problems: list[str] = []
     if text.count("<|channel>") > 1:
         problems.append("loop_channel")
+    if "<|channel>" in text:
+        # El canal tiene que abrirse con «thought» y cerrarse: el v2 escribía
+        # «<|channel>» y luego cualquier cosa (llama.cpp responde 500).
+        opened = text.split("<|channel>", 1)[1]
+        if not opened.startswith("thought"):
+            problems.append("bad_channel")
+        elif "<channel|>" not in opened:
+            problems.append("unclosed_channel")
     if hit_limit:
         problems.append("no_end")
     if thinking and not reasoning.strip():

@@ -425,3 +425,13 @@ def test_thinking_history_is_not_trained():
     plain = [2, 3, 105, 7, 40, 106, 105, 7, 50, 106]
     assert train.mask_thinking_history(plain, list(plain), think, turn) == plain
     assert train.find_last([1, 2, 1, 2], [1, 2]) == 2 and train.find_last([1], [3]) == -1
+
+
+def test_smoke_verdict_rejects_a_channel_without_thought():
+    train = _train_module()
+    case = {"id": "irrelevant", "expect_calls": 0}
+    # Salida real del v2 en modo «pensando» (05/12): abre el canal y no escribe «thought».
+    bad = "<|channel>s. No hay nada que traducir.<turn|>"
+    assert "bad_channel" in train.smoke_verdict(case, True, bad, False)["problems"]
+    unclosed = "<|channel>thought\nPienso sin cerrar"
+    assert "unclosed_channel" in train.smoke_verdict(case, True, unclosed, True)["problems"]

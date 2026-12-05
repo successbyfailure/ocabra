@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.178.1 — 2026-12-05
+
+- **Entrenamientos:** la prueba tras entrenar marca también un canal de
+  pensamiento que no empieza por `thought` o que no se cierra. Esa salida es la
+  que hace que llama.cpp responda 500 («does not match the expected peg-gemma4
+  format»), y antes podía pasar la prueba.
+
 ## 0.178.0 — 2026-12-05
 
 - **Perfiles con valores fijos:** `request_defaults.enforce` es una lista de
