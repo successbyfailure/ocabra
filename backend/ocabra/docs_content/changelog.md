@@ -16,6 +16,18 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.178.0 — 2026-12-05
+
+- **Perfiles con valores fijos:** `request_defaults.enforce` es una lista de
+  claves de `request_defaults` que el cliente ya no puede cambiar. Antes, lo que
+  mandaba el cliente siempre ganaba al perfil. Ejemplo:
+  `{"reasoning_effort": "off", "enforce": ["reasoning_effort"]}` deja un perfil
+  siempre sin razonamiento aunque la petición pida `reasoning_effort: "high"`.
+  La clave `enforce` no se reenvía al backend. Sin `enforce`, todo sigue igual.
+- **Benchmarks en un pod propio:** se crean en el pod todos los perfiles que se
+  miden, no solo los que cargan un LoRA. Un perfil derivado (el mismo modelo con
+  otros valores por defecto) daba 404 en el pod y el intento fallaba.
+
 ## 0.177.1 — 2026-12-05
 
 - **Entrenamientos:** en las conversaciones en modo «pensando» solo se entrena

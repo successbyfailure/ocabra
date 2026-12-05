@@ -575,11 +575,22 @@ def merge_profile_defaults(profile: ModelProfile, body: dict) -> dict:
     the router the client named (when this profile is the target it chose),
     then the client body. Asset injection (e.g. ``voice_ref``) is applied
     *after* the merge and cannot be overridden by the client.
+
+    ``request_defaults.enforce`` (list of keys) turns those defaults into fixed
+    values the client cannot override — e.g. ``{"reasoning_effort": "off",
+    "enforce": ["reasoning_effort"]}`` for a LoRA trained without reasoning,
+    which breaks if a client asks it to think. The ``enforce`` key itself is
+    never forwarded.
     """
-    defaults = profile.request_defaults or {}
+    defaults = dict(profile.request_defaults or {})
+    enforce = defaults.pop("enforce", None)
     routed = _ROUTER_DEFAULTS.get()
     router_defaults = routed[1] if routed and routed[0] == profile.profile_id else {}
     merged: dict[str, Any] = {**defaults, **router_defaults, **body}
+    if isinstance(enforce, list):
+        for key in enforce:
+            if isinstance(key, str) and key in defaults:
+                merged[key] = defaults[key]
     # Ejecución de benchmark con «muestreo del fabricante»: solo la clave de
     # servicio de los benchmarks lo activa (ver benchmarks/sampling_override).
     from ocabra.benchmarks.sampling_override import apply_override

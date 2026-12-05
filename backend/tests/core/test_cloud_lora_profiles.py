@@ -104,7 +104,7 @@ async def test_copia_el_perfil_con_su_lora(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_benchmarks_copian_solo_perfiles_con_lora():
+async def test_benchmarks_copian_los_perfiles_que_no_son_el_de_por_defecto():
     from ocabra.benchmarks.manager import BenchmarkManager
 
     preset = SimpleNamespace(
@@ -112,9 +112,17 @@ async def test_benchmarks_copian_solo_perfiles_con_lora():
         parallelism=2, kv_cache_dtype="q8", is_default=True,
     )  # fmt: skip
     profiles = {
-        "gemma4:12b": SimpleNamespace(profile_id="gemma4:12b", load_overrides=None, runtime_presets=[]),
+        "gemma4:12b": SimpleNamespace(
+            profile_id="gemma4:12b", is_default=True, load_overrides=None, runtime_presets=[]
+        ),
+        "gemma4-12b-nothink": SimpleNamespace(
+            profile_id="gemma4-12b-nothink", is_default=False, display_name="sin razonar",
+            description=None, category="llm", load_overrides=None,
+            request_defaults={"reasoning_effort": "off"}, runtime_presets=[preset],
+        ),
         "gemma4-12b-tools-1200": SimpleNamespace(
-            profile_id="gemma4-12b-tools-1200", display_name="LoRA", description="d", category="llm",
+            profile_id="gemma4-12b-tools-1200", is_default=False, display_name="LoRA",
+            description="d", category="llm",
             load_overrides={"llama_cpp": {"lora": "/data/models/loras/x.gguf"}},
             request_defaults={"top_k": 64}, runtime_presets=[preset],
         ),
@@ -126,9 +134,18 @@ async def test_benchmarks_copian_solo_perfiles_con_lora():
 
     manager = BenchmarkManager.__new__(BenchmarkManager)
     out = await manager._extra_pod_profiles(
-        Registry(), {"llamacpp_mks/gemma4:12b": ["gemma4:12b", "gemma4-12b-tools-1200"]}
+        Registry(),
+        {
+            "llamacpp_mks/gemma4:12b": [
+                "gemma4:12b",
+                "gemma4-12b-nothink",
+                "gemma4-12b-tools-1200",
+            ]
+        },
     )
-    (spec,) = out["llamacpp_mks/gemma4:12b"]
+    derived, spec = out["llamacpp_mks/gemma4:12b"]
+    assert derived["profile_id"] == "gemma4-12b-nothink" and derived["load_overrides"] == {}
+    assert derived["request_defaults"] == {"reasoning_effort": "off"}
     assert spec["profile_id"] == "gemma4-12b-tools-1200"
     assert spec["runtime_preset"]["context_tokens"] == 262144 and spec["request_defaults"] == {
         "top_k": 64

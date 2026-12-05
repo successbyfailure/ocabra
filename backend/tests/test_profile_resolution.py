@@ -643,3 +643,25 @@ class TestLocalScannerBackendDetection:
         model_dir.mkdir()
         (model_dir / "config.json").write_text("{}")
         assert scanner._detect_hf_backend(model_dir) == "vllm"
+
+
+@pytest.mark.asyncio
+async def test_request_defaults_enforce_wins_over_the_client():
+    """``enforce`` fija los valores del perfil: el cliente no los pisa y la clave no se reenvía."""
+    from ocabra.api.openai._deps import merge_profile_defaults
+
+    profile = _FakeProfile(
+        profile_id="gemma4-12b-tools-nothink",
+        base_model_id="llamacpp_mks/gemma4:12b",
+        request_defaults={
+            "reasoning_effort": "off",
+            "temperature": 1.0,
+            "enforce": ["reasoning_effort", "missing"],
+        },
+    )
+    body = {"model": "x", "reasoning_effort": "medium", "temperature": 0.3}
+    merged = merge_profile_defaults(profile, body)
+    assert merged["reasoning_effort"] == "off"
+    assert merged["temperature"] == 0.3
+    assert "enforce" not in merged and "missing" not in merged
+    assert profile.request_defaults["enforce"] == ["reasoning_effort", "missing"]

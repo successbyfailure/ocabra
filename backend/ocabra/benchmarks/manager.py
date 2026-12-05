@@ -2985,21 +2985,21 @@ class BenchmarkManager:
     async def _extra_pod_profiles(
         self, registry: object, bench_of: dict[str, list[str]]
     ) -> dict[str, list[dict[str, object]]]:
-        """Perfiles medidos que el pod no crea solo: los que cargan un LoRA.
+        """Perfiles medidos que el pod no crea solo: todos menos el de por defecto.
 
-        El pod replica el modelo base y su perfil por defecto; un perfil con
-        ``llama_cpp.lora`` (un LoRA entrenado aquí) hay que crearlo allí con su
-        fichero, su muestreo y su preset por defecto.
+        El pod replica el modelo base y su perfil por defecto; cualquier otro
+        perfil medido hay que crearlo allí con su muestreo, sus valores por
+        defecto y su preset por defecto (y con su fichero si carga un LoRA
+        entrenado aquí). Antes solo se copiaban los de LoRA y un perfil derivado
+        (p. ej. el mismo modelo sin razonamiento) daba 404 en el pod.
         """
         out: dict[str, list[dict[str, object]]] = {}
         for base_id, models in bench_of.items():
             for model in models:
                 profile = await bench_profile(registry, model)
-                overrides = getattr(profile, "load_overrides", None) or {}
-                if not (
-                    isinstance(overrides, dict) and (overrides.get("llama_cpp") or {}).get("lora")
-                ):
+                if profile is None or getattr(profile, "is_default", False):
                     continue
+                overrides = getattr(profile, "load_overrides", None) or {}
                 presets = [
                     p for p in (getattr(profile, "runtime_presets", None) or []) if p.is_default
                 ]
