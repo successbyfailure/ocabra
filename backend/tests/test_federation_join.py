@@ -265,11 +265,13 @@ async def test_remote_panel_reaches_the_node_api_but_not_its_access_control(two_
     assert local_b.seen[-1].url.params["x"] == "1"
 
     # Who can access what stays B's business: refused on B, never reaches its API.
+    # (``/ocabra/config`` is not on this list since 0.165.0: system settings
+    # follow B's «Configuración del sistema» permission, see federation_rules.)
     seen_before = len(local_b.seen)
     for method, path in (
         ("GET", "/ocabra/users"),
         ("POST", "/ocabra/auth/keys"),
-        ("PATCH", "/ocabra/config"),
+        ("GET", "/ocabra/groups"),
     ):
         resp = await fm_a.proxy_raw(peer_on_a, method, path, b"", {})
         await resp.aread()
@@ -296,7 +298,8 @@ async def test_rules_mode_limits_what_a_peer_may_do_over_the_tunnel(two_nodes):
 
     seen = len(local_a.seen)
     resp = await fm_b.proxy_request(peer_on_b, "/ocabra/models/x/load", {}, {})
-    assert resp.status_code == 403 and resp.json()["error"]["code"] == "read_only"
+    # Since 0.165.0 the refusal names the permission it lacks.
+    assert resp.status_code == 403 and resp.json()["error"]["code"] == "models_not_allowed"
     assert len(local_a.seen) == seen  # never reached A's API
     resp = await fm_b.proxy_request(peer_on_b, "/v1/echo", {"de": "b"}, {})
     assert resp.status_code == 201  # inference still served
