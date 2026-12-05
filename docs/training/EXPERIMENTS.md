@@ -30,8 +30,10 @@ que costó y lo que se aprendió. Complementa a `docs/tasks/training-plan.md`
 | 04/12 | f56cb484 → 7e8fd33b | 12b, **v2-15k** (18,4 % con razonamiento) | H100 NVL pod | QLoRA+GC batch 8 hasta el paso 200; **bf16 sin GC, batch auto (1×8)** desde el 200 | 16 → **3,1 s/paso**; eval_loss 0,748 → 0,662 (paso 1200) | ~4 $ |
 | 04/12 | Final 5d9fd72c | LoRA v2 | 3090 pod | — | cancelada: 500 del parser de llama.cpp y sobre-rechazo (lección 3 y 4) | ~0,5 $ |
 | 05/12 | Final 9b7b97a6 | base y LoRA v1 **sin razonamiento** (perfiles `gemma4-12b-nothink`, `gemma4-12b-tools-1200-nothink`) | pod (3090/A6000/4090/5090) | `reasoning_effort: off` en el perfil | cancelada: el perfil base daba 404 en el pod (solo se copiaban los de LoRA) y Corrala encendía el razonamiento del v1 (una petición de 22.955 tokens) | ~0,3 $ |
-| 05/12 | Final 1d2f4e10 | lo mismo, con `enforce: ["reasoning_effort"]` (0.178.0) | pod | razonamiento apagado aunque el cliente lo pida | en curso | — |
-| 05/12 | 680dda39 | 12b, **v3-15k** (73,8 % con razonamiento, 24 % no llamar) | H100 NVL pod | bf16 sin GC, batch auto, LR 1e-4, 1200 pasos, historial «pensando» enmascarado | en curso | — |
+| 05/12 | Final 1d2f4e10 | lo mismo, con `enforce: ["reasoning_effort"]` (0.178.0) | pod 3090 | razonamiento apagado aunque el cliente lo pida | ver «Resultado sin razonamiento» | ~0,85 $ |
+| 05/12 | 680dda39 | 12b, v3-15k | H100 NVL pod | — | cancelado: 1 h 50 min mudo tras el tamaño de batch (tokenizar con varios procesos tras usar CUDA); arreglado en 0.178.2 | ~4,8 $ |
+| 05/12 | ded91bf0 | 12b, **v3-15k** (73,8 % con razonamiento, 24 % no llamar) | H100 NVL **SECURE** (la comunitaria no tenía H100/H200/A100) | bf16 sin GC, batch 1×8, LR 1e-4, 1200 pasos, historial «pensando» enmascarado | 4,7 s/paso (13,6k tokens/paso); eval_loss 0,681 → **0,579**; prueba tras entrenar **8/8 en los dos modos**; servido sin 500 | 6,10 $ |
+| 05/12 | Final 91ddcb06 | base gemma4:12b y v3 (con razonamiento por defecto) | pod 3090, llamacpp_mks e9632e1 | — | en curso | — |
 
 ## Medidas útiles
 
@@ -124,6 +126,29 @@ petición) y encendía el razonamiento del v1, que se desbocaba. Desde la 0.178.
 `reasoning_effort: "high"` en la petición (0 caracteres de razonamiento; el
 perfil normal razona). Es también la forma de servir un LoRA entrenado sin
 razonamiento sin que un cliente lo rompa.
+
+## Resultado sin razonamiento (1d2f4e10, llamacpp_mks efbf556)
+
+| Suite | Base con razonamiento (48cbf867) | Base sin razonamiento | LoRA v1 sin razonamiento |
+|---|---|---|---|
+| BFCL non-live | 79,6 | 81,2 | **84,8** |
+| · paralelo | 71,5 | 80,0 | **89,0** |
+| · irrelevancia | 72,5 | 80,4 | **88,3** |
+| · simple | 93,3 | **94,3** | 87,0 |
+| IFEval strict prompt | **93,0** | 89,5 | 82,4 |
+| Fulcrum orquestación (perfectas) | 0/5 | **5/5** | 0/5 |
+| Corrala glados_routing (pass) | **85,7 %** | 81 % | 23,8 % |
+| Fuentes (grounded) | **83 %** | 33 % | 44 % |
+| Capacidades (overall) | **92,6 %** | 83,3 % | (repetida aparte, 2744f40f) |
+| Documentos | 100 % | 100 % | 100 % |
+
+- El v1 aprende lo que se le enseña (paralelo +9, irrelevancia +8 en BFCL) pero
+  **olvida el resto**: Fulcrum 5/5 → 0/5 (bucles, el doble de llamadas), Corrala
+  81 % → 24 %, IFEval −7. Especialización estrecha con LR 2e-4.
+- La base **sin razonamiento** es igual o mejor que con él en BFCL y Fulcrum
+  (0/5 → 5/5 perfectas) y mucho más rápida; pierde en IFEval, Corrala, fuentes
+  y capacidades (cálculo 89 % → 44 %). La Final con razonamiento se hizo con
+  oCabra 0.169.1: confirmar antes de cambiar cómo se sirve.
 
 ## v3
 
