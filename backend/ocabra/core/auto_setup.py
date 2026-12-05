@@ -758,39 +758,72 @@ def warn_ram(
 
 
 async def apply_setup(registry: Any, profile: Any, plan: SetupPlan) -> list[str]:
-    """Replace ``profile``'s presets with the plan's rungs. Returns the keys."""
+    """Replace ``profile``'s presets with the plan's rungs. Returns the keys.
+
+    The old presets are read and deleted straight from the database, in the
+    same transaction as the new ones. Going through ``profile.runtime_presets``
+    (the registry's cache) raced with the seeding of the default preset on a
+    new download: the seeded default was not in the cached object, survived,
+    and the new default broke ``uq_profile_runtime_preset_default``
+    (Qwen4-35B-A3B, 05/12). If the seed still lands in between, retry once.
+    """
+    from sqlalchemy import delete
+    from sqlalchemy.exc import IntegrityError
+
     from ocabra.database import AsyncSessionLocal
+    from ocabra.db.model_config import ProfileRuntimePreset
 
     if not plan.rungs:
         return []
-    async with AsyncSessionLocal() as session:
-        for preset in list(getattr(profile, "runtime_presets", None) or []):
-            await registry.delete_runtime_preset(session, profile.profile_id, preset.preset_key)
-        for priority, rung in enumerate(plan.rungs, start=1):
-            placement = {
-                k: v
-                for k, v in rung.placement.items()
-                if v is not None and k in {"split_mode", "tensor_split", "gpu_layers", "n_cpu_moe"}
-            }
-            await registry.create_runtime_preset(
-                session,
-                profile.profile_id,
-                {
-                    "preset_key": rung.key,
-                    "label": rung.label,
-                    "context_mode": "fixed",
-                    "context_tokens": rung.context,
-                    "parallelism": DEFAULT_PARALLEL,
-                    "kv_cache_dtype": "q8",
-                    "placement_policy": "forced" if rung.gpus else "auto",
-                    "preferred_gpus": rung.gpus or None,
-                    "enabled": True,
-                    "is_default": priority == 1,
-                    "priority": priority * 10,
-                    "placement": {**placement, "auto": True} if rung.gpus else (placement or None),
-                },
-            )
-        await session.commit()
+    for attempt in range(2):
+        try:
+            async with AsyncSessionLocal() as session:
+                await session.execute(
+                    delete(ProfileRuntimePreset).where(
+                        ProfileRuntimePreset.profile_id == profile.profile_id
+                    )
+                )
+                await session.commit()
+            # A fresh session per step: the registry validates against its
+            # cache (duplicate keys, «the first preset is the default») and a
+            # reused session reloads the profile from its identity map, stale.
+            async with AsyncSessionLocal() as session:
+                await registry._reload_profile(session, profile.profile_id)  # noqa: SLF001
+            for priority, rung in enumerate(plan.rungs, start=1):
+                placement = {
+                    k: v
+                    for k, v in rung.placement.items()
+                    if v is not None and k in {"split_mode", "tensor_split", "gpu_layers", "n_cpu_moe"}
+                }
+                async with AsyncSessionLocal() as session:
+                    await registry.create_runtime_preset(
+                        session,
+                        profile.profile_id,
+                        {
+                            "preset_key": rung.key,
+                            "label": rung.label,
+                            "context_mode": "fixed",
+                            "context_tokens": rung.context,
+                            "parallelism": DEFAULT_PARALLEL,
+                            "kv_cache_dtype": "q8",
+                            "placement_policy": "forced" if rung.gpus else "auto",
+                            "preferred_gpus": rung.gpus or None,
+                            "enabled": True,
+                            "is_default": priority == 1,
+                            "priority": priority * 10,
+                            "placement": {**placement, "auto": True} if rung.gpus else (placement or None),
+                        },
+                    )
+            break
+        except IntegrityError:
+            # The failed commit expired the cached profile; left like that,
+            # every later read of it raised DetachedInstanceError and
+            # GET /ocabra/models answered 500 for an hour (05/12).
+            async with AsyncSessionLocal() as session:
+                await registry._reload_profile(session, profile.profile_id)  # noqa: SLF001
+            if attempt:
+                raise
+            logger.info("auto_setup_apply_retry", profile_id=profile.profile_id)
     probes = {r.key: r.probe for r in plan.rungs if r.probe}
     if probes:
         fresh = await registry.get(profile.profile_id)

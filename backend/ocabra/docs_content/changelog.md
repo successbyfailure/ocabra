@@ -16,6 +16,16 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.178.3 — 2026-12-05
+
+- **Descargar un modelo nuevo de llama.cpp podía dejar `GET /ocabra/models`
+  respondiendo 500** (`DetachedInstanceError`) hasta reiniciar el servidor. La
+  configuración automática que se lanza al terminar la descarga competía con la
+  creación del peldaño por defecto del perfil nuevo y fallaba; ese fallo dejaba
+  inservible la copia del perfil en memoria. Ahora sustituye los peldaños
+  directamente en la base de datos, reintenta si choca y, si falla, recarga el
+  perfil.
+
 ## 0.178.2 — 2026-12-05
 
 - **Entrenamientos en pod:** si el pod lleva 30 minutos sin dar noticias
