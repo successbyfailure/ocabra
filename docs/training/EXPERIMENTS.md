@@ -149,7 +149,12 @@ Lo aprendido, aplicado (0.177.0):
 
 ## Pendiente
 
-- Resultado de la Final sin razonamiento (9b7b97a6) y del v3.
+- Resultado de la Final sin razonamiento (1d2f4e10) y del v3.
+- **Versión de llama.cpp en los pods:** las Finals base (48cbf867) y sin
+  razonamiento (1d2f4e10) midieron con llamacpp_mks efbf556. Desde el 05/12
+  03:03 UTC la etiqueta `ocabra-backends:llamacpp_mks` apunta a e9632e19b
+  (upstream b13002 + Qwen 4); la anterior es la inmutable de efbf556. Para la
+  Final del v3: fijar la etiqueta vieja o repetir la base en la misma batería.
 - Preferencias de When2Call (RPO) para la irrelevancia; llama.cpp más nuevo que
   efbf556 por el parser peg-gemma4.
 - E2B con la imagen core-926: loss 0/NaN sin explicar.
