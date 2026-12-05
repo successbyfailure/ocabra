@@ -13,8 +13,8 @@ que costó y lo que se aprendió. Complementa a `docs/tasks/training-plan.md`
 - **Ningún LoRA de gemma4:12b está listo todavía.** El v1 funciona bien **sin
   razonamiento** y se rompe con él; el v2 no razona nunca, sobre-rechaza y a
   veces el parser de llama.cpp rechaza su salida. Ver «Lecciones».
-- Decisión pendiente: medir el LoRA sin razonamiento (base y LoRA con
-  `enable_thinking=false`) o entrenar un v3 que conserve el razonamiento.
+- En marcha (05/12): Final sin razonamiento de la base y del v1 en el mismo pod
+  (batería 9b7b97a6) y preparación del v3 (ver «v3»).
 
 ## Experimentos
 
@@ -29,6 +29,7 @@ que costó y lo que se aprendió. Complementa a `docs/tasks/training-plan.md`
 | 04/12 | 10f1ed61 | E2B, v1-15k | 3090 pod | QLoRA, imagen core-926 | **loss 0 / NaN** (sin explicar; E2B ya no sirve de banco de pruebas) | ~0,2 $ |
 | 04/12 | f56cb484 → 7e8fd33b | 12b, **v2-15k** (18,4 % con razonamiento) | H100 NVL pod | QLoRA+GC batch 8 hasta el paso 200; **bf16 sin GC, batch auto (1×8)** desde el 200 | 16 → **3,1 s/paso**; eval_loss 0,748 → 0,662 (paso 1200) | ~4 $ |
 | 04/12 | Final 5d9fd72c | LoRA v2 | 3090 pod | — | cancelada: 500 del parser de llama.cpp y sobre-rechazo (lección 3 y 4) | ~0,5 $ |
+| 05/12 | Final 9b7b97a6 | base y LoRA v1 **sin razonamiento** (perfiles `gemma4-12b-nothink`, `gemma4-12b-tools-1200-nothink`) | pod (3090/A6000/4090/5090) | `reasoning_effort: off` en el perfil | en curso | — |
 
 ## Medidas útiles
 
@@ -110,13 +111,38 @@ textos preparados y el pod no repite esa parte.
 9. **Al reanudar,** la estimación de tiempo restante debe contar solo los pasos
    de esta sesión (arreglado en el entrenador).
 
+## Medir sin razonamiento
+
+Un perfil con `request_defaults.reasoning_effort = "off"` basta en llama.cpp:
+oCabra lo traduce a `chat_template_kwargs.enable_thinking=false` y
+`reasoning_effort=none`. **El cuerpo del cliente gana a los valores del
+perfil**: de las suites de la Final solo Corrala manda su propio
+`reasoning_effort` (low/medium/none según la petición), así que en Corrala parte
+de las peticiones razonan igualmente; el resto (BFCL, IFEval, Fulcrum, las de
+oCabra) no lo mandan y van sin razonar. Comprobado antes de lanzar: llamadas en
+paralelo, cálculo y JSON correctos en los dos perfiles, sin razonamiento.
+
+## v3
+
+Lo aprendido, aplicado (0.177.0):
+
+- Receta `tool-calling-v3-15k`: `reasoning_share` 0,75 (build_mix reparte
+  primero la parte con razonamiento y rellena el resto sin él; las estadísticas
+  dicen la cuota conseguida y lo que faltó por categoría). Nemotron v4 sin el
+  filtro de paralelas: es la fuente que trae razonamiento en todas sus filas
+  (openeurollm ~16 %, Toucan y When2Call nada). «No llamar o preguntar» baja al
+  24 %.
+- `train.py` prueba el modelo al terminar, en los dos modos y a temperatura 1
+  (`report.smoke`): bucles del canal, bloque vacío, rechazos, llamadas de más o
+  de menos, JSON roto. Sin `smoke.ok` no se lanza Final.
+- Entrenar con bf16 sin GC y batch automático en H100, LR 1e-4 (la mitad), y
+  ~1200 pasos.
+
 ## Pendiente
 
-- Decidir: medir v1/v2 sin razonamiento (base y LoRA con `enable_thinking=false`,
-  dos Finals en pod) o v3 con ≥ 75 % de razonamiento, ~20 % de «no puedo»,
-  preferencias de When2Call y llama.cpp actualizado.
-- Paso automático de prueba del perfil servido (ambos modos) al terminar un
-  entrenamiento.
+- Resultado de la Final sin razonamiento (9b7b97a6) y del v3.
+- Preferencias de When2Call (RPO) para la irrelevancia; llama.cpp más nuevo que
+  efbf556 por el parser peg-gemma4.
 - E2B con la imagen core-926: loss 0/NaN sin explicar.
 - 26B: LoRA sin expertos o fusionar y cuantizar.
 - Borrar `/docker/ai-models/ocabra/models/huggingface/unsloth--gemma-4-12b-it-GGUF--Q4_K_M`
