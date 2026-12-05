@@ -28,6 +28,7 @@ import re
 import secrets
 import shutil
 import tarfile
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -185,6 +186,27 @@ def build_job_file(job: TrainingJob) -> dict[str, Any]:
 # ── Gestor ───────────────────────────────────────────────────────────────────
 
 
+# Un pod entrenando manda algo al menos cada pocos minutos (progreso cada
+# ``logging_steps``, fases, checkpoints). Lo más largo sin eventos es la
+# evaluación, la prueba tras entrenar o la conversión, muy por debajo de esto.
+# El 05/12 un pod se quedó 1 h 50 min mudo (H100 a 2,59 $/h) y solo lo habría
+# cortado el tope de horas.
+POD_SILENCE_MINUTES = 30
+
+
+def pod_silent(seen: dict, job_id: Any, status: str, now: float) -> bool:
+    """¿Lleva el pod de *job_id* más de ``POD_SILENCE_MINUTES`` sin avisar?
+
+    Solo cuenta mientras entrena (``running``): arrancando, el pod aún no habla.
+    La primera vez que se mira un trabajo sin registro se apunta ahora.
+    """
+    if status != "running":
+        seen.pop(job_id, None)
+        return False
+    last = seen.setdefault(job_id, now)
+    return now - last > POD_SILENCE_MINUTES * 60
+
+
 class TrainingManager:
     def __init__(self, app: Any) -> None:
         self._app = app
@@ -195,6 +217,9 @@ class TrainingManager:
         self._loop_task: asyncio.Task | None = None
         self._watch_task: asyncio.Task | None = None
         self._last_save: dict[uuid.UUID, float] = {}
+        # Último aviso de cada pod (monotónico; en memoria: tras reiniciar la
+        # api el reloj empieza de nuevo, que solo retrasa el corte).
+        self._pod_seen: dict[uuid.UUID, float] = {}
         # Progreso recibido entre dos guardados (se guarda como mucho cada 10 s).
         self._pending: dict[uuid.UUID, list[dict]] = {}
 
@@ -799,6 +824,7 @@ class TrainingManager:
     async def pod_events(self, job: TrainingJob, events: list[dict], log: list[str]) -> None:
         if job.status not in ACTIVE:
             raise TrainingError("El trabajo ya terminó", 409)
+        self._pod_seen[job.id] = time.monotonic()
         path = self.root / "jobs" / str(job.id) / "log.txt"
         if log:
             with path.open("a", encoding="utf-8") as handle:
@@ -903,6 +929,17 @@ class TrainingManager:
                             job.id,
                             ok=False,
                             error=f"Superó el tope de {max_hours:g} h; pod terminado",
+                        )
+                        continue
+                    if pod_silent(self._pod_seen, job.id, job.status, time.monotonic()):
+                        await self._terminate_pod(job.pod_id)
+                        await self._finalize(
+                            job.id,
+                            ok=False,
+                            error=(
+                                f"El pod lleva {POD_SILENCE_MINUTES} min sin dar noticias; "
+                                "terminado (se puede reanudar desde el último checkpoint)"
+                            ),
                         )
             except asyncio.CancelledError:
                 raise

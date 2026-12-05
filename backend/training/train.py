@@ -238,6 +238,11 @@ def sft_args(train_cfg: dict[str, Any], max_seq: int, has_eval: bool, out: Path)
         ),
         "report_to": "none",
         "disable_tqdm": True,
+        # Tokenizar en un solo proceso: con varios, los procesos se crean con
+        # fork después de haber usado CUDA (la prueba de batch) y pueden quedarse
+        # bloqueados. El v3 se quedó 1 h 50 min mudo en este punto (05/12); el
+        # v2 había tardado 3 min. Con ~15k ejemplos un proceso tarda poco.
+        "dataset_num_proc": 1,
     }
 
 
@@ -866,6 +871,7 @@ def main() -> int:
         report["auto_batch"] = chosen
         emit("metric", auto_batch=chosen)
 
+    emit("phase", phase="tokenizing")
     trainer = SFTTrainer(
         model=model,
         processing_class=tokenizer,
@@ -874,6 +880,7 @@ def main() -> int:
         args=SFTConfig(**sft_args(train_cfg, max_seq, "eval" in ds, out)),
         callbacks=[Events()],
     )
+    emit("phase", phase="masking")
     if template.startswith("gemma"):
         # Partes explícitas: la que detecta Unsloth para los Gemma 4 que llevan
         # bloque vacío incluye ese bloque en la respuesta, y entonces los

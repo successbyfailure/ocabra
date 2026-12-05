@@ -435,3 +435,13 @@ def test_smoke_verdict_rejects_a_channel_without_thought():
     assert "bad_channel" in train.smoke_verdict(case, True, bad, False)["problems"]
     unclosed = "<|channel>thought\nPienso sin cerrar"
     assert "unclosed_channel" in train.smoke_verdict(case, True, unclosed, True)["problems"]
+
+
+def test_pod_silent_only_while_running():
+    seen: dict = {}
+    limit = tm.POD_SILENCE_MINUTES * 60
+    assert not tm.pod_silent(seen, "j", "running", 1000.0)  # primera vez: se apunta
+    assert not tm.pod_silent(seen, "j", "running", 1000.0 + limit - 1)
+    assert tm.pod_silent(seen, "j", "running", 1000.0 + limit + 1)
+    # Arrancando no cuenta y borra el registro.
+    assert not tm.pod_silent(seen, "j", "launching", 1e9) and "j" not in seen

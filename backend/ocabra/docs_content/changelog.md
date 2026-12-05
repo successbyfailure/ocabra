@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.178.2 — 2026-12-05
+
+- **Entrenamientos en pod:** si el pod lleva 30 minutos sin dar noticias
+  mientras entrena, se termina y el trabajo queda como fallido; se puede
+  reanudar desde el último checkpoint. Antes solo lo cortaba el tope de horas
+  (6–12 h) y seguía cobrando.
+- El entrenador tokeniza en un solo proceso (con varios podía quedarse
+  bloqueado tras usar la GPU) y avisa de las fases `tokenizing` y `masking`.
+
 ## 0.178.1 — 2026-12-05
 
 - **Entrenamientos:** la prueba tras entrenar marca también un canal de
