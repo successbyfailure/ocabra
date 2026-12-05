@@ -33,7 +33,7 @@ que costó y lo que se aprendió. Complementa a `docs/tasks/training-plan.md`
 | 05/12 | Final 1d2f4e10 | lo mismo, con `enforce: ["reasoning_effort"]` (0.178.0) | pod 3090 | razonamiento apagado aunque el cliente lo pida | ver «Resultado sin razonamiento» | ~0,85 $ |
 | 05/12 | 680dda39 | 12b, v3-15k | H100 NVL pod | — | cancelado: 1 h 50 min mudo tras el tamaño de batch (tokenizar con varios procesos tras usar CUDA); arreglado en 0.178.2 | ~4,8 $ |
 | 05/12 | ded91bf0 | 12b, **v3-15k** (73,8 % con razonamiento, 24 % no llamar) | H100 NVL **SECURE** (la comunitaria no tenía H100/H200/A100) | bf16 sin GC, batch 1×8, LR 1e-4, 1200 pasos, historial «pensando» enmascarado | 4,7 s/paso (13,6k tokens/paso); eval_loss 0,681 → **0,579**; prueba tras entrenar **8/8 en los dos modos**; servido sin 500 | 6,10 $ |
-| 05/12 | Final 91ddcb06 | base gemma4:12b y v3 (con razonamiento por defecto) | pod 3090, llamacpp_mks e9632e1 | — | en curso | — |
+| 05/12 | Final 91ddcb06 | base gemma4:12b y v3 (con razonamiento por defecto) | pod 3090, llamacpp_mks e9632e1 | — | ver «Resultado del v3»: BFCL +3,6 pero Fulcrum 5/5 → 0/5 completas y fuentes −44 | ~2 $ |
 
 ## Medidas útiles
 
@@ -149,6 +149,42 @@ razonamiento sin que un cliente lo rompa.
   (0/5 → 5/5 perfectas) y mucho más rápida; pierde en IFEval, Corrala, fuentes
   y capacidades (cálculo 89 % → 44 %). La Final con razonamiento se hizo con
   oCabra 0.169.1: confirmar antes de cambiar cómo se sirve.
+
+## Resultado del v3 (Final 91ddcb06, mismo pod y servido para los dos)
+
+| Suite | Base | v3 |
+|---|---|---|
+| BFCL non-live | 79,5 | **83,1** |
+| · paralelo | 72,0 | **86,0** |
+| · irrelevancia | 71,3 | **82,1** |
+| · simple | **93,3** | 90,8 |
+| Capacidades | 94,4 % | **96,3 %** |
+| Documentos | 100 % | 100 % |
+| IFEval strict prompt | **93,5** | 88,9 |
+| Corrala glados_routing | **81 %** | 76 % |
+| Fuentes (grounded) | **89 %** | 44 % (se abstiene de más: 33 % frente a 11 %) |
+| Fulcrum orquestación | **5/5 completas, 2–3 perfectas** | 0/5 completas, capacidad 29 % frente a 94 % |
+
+- El razonamiento se conserva (prueba 8/8, sin 500, capacidades sube) y las
+  dos debilidades buscadas mejoran mucho (paralelo +14, irrelevancia +11).
+- Pero **sigue olvidando la orquestación larga**: en Fulcrum corta antes (10,8
+  turnos frente a 16), hace más llamadas, se salta fases y no termina ninguna;
+  sin bucles. Ninguna fuente trae conversaciones de agente largas con fases:
+  aprende «petición → llamadas → respuesta» y lo aplica donde no toca.
+- El 24 % de «no puedo» sigue empujando a negarse (fuentes).
+- **No se promueve.** Comparado con la Final sin razonamiento: la base con
+  razonamiento de esta Final (servido de hoy) ya hace 5/5 en Fulcrum; el 0/5 de
+  la Final 48cbf867 era en buena parte de la versión de oCabra (0.169.1).
+
+### Ideas para un v4
+
+1. Conversaciones de agente largas y multiturno de fuentes públicas
+   (Nemotron-SFT-Agentic-v2 `customer_service`, APIGen-MT, multiturno de
+   Toucan), no de las capturas de Fulcrum/Corrala: entrenar con los escenarios
+   del benchmark lo contamina y ya no sirve para medir.
+2. Entrenar más suave (LR 5e-5 o la mitad de pasos) y guardar varios
+   checkpoints para medir cuál olvida menos.
+3. Menos «no puedo» (~10 %) e irrelevancia por preferencias (When2Call RPO).
 
 ## v3
 
