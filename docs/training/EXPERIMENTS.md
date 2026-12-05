@@ -29,7 +29,9 @@ que costó y lo que se aprendió. Complementa a `docs/tasks/training-plan.md`
 | 04/12 | 10f1ed61 | E2B, v1-15k | 3090 pod | QLoRA, imagen core-926 | **loss 0 / NaN** (sin explicar; E2B ya no sirve de banco de pruebas) | ~0,2 $ |
 | 04/12 | f56cb484 → 7e8fd33b | 12b, **v2-15k** (18,4 % con razonamiento) | H100 NVL pod | QLoRA+GC batch 8 hasta el paso 200; **bf16 sin GC, batch auto (1×8)** desde el 200 | 16 → **3,1 s/paso**; eval_loss 0,748 → 0,662 (paso 1200) | ~4 $ |
 | 04/12 | Final 5d9fd72c | LoRA v2 | 3090 pod | — | cancelada: 500 del parser de llama.cpp y sobre-rechazo (lección 3 y 4) | ~0,5 $ |
-| 05/12 | Final 9b7b97a6 | base y LoRA v1 **sin razonamiento** (perfiles `gemma4-12b-nothink`, `gemma4-12b-tools-1200-nothink`) | pod (3090/A6000/4090/5090) | `reasoning_effort: off` en el perfil | en curso | — |
+| 05/12 | Final 9b7b97a6 | base y LoRA v1 **sin razonamiento** (perfiles `gemma4-12b-nothink`, `gemma4-12b-tools-1200-nothink`) | pod (3090/A6000/4090/5090) | `reasoning_effort: off` en el perfil | cancelada: el perfil base daba 404 en el pod (solo se copiaban los de LoRA) y Corrala encendía el razonamiento del v1 (una petición de 22.955 tokens) | ~0,3 $ |
+| 05/12 | Final 1d2f4e10 | lo mismo, con `enforce: ["reasoning_effort"]` (0.178.0) | pod | razonamiento apagado aunque el cliente lo pida | en curso | — |
+| 05/12 | 680dda39 | 12b, **v3-15k** (73,8 % con razonamiento, 24 % no llamar) | H100 NVL pod | bf16 sin GC, batch auto, LR 1e-4, 1200 pasos, historial «pensando» enmascarado | en curso | — |
 
 ## Medidas útiles
 
@@ -113,14 +115,15 @@ textos preparados y el pod no repite esa parte.
 
 ## Medir sin razonamiento
 
-Un perfil con `request_defaults.reasoning_effort = "off"` basta en llama.cpp:
-oCabra lo traduce a `chat_template_kwargs.enable_thinking=false` y
-`reasoning_effort=none`. **El cuerpo del cliente gana a los valores del
-perfil**: de las suites de la Final solo Corrala manda su propio
-`reasoning_effort` (low/medium/none según la petición), así que en Corrala parte
-de las peticiones razonan igualmente; el resto (BFCL, IFEval, Fulcrum, las de
-oCabra) no lo mandan y van sin razonar. Comprobado antes de lanzar: llamadas en
-paralelo, cálculo y JSON correctos en los dos perfiles, sin razonamiento.
+Un perfil con `request_defaults.reasoning_effort = "off"` apaga el razonamiento
+en llama.cpp (oCabra lo traduce a `chat_template_kwargs.enable_thinking=false` y
+`reasoning_effort=none`), pero **el cuerpo del cliente gana a los valores del
+perfil**: Corrala manda su propio `reasoning_effort` (low/medium/none según la
+petición) y encendía el razonamiento del v1, que se desbocaba. Desde la 0.178.0,
+`request_defaults.enforce = ["reasoning_effort"]` fija el valor: verificado con
+`reasoning_effort: "high"` en la petición (0 caracteres de razonamiento; el
+perfil normal razona). Es también la forma de servir un LoRA entrenado sin
+razonamiento sin que un cliente lo rompa.
 
 ## v3
 
@@ -132,6 +135,12 @@ Lo aprendido, aplicado (0.177.0):
   filtro de paralelas: es la fuente que trae razonamiento en todas sus filas
   (openeurollm ~16 %, Toucan y When2Call nada). «No llamar o preguntar» baja al
   24 %.
+- **Historial en modo «pensando»:** la plantilla quita el razonamiento de los
+  turnos anteriores del asistente y los pinta sin bloque de pensamiento (como al
+  servir). Se estaban entrenando, y enseñaban a contestar sin pensar en modo
+  «pensando» (en el v2, ~400 turnos frente a ~2.700 con razonamiento). Desde la
+  0.177.1 se entrena solo el último turno de esas conversaciones (verificado con
+  el tokenizador real).
 - `train.py` prueba el modelo al terminar, en los dos modos y a temperatura 1
   (`report.smoke`): bucles del canal, bloque vacío, rechazos, llamadas de más o
   de menos, JSON roto. Sin `smoke.ok` no se lanza Final.
