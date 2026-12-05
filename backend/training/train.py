@@ -285,6 +285,34 @@ def mask_sequence(input_ids: list[int], labels: list[int], pattern: list[int]) -
     return out
 
 
+def find_last(seq: list[int], pattern: list[int]) -> int:
+    """Índice de la última aparición de ``pattern`` en ``seq`` (-1 si no está)."""
+    n = len(pattern)
+    for i in range(len(seq) - n, -1, -1):
+        if n and seq[i : i + n] == pattern:
+            return i
+    return -1
+
+
+def mask_thinking_history(
+    input_ids: list[int], labels: list[int], think_id: int, model_turn: list[int]
+) -> list[int]:
+    """En una conversación en modo «pensando», entrena solo el último turno del modelo.
+
+    La plantilla de Gemma 4 quita el razonamiento de los turnos anteriores del
+    asistente (igual que al servir) y los pinta sin bloque de pensamiento. Si se
+    entrenan, el modelo aprende a contestar sin pensar estando en modo
+    «pensando»: en el v2 eran ~400 turnos frente a ~2.700 con razonamiento, y su
+    modo «pensando» acabó vacío. Sin ``<|think|>`` en el prompt no se toca nada.
+    """
+    if think_id not in input_ids:
+        return list(labels)
+    last = find_last(input_ids, model_turn)
+    if last <= 0:
+        return list(labels)
+    return [-100] * last + list(labels[last:])
+
+
 def mask_tool_responses(trainer: Any, tokenizer: Any) -> int:
     """Aplica :func:`mask_spans` a los datasets del trainer; devuelve los ejemplos tocados."""
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
@@ -296,6 +324,10 @@ def mask_tool_responses(trainer: Any, tokenizer: Any) -> int:
     unk = getattr(text_tokenizer, "unk_token_id", None)
     if not isinstance(start, int) or not isinstance(end, int) or unk in (start, end):
         return 0
+    think_id = text_tokenizer.convert_tokens_to_ids("<|think|>")
+    if not isinstance(think_id, int) or think_id == unk:
+        think_id = None
+    model_turn = text_tokenizer("<|turn>model\n", add_special_tokens=False)["input_ids"]
     touched = 0
     for attr in ("train_dataset", "eval_dataset"):
         dataset = getattr(trainer, attr, None)
@@ -305,6 +337,8 @@ def mask_tool_responses(trainer: Any, tokenizer: Any) -> int:
         def fix(row: dict) -> dict:
             labels = mask_spans(row["input_ids"], row["labels"], start, end)
             labels = mask_sequence(row["input_ids"], labels, empty_thought)
+            if think_id is not None:
+                labels = mask_thinking_history(row["input_ids"], labels, think_id, model_turn)
             return {"labels": labels}
 
         setattr(trainer, attr, dataset.map(fix))

@@ -411,3 +411,17 @@ def test_smoke_verdict_detects_the_failures_of_v1_and_v2():
         ]
     )
     assert summary["modes"] == {"thinking": {"ok": 1, "total": 2}} and summary["ok"] is False
+
+
+def test_thinking_history_is_not_trained():
+    train = _train_module()
+    think, turn = 98, [105, 7]
+    # system(<|think|>) user model(h1) user model(final)
+    ids = [2, think, 3, 105, 7, 40, 41, 106, 4, 105, 7, 50, 51, 106]
+    labels = [-100, -100, -100, -100, -100, 40, 41, 106, -100, -100, -100, 50, 51, 106]
+    out = train.mask_thinking_history(ids, labels, think, turn)
+    assert out == [-100] * 9 + [-100, -100, 50, 51, 106]
+    # Sin <|think|> (modo sin razonar) se entrenan todos los turnos.
+    plain = [2, 3, 105, 7, 40, 106, 105, 7, 50, 106]
+    assert train.mask_thinking_history(plain, list(plain), think, turn) == plain
+    assert train.find_last([1, 2, 1, 2], [1, 2]) == 2 and train.find_last([1], [3]) == -1

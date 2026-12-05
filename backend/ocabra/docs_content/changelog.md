@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.177.1 — 2026-12-05
+
+- **Entrenamientos:** en las conversaciones en modo «pensando» solo se entrena
+  el último turno del modelo. Los anteriores llegan sin razonamiento (la
+  plantilla lo quita, como al servir) y entrenarlos enseñaba a contestar sin
+  pensar en ese modo.
+
 ## 0.177.0 — 2026-12-05
 
 - **Entrenamientos (`/ocabra/training/*`, administración):** el informe de un
