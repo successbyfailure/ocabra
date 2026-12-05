@@ -704,11 +704,19 @@ class LlamaCppBackend(BackendInterface):
                 resp = await client.get(f"http://127.0.0.1:{port}/props")
             if resp.status_code != 200:
                 return None
-            template = (resp.json().get("chat_template") or "").lower()
+            props = resp.json()
+            template = (props.get("chat_template") or "").lower()
         except Exception:
             return None
         if not template:
             return None
+        # Niveles de reasoning_effort que admite la plantilla (llama-server ya
+        # los deduce): sin ellos, un nivel fuera de su vocabulario da 400.
+        caps = props.get("chat_template_caps")
+        if isinstance(caps, dict) and caps.get("supports_reasoning_effort"):
+            from ocabra.core.inference.reasoning import remember_effort_levels
+
+            remember_effort_levels(model_id, caps.get("reasoning_effort_levels"))
         return {
             "tools": any(m in template for m in ("tool_call", "tool_calls", "tools")),
             "reasoning": any(m in template for m in ("<think>", "</think>", "reasoning_content")),

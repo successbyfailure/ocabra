@@ -8,6 +8,7 @@ the payload forwarded to a strict upstream (:func:`to_backend_body`).
 from __future__ import annotations
 
 import json
+import re
 from typing import TYPE_CHECKING
 
 from ocabra.core.model_ref import is_llama_cpp_family
@@ -72,7 +73,91 @@ def _apply_thinking_controls(state: ModelState, payload: dict) -> None:
         payload["chat_template_kwargs"] = cct
 
 
-_REASONING_EFFORT_LEVELS = {"low", "medium", "high"}
+_REASONING_EFFORT_LEVELS = {"minimal", "low", "medium", "high", "xhigh", "max"}
+
+# ── Niveles que admite cada plantilla de chat (llama.cpp) ────────────────────
+# Cada familia tiene su vocabulario: Qwen 3.5/3.8 valida (low, medium, xhigh),
+# Qwen 4 (low, high, xhigh), y llama-server responde 400 a cualquier otro
+# (Qwen 4 con el «medium» por defecto, 05/12). llama-server publica la lista en
+# ``/props`` → ``chat_template_caps.reasoning_effort_levels``: el backend la
+# guarda al cargar (``remember_effort_levels``) y aquí se pide el nivel
+# admitido más cercano. Sin lista, se sigue con el alias global de siempre.
+EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max")
+_TEMPLATE_EFFORT_LEVELS: dict[str, tuple[str, ...]] = {}
+_UNSUPPORTED_EFFORT_RE = re.compile(
+    r"reasoning_effort \\?\"?([a-z_]+)\\?\"? is not supported by the chat template, "
+    r"supported levels: ([a-z_, ]+)",
+    re.IGNORECASE,
+)
+
+
+def _model_key(model_id: str) -> str:
+    """Misma clave para el id del backend (``qwen3.8:27b::a1b2…``), el del
+    worker (``llamacpp_mks/qwen3.8:27b::a1b2…``) y el del modelo base."""
+    from ocabra.core.model_ids import strip_worker_suffix
+
+    key = strip_worker_suffix(str(model_id or ""))
+    for prefix in ("llamacpp_mks/", "llama_cpp/", "bitnet/"):
+        if key.startswith(prefix):
+            return key[len(prefix):]
+    return key
+
+
+def remember_effort_levels(model_id: str, levels: list[str] | tuple[str, ...] | None) -> None:
+    """Guarda los niveles de razonamiento que admite la plantilla de un modelo."""
+    clean = tuple(str(x).strip().lower() for x in (levels or []) if str(x).strip())
+    if clean:
+        _TEMPLATE_EFFORT_LEVELS[_model_key(model_id)] = clean
+
+
+def effort_levels(model_id: str) -> tuple[str, ...] | None:
+    return _TEMPLATE_EFFORT_LEVELS.get(_model_key(model_id))
+
+
+def nearest_effort(value: str, supported: tuple[str, ...]) -> str:
+    """El nivel admitido más cercano a ``value``; en empate, el superior."""
+    if value in supported or not supported:
+        return value
+    rank = {name: i for i, name in enumerate(EFFORT_ORDER)}
+    if value not in rank:
+        return value
+    known = [s for s in supported if s in rank]
+    if not known:
+        return value
+    return min(known, key=lambda s: (abs(rank[s] - rank[value]), -rank[s]))
+
+
+def learn_effort_levels_from_error(model_id: str, error_text: str) -> tuple[str, ...] | None:
+    """Del 400 de llama-server («… supported levels: low, high, xhigh») a la lista."""
+    match = _UNSUPPORTED_EFFORT_RE.search(error_text or "")
+    if not match:
+        return None
+    levels = tuple(x.strip().lower() for x in match.group(2).split(",") if x.strip())
+    remember_effort_levels(model_id, levels)
+    return levels or None
+
+
+def rewrite_effort_for_levels(body: dict, levels: tuple[str, ...]) -> dict | None:
+    """Cambia el nivel de un cuerpo ya construido al admitido más cercano.
+
+    Devuelve el cuerpo nuevo, o ``None`` si no había nada que cambiar (para no
+    reintentar en bucle una petición que fallará igual).
+    """
+    changed = False
+    new = dict(body)
+    top = new.get("reasoning_effort")
+    if isinstance(top, str) and top not in ("none", "") and top not in levels:
+        new["reasoning_effort"] = nearest_effort(top, levels)
+        changed = changed or new["reasoning_effort"] != top
+    kwargs = new.get("chat_template_kwargs")
+    if isinstance(kwargs, dict) and isinstance(kwargs.get("reasoning_effort"), str):
+        inner = kwargs["reasoning_effort"]
+        if inner not in levels:
+            fixed = nearest_effort(inner, levels)
+            if fixed != inner:
+                new["chat_template_kwargs"] = {**kwargs, "reasoning_effort": fixed}
+                changed = True
+    return new if changed else None
 _REASONING_EFFORT_OFF = {"off", "none", "disabled", "no", "false"}
 _REASONING_EFFORT_DEFAULT = {"", "default"}
 # 2026-11-05: a caller that never sets reasoning_effort/reasoning_budget/
@@ -284,7 +369,14 @@ def _apply_reasoning_effort(state: ModelState, payload: dict) -> None:
         # (xhigh, medium, low) y lanza excepcion con cualquier otra cosa, asi
         # que "high" hay que traducirlo antes de mandarlo a cualquiera de los
         # dos sitios donde llama-server lo lee.
-        nivel_plantilla = settings.reasoning_effort_template_aliases.get(value, value)
+        niveles = effort_levels(
+            getattr(state, "backend_model_id", None) or getattr(state, "model_id", "")
+        )
+        if niveles:
+            # La plantilla dice qué admite: el nivel pedido o el más cercano.
+            nivel_plantilla = nearest_effort(value, niveles)
+        else:
+            nivel_plantilla = settings.reasoning_effort_template_aliases.get(value, value)
         template_kwargs = payload.get("chat_template_kwargs")
         template_kwargs = dict(template_kwargs) if isinstance(template_kwargs, dict) else {}
         template_kwargs["enable_thinking"] = enabled

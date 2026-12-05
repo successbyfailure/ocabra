@@ -540,6 +540,48 @@ def _sse_payload_has_output(payload: dict) -> bool:
     return False
 
 
+def _status_and_text(resp: Any) -> tuple[int, str]:
+    """Estado y texto de una respuesta, sin fallar si no los tiene."""
+    status = getattr(resp, "status_code", 0)
+    if not isinstance(status, int) or status != 400:
+        return 0, ""
+    try:
+        text = resp.text
+    except Exception:  # noqa: BLE001 - sin cuerpo legible no hay nada que aprender
+        return status, ""
+    return status, text if isinstance(text, str) else ""
+
+
+def _effort_retry_body(model_id: str, body: dict, status: int, text: str) -> dict | None:
+    """Cuerpo para reintentar un 400 de nivel de razonamiento no admitido.
+
+    llama-server responde «reasoning_effort "medium" is not supported by the
+    chat template, supported levels: low, high, xhigh». Se aprende la lista
+    para ese modelo (las siguientes peticiones ya salen bien construidas) y se
+    reintenta una vez con el nivel admitido más cercano.
+    """
+    if status != 400 or "supported levels" not in (text or ""):
+        return None
+    from ocabra.core.inference.reasoning import (
+        learn_effort_levels_from_error,
+        rewrite_effort_for_levels,
+    )
+
+    levels = learn_effort_levels_from_error(model_id, text)
+    if not levels:
+        return None
+    retry = rewrite_effort_for_levels(body, levels)
+    if retry is not None:
+        logger.info(
+            "reasoning_effort_adjusted",
+            model_id=model_id,
+            requested=body.get("reasoning_effort"),
+            used=retry.get("reasoning_effort"),
+            levels=list(levels),
+        )
+    return retry
+
+
 def _looks_like_dead_backend(exc: httpx.HTTPStatusError) -> bool:
     if exc.response.status_code < 500:
         return False
@@ -951,6 +993,11 @@ class WorkerPool:
                 if request_headers:
                     post_kwargs["headers"] = request_headers
                 resp = await client.post(url, **post_kwargs)
+                retry = _effort_retry_body(model_id, body, *_status_and_text(resp))
+                if retry is not None:
+                    body = retry
+                    post_kwargs["json"] = body
+                    resp = await client.post(url, **post_kwargs)
                 resp.raise_for_status()
                 result = resp.json()
         except httpx.TimeoutException as exc:
@@ -1079,18 +1126,29 @@ class WorkerPool:
                 async with httpx.AsyncClient(
                     timeout=httpx.Timeout(float(timeout_s), connect=30.0)
                 ) as client:
-                    stream_kwargs: dict[str, Any] = {"json": body}
-                    if request_headers:
-                        stream_kwargs["headers"] = request_headers
-                    async with client.stream("POST", url, **stream_kwargs) as resp:
-                        # httpx does not buffer streaming responses. Read an
-                        # error body while the response is still open so the
-                        # API layer can preserve its validation detail.
-                        if resp.is_error:
-                            await resp.aread()
-                        resp.raise_for_status()
-                        async for chunk in resp.aiter_bytes():
-                            yield chunk
+                    stream_body = body
+                    for attempt in range(2):
+                        stream_kwargs: dict[str, Any] = {"json": stream_body}
+                        if request_headers:
+                            stream_kwargs["headers"] = request_headers
+                        async with client.stream("POST", url, **stream_kwargs) as resp:
+                            # httpx does not buffer streaming responses. Read an
+                            # error body while the response is still open so the
+                            # API layer can preserve its validation detail.
+                            if resp.is_error:
+                                await resp.aread()
+                                retry = (
+                                    _effort_retry_body(model_id, stream_body, *_status_and_text(resp))
+                                    if attempt == 0
+                                    else None
+                                )
+                                if retry is not None:
+                                    stream_body = retry
+                                    continue
+                            resp.raise_for_status()
+                            async for chunk in resp.aiter_bytes():
+                                yield chunk
+                        break
                 self._record_forward_success(model_id)
             except httpx.TimeoutException as exc:
                 logger.warning(

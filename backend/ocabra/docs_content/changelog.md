@@ -16,6 +16,18 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.178.4 — 2026-12-05
+
+- **`reasoning_effort` se adapta a lo que admite cada modelo de llama.cpp.**
+  Cada plantilla de chat tiene su vocabulario: Qwen 4 admite `low`, `high` y
+  `xhigh`, y Qwen 3.5/3.8 `low`, `medium` y `xhigh`. Antes, un nivel fuera de
+  ese vocabulario daba **400** (por ejemplo, el `medium` por defecto con Qwen 4),
+  y `high` se convertía siempre en `xhigh`, el esfuerzo máximo, también en los
+  modelos que sí admiten `high`. Ahora oCabra lee la lista de cada modelo y usa
+  el nivel pedido o, si no existe, el admitido más cercano (en empate, el
+  superior: `medium` → `high` en Qwen 4). Si aun así llega el 400, aprende la
+  lista y reintenta una vez. También se aceptan `minimal`, `xhigh` y `max`.
+
 ## 0.178.3 — 2026-12-05
 
 - **Descargar un modelo nuevo de llama.cpp podía dejar `GET /ocabra/models`
