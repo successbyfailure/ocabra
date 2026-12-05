@@ -1058,3 +1058,33 @@ def test_keep_reasoning_guarda_el_razonamiento_aparte():
     dropped = bm.build_conversation(raw)
     assert all("reasoning_content" not in m for m in dropped)
     assert dropped[-1]["content"] == "Hace 20 grados."
+
+
+def test_source_can_force_category_and_raise_token_cap():
+    spec = {"id": "n2", "normalizer": "nemotron", "category": "agent", "max_approx_tokens": 10**6}
+    row = {
+        "messages": [
+            {"role": "system", "content": "Policy " * 3000},
+            {"role": "user", "content": "Hi, change my order"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "get_order", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "tool_call_id": "c1", "content": "{}"},
+            {"role": "assistant", "content": "Done."},
+        ],
+        "tools": [{"type": "function", "function": {"name": "get_order", "description": "d",
+                   "parameters": {"type": "object", "properties": {}}}}],
+    }  # fmt: skip
+    st = bm._new_source_stats()
+    pool = bm.process_rows(spec, iter([row]), {"max_approx_tokens": 100}, None, set(), st)
+    assert list(pool) == ["agent"] and st["too_long"] == 0
+    st = bm._new_source_stats()
+    pool = bm.process_rows(
+        {**spec, "max_approx_tokens": None},
+        iter([row]),
+        {"max_approx_tokens": 100},
+        None,
+        set(),
+        st,
+    )
+    assert not pool or st["too_long"] == 1

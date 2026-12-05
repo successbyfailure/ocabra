@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.179.0 — 2026-12-06
+
+- **Entrenamientos:** en una receta, cada fuente puede fijar su propia
+  categoría (`category`) y su propio tope de longitud (`max_approx_tokens`).
+  Sirve para dar cuota aparte a conversaciones de agente largas. Receta nueva
+  `tool-calling-v4-agent`.
+
 ## 0.178.4 — 2026-12-05
 
 - **`reasoning_effort` se adapta a lo que admite cada modelo de llama.cpp.**

@@ -1169,7 +1169,10 @@ def process_rows(
 ) -> dict[str, list[dict]]:
     """Normaliza, valida, filtra, deduplica y decontamina las filas de una fuente."""
     normalizer = NORMALIZERS[spec["normalizer"]]
-    max_tokens = opts.get("max_approx_tokens")
+    # Por fuente se puede subir el tope (conversaciones de agente largas) y fijar
+    # la categoría (p. ej. «agent»), para darles cuota propia en la receta.
+    max_tokens = spec.get("max_approx_tokens") or opts.get("max_approx_tokens")
+    forced_category = spec.get("category")
     langs = spec.get("languages")
     pool: dict[str, list[dict]] = defaultdict(list)
     for row in rows:
@@ -1206,6 +1209,8 @@ def process_rows(
                 continue
             if index.shares_function_set(tool_names(ex)):
                 st["bfcl_function_set_overlap"] += 1
+        if forced_category:
+            ex["category"] = forced_category
         ex["source"] = spec["id"]
         ex["uid"] = uid[:16]
         ex["_tokens"] = tokens

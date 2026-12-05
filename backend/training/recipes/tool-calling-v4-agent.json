@@ -1,0 +1,184 @@
+{
+  "name": "tool-calling-v4-agent",
+  "version": 4,
+  "description": "v4: v3 + conversaciones de agente largas con normas en el prompt de sistema (Nemotron-SFT-Agentic-v2 interactive_agent, categoría «agent»), «no llamar / no puedo» al ~12 % y menos llamadas sueltas. El v3 mejoraba BFCL pero no terminaba ningún flujo de Fulcrum.",
+  "seed": 3407,
+  "eval_fraction": 0.02,
+  "categories": {
+    "parallel": 3500,
+    "single": 2500,
+    "multi_step": 2200,
+    "multi_turn": 1500,
+    "agent": 3500,
+    "ask_missing": 800,
+    "cannot": 400,
+    "no_call": 400,
+    "no_tools": 150
+  },
+  "normalize": {
+    "drop_tool_call_preamble": true,
+    "max_approx_tokens": 4096,
+    "keep_reasoning": true
+  },
+  "decontam": {
+    "enabled": true,
+    "bfcl_commit": "f7cf7359b7ac615a0b294831c5ba2bc95ee4a000",
+    "ngram": 13,
+    "exact_min_tokens": 4,
+    "function_set_ngram": 6
+  },
+  "sources": [
+    {
+      "id": "openeurollm",
+      "repo": "birgermoell/openeurollm-tool-use-v1",
+      "revision": "e30b5449ddeeb58b3adc442f1372c85ed61e91f8",
+      "license": "por fila (Apache-2.0 / CC-BY-4.0)",
+      "normalizer": "openeurollm",
+      "loader": {
+        "type": "parquet",
+        "files": [
+          "data/*.parquet"
+        ]
+      },
+      "max_rows": null,
+      "weight": 1.0,
+      "max_per_category": {
+        "parallel": 3250,
+        "single": 1907,
+        "multi_step": 1200,
+        "multi_turn": 1300,
+        "ask_missing": 2167,
+        "cannot": 1517,
+        "no_call": 1820,
+        "no_tools": 390
+      }
+    },
+    {
+      "id": "when2call",
+      "repo": "nvidia/When2Call",
+      "revision": "0582f7749df63a96fdc3070932e83e72396ace53",
+      "license": "CC-BY-4.0",
+      "normalizer": "when2call",
+      "loader": {
+        "type": "jsonl",
+        "file": "train/when2call_train_sft.jsonl",
+        "segments": 1
+      },
+      "max_rows": null,
+      "weight": {
+        "ask_missing": 0.4,
+        "cannot": 0.4,
+        "no_tools": 0.3,
+        "default": 0.0
+      },
+      "only_listed_categories": true,
+      "max_per_category": {
+        "ask_missing": 867,
+        "cannot": 650,
+        "no_tools": 117
+      }
+    },
+    {
+      "id": "toucan",
+      "repo": "Agent-Ark/Toucan-1.5M",
+      "revision": "0df3cf37f2abefb380370cfb02eabea2a35ae782",
+      "license": "Apache-2.0",
+      "normalizer": "toucan",
+      "loader": {
+        "type": "parquet",
+        "files": [
+          "SFT/*.parquet"
+        ],
+        "filter": {
+          "column": "subset_name",
+          "in": [
+            "single-turn-original",
+            "single-turn-diversify",
+            "multi-turn",
+            "irrelevant"
+          ]
+        }
+      },
+      "max_rows": null,
+      "weight": {
+        "parallel": 1.0,
+        "cannot": 0.8,
+        "no_call": 0.8,
+        "default": 0.6
+      },
+      "only_listed_categories": true,
+      "max_per_category": {
+        "parallel": 2438,
+        "single": 1192,
+        "multi_step": 416,
+        "multi_turn": 364,
+        "cannot": 1084,
+        "no_call": 1300,
+        "ask_missing": 217
+      }
+    },
+    {
+      "id": "nemotron_v4",
+      "repo": "nvidia/Nemotron-SFT-Agentic-v4",
+      "revision": "18b60c5a9925a85b6c45a6b6ca53e57a18701a51",
+      "license": "OpenMDW-1.1",
+      "normalizer": "nemotron",
+      "loader": {
+        "type": "jsonl",
+        "file": "data/tool_calling.jsonl",
+        "segments": 1,
+        "max_bytes": 4000000000
+      },
+      "max_rows": 80000,
+      "weight": 1.0,
+      "only_listed_categories": false,
+      "max_per_category": {
+        "parallel": 3000,
+        "single": 2600,
+        "multi_step": 2000,
+        "multi_turn": 1300,
+        "ask_missing": 800,
+        "cannot": 600,
+        "no_call": 600,
+        "no_tools": 200
+      }
+    },
+    {
+      "id": "nemotron_v2_agent",
+      "repo": "nvidia/Nemotron-SFT-Agentic-v2",
+      "revision": "7c804833427f633ccd53b582dbf02525fd680f78",
+      "license": "CC-BY-4.0",
+      "normalizer": "nemotron",
+      "category": "agent",
+      "max_approx_tokens": 7800,
+      "loader": {
+        "type": "jsonl",
+        "file": "data/interactive_agent.jsonl",
+        "segments": 8,
+        "max_bytes": 2500000000
+      },
+      "max_rows": 40000,
+      "weight": 1.0,
+      "only_listed_categories": true,
+      "max_per_category": {
+        "agent": 5000
+      }
+    }
+  ],
+  "notes": [
+    "v4 (06/12): resultado del v3 en docs/training/EXPERIMENTS.md — BFCL +3,6 pero Fulcrum 5/5 → 0/5 completas (cortaba antes, se saltaba fases) y fuentes −44 (se abstenía de más).",
+    "agent 3500 (23 %): Nemotron-SFT-Agentic-v2 interactive_agent (CC-BY-4.0, DeepSeek-V3.2): agentes de atención al cliente con normas largas en el prompt de sistema, ~18 herramientas, varios turnos y razonamiento en todas las filas. Es lo más parecido a Fulcrum/Corrala sin usar sus escenarios (entrenar con capturas del benchmark lo contaminaría). Mediana ~5.700 tokens: tope propio de 7800 aproximados y entrenamiento a 8192.",
+    "«No llamar o preguntar» = 1.750 (12 %, frente al 24 % del v3 y el 42 % del v2): la irrelevancia se atacará con preferencias (When2Call), no con más rechazos.",
+    "Nemotron v2 en 8 tramos aleatorios (las filas van por dominios): hasta 40k filas o 2,5 GB.",
+    "reasoning_share 0,75: build_mix reparte primero la parte con razonamiento entre las fuentes que lo traen (Nemotron v4: todas sus filas; openeurollm: ~16 %) y rellena el resto sin él. Toucan y When2Call no traen razonamiento: solo entran en el 25 % sin razonar. El informe de cuotas dice cuánto faltó por categoría.",
+    "Topes de openeurollm para multi_turn (1300) y multi_step (1200) subidos: con los del v2 faltaban 581 y 134 ejemplos (Nemotron casi no tiene multiturno).",
+    "Nemotron v4 sin el filtro parallel_tool_calls (v2 solo cogía las paralelas): aporta razonamiento en todas las categorías. Se leen las primeras 80k filas (las paralelas se concentran al principio).",
+    "When2Call train_sft NO tiene llamadas (solo pedir el dato o decir que no): aporta ask_missing/cannot y pesa menos porque openeurollm ya incluye ~14,8k de sus filas (se deduplican). Nunca su test (sale de BFCL v2 Live).",
+    "Toucan: el subconjunto 'irrelevant' es un valor de subset_name dentro de la config SFT (no una config aparte). Su categoría (cannot/no_call/ask_missing) se deduce del texto de la respuesta.",
+    "drop_tool_call_preamble: la plantilla de gemma4 pinta el texto de un mensaje de asistente con tool_calls DESPUÉS de las respuestas de las herramientas (o tras la llamada si es el último), así que el 'Voy a buscar...' de Toucan/Nemotron acabaría desordenado; se quita.",
+    "Decontaminación propia contra BFCL v4 (commit del runner): 13-gramas del texto de usuario, pregunta exacta (>= 4 tokens) y mismo conjunto de funciones + pregunta parecida (6-gramas)."
+  ],
+  "reasoning_share": {
+    "default": 0.75
+  }
+}
