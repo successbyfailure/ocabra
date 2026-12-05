@@ -24,10 +24,10 @@ for backend in "${@:-llamacpp_mks llama_cpp whisper_cpp}"; do
   for b in $backend; do
     case "$b" in
         llamacpp_mks) build llamacpp_mks https://github.com/makespacemadrid/llama.cpp-mks \
-            "${LLAMACPP_MKS_REF:-efbf556487d3f28141f12f4a9aa8a186f02d5753}" \
+            "${LLAMACPP_MKS_REF:-e9632e19b4b2823ff27a62f522b793d59f2537df}" \
             install_llama_cpp.sh "server=bin/llama-server" ON ;;
         llama_cpp) build llama_cpp https://github.com/ggml-org/llama.cpp \
-            "${LLAMA_CPP_REF:-e6d624b9a4b95c6b52f5ca384d70b75581f9821a}" \
+            "${LLAMA_CPP_REF:-e339c7d31d5c8eeba9d874277289071a4600c6f3}" \
             install_llama_cpp.sh "server=bin/llama-server" ON ;;
         whisper_cpp) build whisper_cpp https://github.com/ggerganov/whisper.cpp \
             "${WHISPER_CPP_REF:-aba02defd6bb6ff5de63721c21e3456645c153e2}" \
