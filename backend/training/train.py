@@ -637,6 +637,9 @@ def main() -> int:
         def on_train_begin(self, args, state, control, **kwargs):
             total_steps["n"] = state.max_steps
             total_steps["t0"] = time.time()
+            # Al reanudar, global_step empieza en el del checkpoint: la velocidad
+            # se mide solo con los pasos de esta sesión.
+            total_steps["start"] = state.global_step
             emit("phase", phase="training", total_steps=state.max_steps)
 
         def on_save(self, args, state, control, **kwargs):
@@ -650,9 +653,10 @@ def main() -> int:
             event = progress_event(logs or {}, state, torch.cuda.max_memory_reserved())
             elapsed = time.time() - total_steps.get("t0", time.time())
             event["elapsed_s"] = round(elapsed, 1)
-            if state.global_step:
+            done = state.global_step - total_steps.get("start", 0)
+            if done > 0:
                 event["eta_s"] = round(
-                    elapsed / state.global_step * max(0, state.max_steps - state.global_step), 1
+                    elapsed / done * max(0, state.max_steps - state.global_step), 1
                 )
             emit("progress", **event)
 

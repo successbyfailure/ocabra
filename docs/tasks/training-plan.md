@@ -1,7 +1,12 @@
 # Entrenamientos (LoRA/QLoRA) gestionados desde oCabra
 
-Estado: en curso (2026-12-03). Sustituye al «job tracking» pendiente del
-Bloque 16 del ROADMAP (Unsloth Studio sigue como servicio interactivo aparte).
+Estado: en curso. Infraestructura completa y probada (0.172–0.175): datasets
+por receta, validación en el hub, entrenamiento local o en pod con checkpoints
+y reanudar, batch automático, GGUF y perfil LoRA, Final en pod con el LoRA.
+Ningún LoRA de gemma4:12b listo todavía: ver `docs/training/EXPERIMENTS.md`
+(registro de experimentos, medidas, costes y lecciones). Sustituye al «job
+tracking» pendiente del Bloque 16 del ROADMAP (Unsloth Studio sigue como
+servicio interactivo aparte).
 
 ## Objetivo
 

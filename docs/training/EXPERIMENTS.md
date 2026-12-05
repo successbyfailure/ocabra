@@ -1,0 +1,123 @@
+# Entrenamientos: experimentos, medidas y lecciones
+
+Registro de lo que se ha entrenado con la página **Entrenamiento**, qué salió, lo
+que costó y lo que se aprendió. Complementa a `docs/tasks/training-plan.md`
+(arquitectura) y `DATASETS.md` (fuentes). Fechas de 2026.
+
+## Resumen
+
+- El circuito funciona de punta a punta: dataset por receta → validación en el
+  hub → entrenamiento en pod (o GPU local) con checkpoints en el hub → GGUF LoRA
+  → perfil `llama_cpp.lora` → Final de Benchmarks en un pod con el mismo
+  hardware que la base.
+- **Ningún LoRA de gemma4:12b está listo todavía.** El v1 funciona bien **sin
+  razonamiento** y se rompe con él; el v2 no razona nunca, sobre-rechaza y a
+  veces el parser de llama.cpp rechaza su salida. Ver «Lecciones».
+- Decisión pendiente: medir el LoRA sin razonamiento (base y LoRA con
+  `enable_thinking=false`) o entrenar un v3 que conserve el razonamiento.
+
+## Experimentos
+
+| Fecha | Trabajo | Modelo / datos | Dónde | Config | Resultado | Coste |
+|---|---|---|---|---|---|---|
+| 27/11 | smoke E2B | gemma-4 E2B, canario 203 ej. | 3090 local (Studio) | QLoRA r16, 150 pasos | canario 0/19 → 13/19 servido | — |
+| 03/12 | smoke 26B | gemma-4 26B-A4B MoE, canario | A40 pod | QLoRA r16, 150 pasos | 0/19 → 18/19, pico 18,7 GiB; el LoRA de expertos **no convierte a GGUF** | ~0,7 $ |
+| 03/12 | 08ce0b20 | E2B, tool-calling-v1 (44,6k) | 3090 pod | QLoRA, 30 pasos | circuito pod completo; GGUF falló (base bnb-4bit, arreglado) | ~0,15 $ |
+| 03/12 | 33440df1 | 12b, v1-15k | A40 pod | — | falló al cargar: Unsloth 2026.11.11 no conocía gemma-4-12b-it | ~0,1 $ |
+| 03/12 | 8e3b214a / 4520de4b | 12b, v1-15k (sin razonamiento) | A40 pod | QLoRA r16, batch 2×4 y luego 8×1 | 44 s/paso en ambos (A40 limitada por cómputo); cancelado en el paso 1200/1794, eval_loss 0,879 → 0,771 | ~7,7 $ |
+| 03/12 | Final 7041174f | LoRA v1 paso 1200 | 3090 pod | — | `capacidades` 0,926 → 0,389: bucles `<|channel>thought` (ver lección 1) | ~1 $ |
+| 04/12 | 10f1ed61 | E2B, v1-15k | 3090 pod | QLoRA, imagen core-926 | **loss 0 / NaN** (sin explicar; E2B ya no sirve de banco de pruebas) | ~0,2 $ |
+| 04/12 | f56cb484 → 7e8fd33b | 12b, **v2-15k** (18,4 % con razonamiento) | H100 NVL pod | QLoRA+GC batch 8 hasta el paso 200; **bf16 sin GC, batch auto (1×8)** desde el 200 | 16 → **3,1 s/paso**; eval_loss 0,748 → 0,662 (paso 1200) | ~4 $ |
+| 04/12 | Final 5d9fd72c | LoRA v2 | 3090 pod | — | cancelada: 500 del parser de llama.cpp y sobre-rechazo (lección 3 y 4) | ~0,5 $ |
+
+## Medidas útiles
+
+**Velocidad (gemma4:12b, 4096 tokens, batch efectivo 8):**
+
+| GPU | Config | s/paso | tokens/s |
+|---|---|---|---|
+| A40 48 GB | QLoRA + gradient checkpointing, batch 2×4 u 8×1 | ~44 | ~220 |
+| H100 NVL 93 GB | QLoRA + GC, batch 8×1 | ~16 | — |
+| H100 NVL 93 GB | **bf16, sin GC**, batch 1×8 | **3,1** | 3.350 |
+
+- En la A40, subir el batch no acelera: está limitada por cómputo y el relleno
+  (padding) de los lotes grandes se come la ganancia.
+- En la H100, lo que acelera es **no cuantizar y no recalcular activaciones**
+  (×5), no el batch.
+
+**Memoria (gemma4:12b):**
+
+- QLoRA + GC: ~7,6 GiB fijos + ~0,37 GiB por cada 1000 tokens del batch por GPU
+  (batch 2 → 10,6 GiB; batch 8 → 19,7 GiB).
+- bf16 sin GC: batch 1 con 4096 tokens → 55 GiB; batch 2 → 87 GiB (no cabe con
+  margen en 93 GB). Sin GC la memoria de activaciones domina.
+- Estos números calibran la estimación del diálogo de lanzar.
+
+**Tiempos de CPU (dataset de 44,6k, en el hub con 9 CPU):** plantilla + filtro
+156 s, tokenizar 70 s, máscaras 3 s. La validación en el hub (188 s) deja los
+textos preparados y el pod no repite esa parte.
+
+**Coste total de la investigación hasta ahora:** ~15 $ en pods.
+
+## Lecciones
+
+1. **El modo de razonamiento hay que entrenarlo explícitamente.** Llama.cpp sirve
+   Gemma 4 con razonamiento **activado** por defecto. El v1 se entrenó solo con
+   ejemplos sin razonamiento y, servido con razonamiento, entraba en bucle
+   (`<|channel>thought<|channel>thought…`) y soltaba basura; con
+   `chat_template_kwargs.enable_thinking=false` funcionaba perfecto (JSON exacto,
+   cálculo correcto, llamadas en paralelo, no llamar cuando no toca).
+   - No era el bloque de pensamiento vacío ni el GGUF de Ollama: se probó a mano
+     en la 3060 con la base de Ollama y con el GGUF oficial de Unsloth, igual.
+   - La guía de Unsloth para Gemma 4 recomienda **≥ 75 % de ejemplos con
+     razonamiento** para conservarlo, o no incluir razonamiento y servir sin él
+     («para la mayoría de asistentes, entrenar solo la respuesta final»). El v2
+     tenía un 18,4 % y el modo «pensando» quedó vacío (escribe siempre el bloque
+     vacío y responde). En la literatura se llama *reasoning-trace collapse*.
+2. **Masking con Gemma 4 en Unsloth:** para los modelos que llevan bloque vacío,
+   Unsloth detecta `response_part = '<|turn>model\n<|channel>thought\n<channel|>'`,
+   así que los ejemplos con razonamiento (que no llevan ese bloque) quedarían sin
+   entrenar. Desde la 0.175.6 se pasan las partes explícitas (`<|turn>user\n`,
+   `<|turn>model\n`, como en la receta oficial) y se enmascara solo el bloque
+   vacío exacto. Verificado decodificando lo que se entrena (CPU, tokenizador
+   real).
+3. **Parser de llama.cpp («peg-gemma4»):** el v2 en modo «pensando» provoca 500
+   «The model produced output that does not match the expected peg-gemma4 format»
+   (3 de 6 con temperatura 1). Su salida cruda es `<|channel>thought\n<channel|>`
+   seguida de la respuesta sin salto de línea. No hay un issue público con ese
+   error exacto; un arreglo en otro proyecto (kekzl/imp #39) trata justo ese
+   caso. Probar con un llama.cpp más nuevo que efbf556.
+4. **Sobre-rechazo:** con un 42 % de «no llamar / no puedo» el v2 responde a
+   veces «I'm unable to provide the JSON…» a peticiones normales. Para la
+   irrelevancia, When2Call obtiene más con preferencias (RPO, `train_pref`) que
+   con SFT; un dataset cargado de rechazos empuja de más.
+5. **Probar el perfil servido antes de una Final**, en los dos modos y como lo
+   llama el benchmark (temperatura y muestreo del perfil): las dos Finals
+   fallidas se habrían evitado. Script: `~/ocabra-train-analysis/loratest/`
+   (en el hub; pendiente integrarlo como paso automático tras entrenar).
+6. **Imagen de Unsloth:** `v0.1.924-beta` no conocía gemma-4-12b-it; se usa
+   `core-v0.1.926-beta` (Unsloth 2026.11.13, TRL 1.19, sin Studio). Cambios de
+   API que rompieron cosas: `warmup_ratio` desapareció (ahora `warmup_steps` < 1
+   es fracción); `load_dataset("json")` corrompe los argumentos de las llamadas
+   (Arrow unifica tipos), por eso el JSONL se lee a mano; tqdm rompe el lector de
+   líneas de docker-agent (desactivado).
+7. **Convertir a GGUF:** `convert_lora_to_gguf` necesita el repo **sin
+   cuantizar** (`…-bnb-4bit` falla) y no sabe mapear el LoRA de los expertos de un
+   MoE (26B).
+8. **Datos que el entrenador manda al hub:** NaN en las métricas (pasa si la loss
+   no se puede calcular) rompía el JSONB de Postgres y el pod reenviaba los
+   eventos en bucle; desde la 0.175.9 se guardan como `null`.
+9. **Al reanudar,** la estimación de tiempo restante debe contar solo los pasos
+   de esta sesión (arreglado en el entrenador).
+
+## Pendiente
+
+- Decidir: medir v1/v2 sin razonamiento (base y LoRA con `enable_thinking=false`,
+  dos Finals en pod) o v3 con ≥ 75 % de razonamiento, ~20 % de «no puedo»,
+  preferencias de When2Call y llama.cpp actualizado.
+- Paso automático de prueba del perfil servido (ambos modos) al terminar un
+  entrenamiento.
+- E2B con la imagen core-926: loss 0/NaN sin explicar.
+- 26B: LoRA sin expertos o fusionar y cuantizar.
+- Borrar `/docker/ai-models/ocabra/models/huggingface/unsloth--gemma-4-12b-it-GGUF--Q4_K_M`
+  (7 GB, solo se bajó para la prueba de la base).

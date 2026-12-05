@@ -23,6 +23,7 @@ import contextlib
 import hashlib
 import io
 import json
+import math
 import re
 import secrets
 import shutil
@@ -76,8 +77,25 @@ def parse_event(line: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) and isinstance(data.get("event"), str) else None
 
 
+def finite(value: Any) -> Any:
+    """NaN/±Inf → None, recursivo: Postgres rechaza esos valores en JSONB.
+
+    El entrenador los manda cuando no puede calcular la loss (todas las
+    etiquetas enmascaradas): antes cada lote de eventos daba 500 y el pod los
+    reenviaba en bucle (04/12).
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: finite(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [finite(v) for v in value]
+    return value
+
+
 def apply_job_event(job: TrainingJob, event: dict[str, Any]) -> None:
     """Refleja un evento de ``train.py`` en el trabajo (sin guardar)."""
+    event = finite(event)
     kind = event.get("event")
     if kind == "phase":
         job.phase = str(event.get("phase") or "") or job.phase
@@ -107,6 +125,7 @@ def apply_job_event(job: TrainingJob, event: dict[str, Any]) -> None:
 
 
 def apply_dataset_event(dataset: TrainingDataset, event: dict[str, Any]) -> None:
+    event = finite(event)
     kind = event.get("event")
     if kind == "progress":
         dataset.progress = {k: v for k, v in event.items() if k != "event"}

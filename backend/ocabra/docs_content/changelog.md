@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.175.9 — 2026-12-05
+
+- Entrenamientos: un `NaN` o infinito en las métricas del entrenador ya no
+  rompe el seguimiento del trabajo (se guarda como `null`; antes cada lote de
+  eventos daba 500 y el pod los reenviaba en bucle). El tiempo restante de un
+  trabajo reanudado desde un checkpoint ya no sale de menos.
+
 ## 0.175.8 — 2026-12-04
 
 - **Entrenamientos: batch automático según la GPU.** Con `batch_size: "auto"`

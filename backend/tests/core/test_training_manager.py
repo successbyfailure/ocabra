@@ -349,7 +349,25 @@ def test_batch_automatico_conserva_el_efectivo():
     auto = {"batch_size": "auto", "effective_batch": 8}
     assert (train.batch_of(auto), train.accum_of(auto), train.effective_batch_of(auto)) == (1, 8, 8)
     manual = {"batch_size": 2, "grad_accum": 4}
-    assert (train.batch_of(manual), train.accum_of(manual), train.effective_batch_of(manual)) == (2, 4, 8)
+    assert (train.batch_of(manual), train.accum_of(manual), train.effective_batch_of(manual)) == (
+        2,
+        4,
+        8,
+    )
     # Elegido por la sonda: el efectivo no cambia.
     chosen = {"batch_size": 4, "grad_accum": 2, "effective_batch": 8}
-    assert train.effective_batch_of(chosen) == 8 and train.batch_of(chosen) * train.accum_of(chosen) == 8
+    assert (
+        train.effective_batch_of(chosen) == 8
+        and train.batch_of(chosen) * train.accum_of(chosen) == 8
+    )
+
+
+def test_nan_e_infinito_no_llegan_a_postgres():
+    """04/12: un NaN en el progreso daba 500 en cada lote y el pod los reenviaba en bucle."""
+    job = _job()
+    tm.apply_job_event(
+        job, {"event": "progress", "step": 10, "loss": float("nan"), "grad_norm": float("inf")}
+    )
+    assert job.progress["loss"] is None and job.progress["grad_norm"] is None
+    assert job.curve == {}  # una loss que no es número no entra en la gráfica
+    assert tm.finite({"a": [1.0, float("-inf")], "b": "x"}) == {"a": [1.0, None], "b": "x"}
