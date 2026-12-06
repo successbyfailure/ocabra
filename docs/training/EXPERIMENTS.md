@@ -35,8 +35,9 @@ que costó y lo que se aprendió. Complementa a `docs/tasks/training-plan.md`
 | 05/12 | ded91bf0 | 12b, **v3-15k** (73,8 % con razonamiento, 24 % no llamar) | H100 NVL **SECURE** (la comunitaria no tenía H100/H200/A100) | bf16 sin GC, batch 1×8, LR 1e-4, 1200 pasos, historial «pensando» enmascarado | 4,7 s/paso (13,6k tokens/paso); eval_loss 0,681 → **0,579**; prueba tras entrenar **8/8 en los dos modos**; servido sin 500 | 6,10 $ |
 | 06/12 | fb19f768 | 12b, **v4-agent** (14.950: +3.500 conversaciones de agente de Nemotron-Agentic-v2, 11,7 % no llamar, 80 % razonamiento) | H100 NVL SECURE | bf16 + GC, 8192 tokens, **batch auto = 8** | **21,8 s/paso** (850 tok/s): el relleno de un batch de 8 con longitudes de 400 a 8.000 tokens procesaba ~64k tokens para entrenar 18,5k; cancelado | ~1,3 $ |
 | 06/12 | 395e4b16 | 12b, v4-agent | H100 NVL SECURE | igual pero **batch 1 × acumulación 8**, LR 5e-5, 800 pasos | 9,2 s/paso (~2.000 tok/s); eval_loss 0,595 → **0,538**; prueba 8/8; servido sin 500 y sin rechazar el cálculo | 5,35 $ |
-| 06/12 | Final 56039078 | LoRA v4 | pod 3090 | — | fuentes 78 % (v3 44 %, base 89 %); Corrala 67 %; **Fulcrum 0/5** (ver «Por qué los LoRA no terminan Fulcrum») | ~1 $ |
-| 06/12 | distill-1/2 | autodestilación para el v5: 8.000 prompts del v4 | 2 nodos 3090 (0,22 $/h) | gemma4:12b, 8 en paralelo, 192k de contexto | prueba con 60: la base acierta sola 53 (88 %); racionaliza 3, referencia sin razonar 3, descarta 1 | ~1,5 $ (est.) |
+| 06/12 | Final 56039078 | LoRA v4 | pod RTX 5090 (0,69 $/h; la batería acepta 3090/A6000/4090/5090) | — | ver «Resultado del v4» | ~2,7 $ |
+| 06/12 | distill-1/2 | autodestilación para el v5: 8.000 prompts del v4 | 2 nodos 3090 (0,22 $/h) | gemma4:12b, 8 en paralelo, 192k de contexto | 7.494 aceptados: la base acierta sola el ~92 %; 587 correcciones (331 razonamiento guiado, 248 referencia sin razonar); ~6 % descartados (la traza mencionaba la nota o ni con ella acertaba) | ~1,3 $ |
+| 06/12 | 080ddc0b | 12b, **v5-selfdistill** (2.825: las 587 correcciones + 3 aciertos de la base por corrección, 500 de agent) | H100 NVL SECURE | bf16 + GC, 8192, batch 1×8, LR 1e-4, 1 época (~353 pasos) | en curso | — |
 | 05/12 | Final 91ddcb06 | base gemma4:12b y v3 (con razonamiento por defecto) | pod 3090, llamacpp_mks e9632e1 | — | ver «Resultado del v3»: BFCL +3,6 pero Fulcrum 5/5 → 0/5 completas y fuentes −44 | ~2 $ |
 
 ## Medidas útiles
@@ -248,6 +249,23 @@ Lo aprendido, aplicado (0.177.0):
 - Entrenar con bf16 sin GC y batch automático en H100, LR 1e-4 (la mitad), y
   ~1200 pasos.
 
+## Resultado del v4 (Final 56039078; base y v3 de 91ddcb06)
+
+| Suite | Base | v3 | v4 |
+|---|---|---|---|
+| BFCL non-live | 79,5 | **83,1** | 78,7 |
+| · paralelo | 72,0 | **86,0** | 72,0 |
+| · irrelevancia | 71,2 | 82,1 | **83,8** |
+| Capacidades | 94,4 % | **96,3 %** | 92,6 % |
+| IFEval strict prompt | **93,5** | 88,9 | 89,6 (4 % truncadas) |
+| Corrala | **81 %** | 76 % | 67 % |
+| Fuentes | **89 %** | 44 % | 78 % |
+| Fulcrum completas | **5/5** (2 reps válidas) | 0/5 | 0/5 |
+
+El v4 recupera fuentes y gana irrelevancia, pero pierde el paralelo del v3
+(LR la mitad, menos pasos y un 23 % de conversaciones de agente sin llamadas en
+paralelo) y sigue sin terminar Fulcrum.
+
 ## v4 y v5
 
 **v4 (conversaciones de agente largas, menos rechazos):** arregla el
@@ -279,6 +297,23 @@ la referencia sin razonamiento. Cada ejemplo lleva `thinking` para entrenarse
 en el modo en que se generó. En la prueba de 60, la base razonaba solo en la
 mitad de los turnos y con trazas de ~85 caracteres de mediana: es exactamente
 el comportamiento que el LoRA no debe perder.
+
+**Selección para el v5:** de los 7.494 aceptados, el 92 % son aciertos de la base
+(su propia respuesta): entrenar con todos apenas movería el modelo. Se usan
+todas las correcciones (587) y 3 aciertos de la base por corrección y categoría
+como ancla (mínimo 150; 500 en `agent`, las conversaciones largas que sostienen
+el comportamiento de agente). Resultado: 2.883 ejemplos, 47 % con traza de
+razonamiento (la de la propia base, mediana 0 caracteres: decide no razonar en
+la mitad de los turnos). En `agent` la base solo falló 7 de ~1.600: sobre esas
+conversaciones ya hace lo correcto.
+
+**Incidentes de la generación:** los procesos lanzados desde la sesión morían
+en cada reinicio de la sesión (también con `setsid nohup`); se movieron a
+contenedores Docker propios. Esos contenedores, hechos con la imagen del api,
+heredaban sus etiquetas de compose y docker-agent tomó uno por el api (la
+construcción del dataset falló con «the api has no mount at /data/training»);
+arreglado en 0.181.3. Un contenedor aparte apagó cada nodo de generación al
+terminar su mitad.
 
 ## Pendiente
 
