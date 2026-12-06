@@ -162,6 +162,17 @@ class PreviewBody(BaseModel):
     count: int = Field(default=4, ge=1, le=6)
 
 
+def _caller_auth(request: Request) -> dict[str, str]:
+    """Las credenciales de quien pide la escucha previa (su clave o su sesión):
+    los clips se sintetizan con sus permisos, no con una identidad aparte."""
+    headers = {}
+    for name in ("authorization", "cookie"):
+        value = request.headers.get(name)
+        if value:
+            headers[name] = value
+    return headers
+
+
 @router.post("/training/wakeword/preview", summary="Listen to the wake word before training")
 async def preview(
     body: PreviewBody,
@@ -194,6 +205,7 @@ async def preview(
                 else None
             ),
             count=body.count,
+            auth_headers=_caller_auth(request),
         )
     except Exception as exc:  # noqa: BLE001
         raise _err(exc) from exc
@@ -478,7 +490,7 @@ async def create_job(
         The job, in status ``queued``.
     """
     try:
-        row = await _manager(request).create_job(body.model_dump(), user.user_id)
+        row = await _manager(request).create_job(body.model_dump(), user.user_id, owner=user)
     except Exception as exc:  # noqa: BLE001
         raise _err(exc) from exc
     return job_dict(row, public_base(request))
@@ -572,7 +584,7 @@ async def iterate_job(
     """
     try:
         row = await _manager(request).iterate_job(
-            job_id, body.model_dump(exclude_none=True), user.user_id
+            job_id, body.model_dump(exclude_none=True), user.user_id, owner=user
         )
     except Exception as exc:  # noqa: BLE001
         raise _err(exc) from exc

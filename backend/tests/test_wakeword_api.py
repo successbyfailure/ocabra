@@ -191,7 +191,6 @@ def test_recursos(setup, monkeypatch):
 
 def test_escucha_previa_sin_piper_da_409(setup, monkeypatch):
     app, manager = setup
-    manager._api_key = "sk-ocabra-x"
 
     class _Registry:
         async def list_enabled(self):
@@ -201,34 +200,47 @@ def test_escucha_previa_sin_piper_da_409(setup, monkeypatch):
     resp = TestClient(app).post(
         "/ocabra/training/wakeword/preview",
         json={"phrase": "oye cabra", "language": "es", "source": "piper", "count": 3},
+        headers={"Authorization": "Bearer sk-ocabra-usuario"},
     )
     assert resp.status_code == 409 and "Piper" in resp.json()["detail"]
     resp = TestClient(app).post(
         "/ocabra/training/wakeword/preview",
         json={"phrase": "oye cabra", "source": "clone", "engine": "no-existe"},
+        headers={"Authorization": "Bearer sk-ocabra-usuario"},
     )
     assert resp.status_code == 409
 
 
-async def test_escucha_previa_llama_a_la_api_con_la_clave_de_servicio(setup, monkeypatch):
+async def test_escucha_previa_usa_las_credenciales_de_quien_pregunta(setup, monkeypatch):
+    """Sin identidad de servicio: los clips se piden con la clave o la sesión
+    de quien escucha (sus permisos, sus estadísticas)."""
     app, manager = setup
-    manager._api_key = "sk-ocabra-servicio"
     sent: list = []
+    used: list = []
 
     async def fake_engines():
         return [{"model_id": "qwen3-tts-1.7b-base"}]
 
-    async def fake_synth(requests):
+    async def fake_synth(requests, auth_headers):
         sent.extend(requests)
+        used.append(auth_headers)
         return [{"label": label, "audio_b64": "AAA", "mime": "audio/wav"} for label, _ in requests]
 
     monkeypatch.setattr(manager, "clone_engines", fake_engines)
     monkeypatch.setattr(manager, "_synthesize", fake_synth)
     clips = await manager.preview(
-        phrase="oye cabra", language="es", source="clone", engine="qwen3-tts-1.7b-base", count=9
+        phrase="oye cabra",
+        language="es",
+        source="clone",
+        engine="qwen3-tts-1.7b-base",
+        count=9,
+        auth_headers={"authorization": "Bearer sk-ocabra-usuario"},
     )
     assert len(clips) == 6
     assert sent[0][1] == {"model": "qwen3-tts-1.7b-base", "input": "oye cabra", "language": "es"}
+    assert used == [{"authorization": "Bearer sk-ocabra-usuario"}]
+    with pytest.raises(Exception, match="credenciales"):
+        await manager.preview(phrase="x", language="es", source="clone", engine="qwen3-tts-1.7b-base")
 
 
 def test_nodo_zero_data_no_ofrece_palabras_de_activacion(monkeypatch):

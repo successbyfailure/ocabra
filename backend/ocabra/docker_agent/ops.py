@@ -562,7 +562,7 @@ _WAKEWORD_SCRIPT = ["/work/wakeword_train.py", "--job", "/work/job.json"]
 _WAKEWORD_KINDS = {
     # kind: (script and arguments inside the container, needs a GPU)
     # Sin GPU y en la red del api: voces clonadas y filtro STT por la API de
-    # oCabra (127.0.0.1:8000) con la clave de servicio ``ocabra-wakeword``.
+    # oCabra (127.0.0.1:8000) con la clave temporal del dueño del trabajo.
     "wakeword-prepare": ([*_WAKEWORD_SCRIPT, "--stop-after", "generating"], False),
     "wakeword-train": (_WAKEWORD_SCRIPT, True),
 }  # fmt: skip
@@ -669,7 +669,7 @@ def _wakeword_argv(
     Monta solo la carpeta del trabajo (``/work``) y la caché de recursos
     (``/cache/wakeword``). ``wakeword-prepare`` va sin GPU y en la red del api
     (``--network=container:<api>``) para hablar con ``127.0.0.1:8000``; la
-    clave de servicio va por entorno (``-e OCABRA_API_KEY`` sin valor), nunca
+    clave (temporal, del dueño del trabajo) va por entorno (``-e OCABRA_API_KEY`` sin valor), nunca
     en la línea de órdenes. ``wakeword-train`` recibe exactamente la GPU
     reservada y el tope de memoria de TensorFlow.
     """

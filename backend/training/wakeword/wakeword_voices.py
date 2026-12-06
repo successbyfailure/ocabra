@@ -2,8 +2,8 @@
 del usuario y filtro de inteligibilidad, a través de la API de oCabra.
 
 Lo usa ``wakeword_train.py`` en la etapa de preparación (contenedor con la red
-del api: ``OCABRA_API_URL`` + ``OCABRA_API_KEY`` de la identidad de servicio
-``ocabra-wakeword``). Ver ``docs/tasks/wakeword-training-plan.md``.
+del api: ``OCABRA_API_URL`` + ``OCABRA_API_KEY``, una clave temporal del
+usuario que encargó el trabajo). Ver ``docs/tasks/wakeword-training-plan.md``.
 
 Por qué clonar: con 6 voces Piper el modelo memoriza timbres y falla con
 locutores reales (30–67 % de aciertos en voces no vistas); clonando 129

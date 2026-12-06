@@ -134,10 +134,12 @@ Módulo hermano de los entrenamientos LoRA (no se mete en `TrainingJob`):
   ejecuciones por trabajo vía docker-agent `training.run`:
   - `kind=wakeword-prepare` (sin GPU, `--network=container:<api>`): recursos,
     Piper/LibriTTS, clones y filtro STT llamando a `127.0.0.1:8000` con la
-    clave de servicio `ocabra-wakeword` (usuario de servicio propio, clave solo
-    en memoria, rotada al arrancar; nunca la de benchmarks), muestras del
+    una clave temporal **del usuario que encarga el trabajo** (sus permisos,
+    sus estadísticas, su grupo si encargó con clave de grupo; caduca en 12 h
+    y se borra al acabar; decidido el 06/12 en lugar de un usuario de servicio
+    administrador; nunca la de benchmarks), muestras del
     usuario ya copiadas por el gestor a `samples/user/` y `samples/ambient/`.
-  - `kind=wakeword-train` (GPU, TF con tope de memoria ~4 GB, así que se
+  - `kind=wakeword-train` (GPU, TF con tope de memoria ~7 GB, así que se
     reserva solo eso con `lock_vram`, no la tarjeta entera): características,
     entrenamiento, exportación y **evaluación por fuente** (sintéticas no
     vistas, clones no vistos, grabaciones del usuario reservadas, casi

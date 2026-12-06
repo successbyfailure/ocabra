@@ -8,7 +8,7 @@ eventos (``@@ {...}``) y la forma de lanzar contenedores (docker-agent,
 
 - ``wakeword-prepare`` (sin GPU, en la red del api): recursos, voces Piper y
   LibriTTS, clones y filtro STT **a través de la API** (``127.0.0.1:8000``)
-  con la clave de servicio ``ocabra-wakeword``. El scheduler reparte la GPU
+  con una clave temporal del usuario que encargó el trabajo. El scheduler reparte la GPU
   entre los modelos de TTS/STT como con cualquier otra petición.
 - ``wakeword-train`` (una GPU): TensorFlow con tope de memoria
   (``wakeword_tf_memory_mb``), así que solo se reserva eso (+1 GB de margen)
@@ -21,9 +21,10 @@ el gestor los copia a la carpeta del trabajo antes de preparar. El resultado
 sirve sin auth en ``/wakewords/<id>/<token>/<slug>.json`` (ESPHome no manda
 cabeceras; el token de la ruta la hace no adivinable).
 
-La clave de servicio es **propia** (nunca la de benchmarks: su tráfico se
-captura y CLAUDE.md prohíbe extender la captura a otras claves), vive solo en
-memoria y se rota en cada arranque.
+La clave de la preparación es **del usuario que encargó el trabajo** (sus
+permisos y sus estadísticas; hereda el grupo si lo encargó con una clave de
+grupo), caduca en ``JOB_KEY_HOURS`` y se borra al acabar la preparación. Nunca
+la de benchmarks: su tráfico se captura y CLAUDE.md prohíbe extenderlo.
 """
 
 from __future__ import annotations
@@ -71,8 +72,12 @@ MAX_AMBIENT_SECONDS = 3600.0
 MAX_UPLOAD_BYTES = 1024 * 2**20
 MAX_ZIP_MEMBERS = 5000
 FFMPEG_TIMEOUT_S = 300
-SERVICE_USERNAME = "ocabra-wakeword"
-SERVICE_KEY_NAME = "ocabra-wakeword"
+# Usuario de servicio de la 0.183.x: ya no se usa (la clave es del dueño del
+# trabajo); se borra al arrancar si existe.
+LEGACY_SERVICE_USERNAME = "ocabra-wakeword"
+# Clave temporal del dueño del trabajo para la preparación (clones y filtro STT).
+JOB_KEY_PREFIX = "Entrenamiento de palabra"
+JOB_KEY_HOURS = 12
 API_URL = "http://127.0.0.1:8000"
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_]{0,80}$")
 SAMPLE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.wav$")
@@ -404,7 +409,6 @@ class WakewordManager:
         self._last_save: dict[uuid.UUID, float] = {}
         self._pending: dict[uuid.UUID, list[dict]] = {}
         self._set_locks: dict[uuid.UUID, asyncio.Lock] = {}
-        self._api_key: str | None = None
 
     # ── ciclo de vida ──
     async def start(self) -> None:
@@ -415,9 +419,10 @@ class WakewordManager:
                 parents=True, exist_ok=True
             )
         try:
-            self._api_key = await self._create_service_identity()
-        except Exception as exc:  # noqa: BLE001 — sin clave no hay clones ni filtro STT
-            logger.warning("wakeword_service_identity_failed", error=str(exc))
+            await self._drop_legacy_identity()
+            await self._revoke_job_keys()
+        except Exception as exc:  # noqa: BLE001 — limpieza; no impide arrancar
+            logger.warning("wakeword_key_cleanup_failed", error=str(exc))
         await self._recover()
         self._loop_task = asyncio.create_task(self._scheduler(), name="wakeword-scheduler")
 
@@ -431,45 +436,77 @@ class WakewordManager:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
 
-    @property
-    def api_key(self) -> str | None:
-        return self._api_key
-
-    async def _create_service_identity(self) -> str:
-        """Usuario de servicio ``ocabra-wakeword`` con una clave nueva en cada arranque.
-
-        ``system_admin`` para poder usar cualquier modelo de TTS/STT sin
-        depender de grupos. La clave solo vive en memoria; la anterior se borra.
-        """
+    async def _drop_legacy_identity(self) -> None:
+        """Borra el usuario de servicio ``ocabra-wakeword`` de la 0.183.x (y sus claves)."""
         import sqlalchemy as sa
 
-        from ocabra.core.auth_manager import generate_api_key, hash_password_async
-        from ocabra.db.auth import ApiKey, User, UserRole
+        from ocabra.db.auth import ApiKey, User
 
-        raw, key_hash, prefix = generate_api_key()
         async with AsyncSessionLocal() as session:
-            user = await session.scalar(select(User).where(User.username == SERVICE_USERNAME))
-            if user is None:
-                user = User(
-                    username=SERVICE_USERNAME,
-                    email=None,
-                    hashed_password=await hash_password_async(secrets.token_urlsafe(48)),
-                    role=UserRole.system_admin.value,
-                    is_active=True,
-                )
-                session.add(user)
-                await session.flush()
-            else:
-                user.is_active = True
-                user.role = UserRole.system_admin.value
-            await session.execute(
-                sa.delete(ApiKey).where(ApiKey.user_id == user.id, ApiKey.name == SERVICE_KEY_NAME)
+            user = await session.scalar(
+                select(User).where(User.username == LEGACY_SERVICE_USERNAME)
             )
+            if user is None:
+                return
+            await session.execute(sa.delete(ApiKey).where(ApiKey.user_id == user.id))
+            await session.delete(user)
+            await session.commit()
+            logger.info("wakeword_legacy_service_user_removed")
+
+    async def _mint_job_key(self, job: WakewordJob) -> tuple[str, uuid.UUID]:
+        """Clave temporal **del usuario que encargó el trabajo** para la preparación.
+
+        Las peticiones de clonación y STT pasan con sus permisos (grupos) y
+        cuentan a su nombre en las estadísticas. Si lo encargó con una clave
+        limitada a un grupo, esta hereda el grupo. Caduca en
+        ``JOB_KEY_HOURS`` y se borra al acabar la preparación.
+        """
+        from datetime import timedelta
+
+        from ocabra.core.auth_manager import generate_api_key
+        from ocabra.db.auth import ApiKey
+
+        if job.created_by is None:
+            raise WakewordError("El trabajo no tiene dueño: no se puede llamar a la API en su nombre")
+        owner = (job.config or {}).get("_owner") or {}
+        group = owner.get("key_group_id")
+        raw, key_hash, prefix = generate_api_key()
+        key_id = uuid.uuid4()
+        async with AsyncSessionLocal() as session:
             session.add(
-                ApiKey(user_id=user.id, name=SERVICE_KEY_NAME, key_hash=key_hash, key_prefix=prefix)
+                ApiKey(
+                    id=key_id,
+                    user_id=job.created_by,
+                    name=f"{JOB_KEY_PREFIX} «{job.wake_word}» (temporal)"[:200],
+                    key_hash=key_hash,
+                    key_prefix=prefix,
+                    expires_at=datetime.now(UTC) + timedelta(hours=JOB_KEY_HOURS),
+                    group_id=uuid.UUID(group) if group else None,
+                )
             )
             await session.commit()
-        return raw
+        return raw, key_id
+
+    async def _revoke_key(self, key_id: uuid.UUID) -> None:
+        import sqlalchemy as sa
+
+        from ocabra.db.auth import ApiKey
+
+        async with AsyncSessionLocal() as session:
+            await session.execute(sa.delete(ApiKey).where(ApiKey.id == key_id))
+            await session.commit()
+
+    async def _revoke_job_keys(self) -> None:
+        """Las claves temporales que quedaron de una preparación cortada por un reinicio."""
+        import sqlalchemy as sa
+
+        from ocabra.db.auth import ApiKey
+
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                sa.delete(ApiKey).where(ApiKey.name.like(f"{JOB_KEY_PREFIX} %(temporal)"))
+            )
+            await session.commit()
 
     async def _recover(self) -> None:
         """Lo que estaba en marcha murió con la api."""
@@ -544,10 +581,13 @@ class WakewordManager:
         engine: str | None = None,
         reference: dict[str, str] | None = None,
         count: int = 4,
+        auth_headers: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Unos pocos clips con la frase, sintetizados por la API de oCabra."""
-        if not self._api_key:
-            raise WakewordError("No hay clave de servicio para llamar a la API", 503)
+        """Unos pocos clips con la frase, sintetizados por la API de oCabra con
+        las credenciales de quien pregunta (``auth_headers``: su Authorization
+        o su cookie de sesión)."""
+        if not auth_headers:
+            raise WakewordError("Sin credenciales para llamar a la API", 401)
         count = max(1, min(int(count), 6))
         requests: list[tuple[str, dict[str, Any]]] = []
         if source in ("clone", "engine"):
@@ -596,16 +636,18 @@ class WakewordManager:
             )
         else:
             raise WakewordError(f"Fuente desconocida: {source}")
-        return await self._synthesize(requests)
+        return await self._synthesize(requests, auth_headers)
 
-    async def _synthesize(self, requests: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    async def _synthesize(
+        self, requests: list[tuple[str, dict[str, Any]]], auth_headers: dict[str, str]
+    ) -> list[dict[str, Any]]:
         import httpx
 
         clips: list[dict[str, Any]] = []
         async with httpx.AsyncClient(
             base_url=API_URL,
             timeout=httpx.Timeout(300.0, connect=10.0),
-            headers={"Authorization": f"Bearer {self._api_key}"},
+            headers=auth_headers,
         ) as client:
             for label, body in requests:
                 try:
@@ -830,11 +872,20 @@ class WakewordManager:
                     )
 
     async def create_job(
-        self, data: dict[str, Any], user_id: uuid.UUID | None, parent_id: uuid.UUID | None = None
+        self,
+        data: dict[str, Any],
+        user_id: uuid.UUID | None,
+        parent_id: uuid.UUID | None = None,
+        owner: Any = None,
     ) -> WakewordJob:
         config = dict(data.get("config") or {})
+        config.pop("_owner", None)
         await self._check_gpu(data.get("gpu"))
         await self._check_sets(config)
+        if owner is not None:
+            await self._check_engine_access(config, owner)
+            if getattr(owner, "key_group_id", None):
+                config["_owner"] = {"key_group_id": str(owner.key_group_id)}
         async with AsyncSessionLocal() as session:
             job = WakewordJob(
                 name=data.get("name") or data["wake_word"],
@@ -852,8 +903,29 @@ class WakewordManager:
         self._wake.set()
         return job
 
+    async def _check_engine_access(self, config: dict[str, Any], owner: Any) -> None:
+        """Los clones se piden con la clave del dueño: si no puede usar un
+        motor, mejor saberlo al encargar que a mitad de la preparación."""
+        clones = (config.get("sources") or {}).get("clones") or {}
+        if not clones.get("enabled"):
+            return
+        bases = {p.profile_id: p.base_model_id for p, _b, _s in await self._profiles()}
+        denied = [
+            engine
+            for engine in clones.get("engines") or []
+            if not owner.can_access_model(engine, bases.get(engine))
+        ]
+        if denied:
+            raise WakewordError(
+                "No tienes acceso a estos motores de clonación: " + ", ".join(denied), 403
+            )
+
     async def iterate_job(
-        self, job_id: uuid.UUID, changes: dict[str, Any], user_id: uuid.UUID | None
+        self,
+        job_id: uuid.UUID,
+        changes: dict[str, Any],
+        user_id: uuid.UUID | None,
+        owner: Any = None,
     ) -> WakewordJob:
         """Trabajo nuevo con la configuración de otro y los cambios mezclados encima."""
         parent = await self.get_job(job_id)
@@ -864,7 +936,7 @@ class WakewordManager:
             "gpu": changes["gpu"] if changes.get("gpu") is not None else parent.gpu,
             "config": deep_merge(dict(parent.config or {}), dict(changes.get("config") or {})),
         }
-        return await self.create_job(data, user_id, parent_id=parent.id)
+        return await self.create_job(data, user_id, parent_id=parent.id, owner=owner)
 
     async def cancel_job(self, job_id: uuid.UUID) -> WakewordJob:
         async with AsyncSessionLocal() as session:
@@ -1087,10 +1159,12 @@ class WakewordManager:
             locked = False
             try:
                 folder = await self.prepare_folder(job)
-                if not self._api_key:
-                    raise WakewordError("No hay clave de servicio para llamar a la API")
                 await self._set(job_id, phase="assets")
-                code = await self._stream(job_id, folder, "wakeword-prepare", api_key=self._api_key)
+                api_key, key_id = await self._mint_job_key(job)
+                try:
+                    code = await self._stream(job_id, folder, "wakeword-prepare", api_key=api_key)
+                finally:
+                    await self._revoke_key(key_id)
                 if code != 0:
                     await self._finalize(job_id, ok=False, error=self._failure(folder, code))
                     return
