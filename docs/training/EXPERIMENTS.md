@@ -33,6 +33,10 @@ que costó y lo que se aprendió. Complementa a `docs/tasks/training-plan.md`
 | 05/12 | Final 1d2f4e10 | lo mismo, con `enforce: ["reasoning_effort"]` (0.178.0) | pod 3090 | razonamiento apagado aunque el cliente lo pida | ver «Resultado sin razonamiento» | ~0,85 $ |
 | 05/12 | 680dda39 | 12b, v3-15k | H100 NVL pod | — | cancelado: 1 h 50 min mudo tras el tamaño de batch (tokenizar con varios procesos tras usar CUDA); arreglado en 0.178.2 | ~4,8 $ |
 | 05/12 | ded91bf0 | 12b, **v3-15k** (73,8 % con razonamiento, 24 % no llamar) | H100 NVL **SECURE** (la comunitaria no tenía H100/H200/A100) | bf16 sin GC, batch 1×8, LR 1e-4, 1200 pasos, historial «pensando» enmascarado | 4,7 s/paso (13,6k tokens/paso); eval_loss 0,681 → **0,579**; prueba tras entrenar **8/8 en los dos modos**; servido sin 500 | 6,10 $ |
+| 06/12 | fb19f768 | 12b, **v4-agent** (14.950: +3.500 conversaciones de agente de Nemotron-Agentic-v2, 11,7 % no llamar, 80 % razonamiento) | H100 NVL SECURE | bf16 + GC, 8192 tokens, **batch auto = 8** | **21,8 s/paso** (850 tok/s): el relleno de un batch de 8 con longitudes de 400 a 8.000 tokens procesaba ~64k tokens para entrenar 18,5k; cancelado | ~1,3 $ |
+| 06/12 | 395e4b16 | 12b, v4-agent | H100 NVL SECURE | igual pero **batch 1 × acumulación 8**, LR 5e-5, 800 pasos | 9,2 s/paso (~2.000 tok/s); eval_loss 0,595 → **0,538**; prueba 8/8; servido sin 500 y sin rechazar el cálculo | 5,35 $ |
+| 06/12 | Final 56039078 | LoRA v4 | pod 3090 | — | fuentes 78 % (v3 44 %, base 89 %); Corrala 67 %; **Fulcrum 0/5** (ver «Por qué los LoRA no terminan Fulcrum») | ~1 $ |
+| 06/12 | distill-1/2 | autodestilación para el v5: 8.000 prompts del v4 | 2 nodos 3090 (0,22 $/h) | gemma4:12b, 8 en paralelo, 192k de contexto | prueba con 60: la base acierta sola 53 (88 %); racionaliza 3, referencia sin razonar 3, descarta 1 | ~1,5 $ (est.) |
 | 05/12 | Final 91ddcb06 | base gemma4:12b y v3 (con razonamiento por defecto) | pod 3090, llamacpp_mks e9632e1 | — | ver «Resultado del v3»: BFCL +3,6 pero Fulcrum 5/5 → 0/5 completas y fuentes −44 | ~2 $ |
 
 ## Medidas útiles
@@ -243,6 +247,38 @@ Lo aprendido, aplicado (0.177.0):
   de menos, JSON roto. Sin `smoke.ok` no se lanza Final.
 - Entrenar con bf16 sin GC y batch automático en H100, LR 1e-4 (la mitad), y
   ~1200 pasos.
+
+## v4 y v5
+
+**v4 (conversaciones de agente largas, menos rechazos):** arregla el
+sobre-rechazo (fuentes 44 → 78 %) pero Fulcrum sigue en 0/5 y Corrala baja a
+67 %. Meter más datos públicos de agente no corrige la causa: el estilo de
+razonamiento aprendido de otros modelos (sección anterior).
+
+**Lecciones nuevas:**
+
+- **Batch automático y relleno:** la sonda elige el mayor batch que *cabe*,
+  pero con longitudes muy dispares (agente 5–8k, resto 0,4–2k tokens) un batch
+  de 8 se rellena hasta el más largo y va 2,4× más lento que batch 1 ×
+  acumulación 8. Pendiente: que el batch automático tenga en cuenta la
+  dispersión de longitudes (o usar packing / padding-free).
+- **Cuota de razonamiento:** una fuente que trae razonamiento en todas las filas
+  dejaba la categoría corta (2.625 de 3.500) porque el 25 % «sin razonamiento»
+  no tenía de dónde salir; arreglado en 0.179.1 (rellena en los dos sentidos).
+- **La nube comunitaria de RunPod** no tuvo H100/H200/A100 en toda la noche; la
+  segura (3,19 $/h la H100 NVL) sí.
+
+**v5: autodestilación** (`backend/training/self_distill.py`, 0.181.0). En vez
+de entrenar con las respuestas de otros modelos, el último turno de cada
+ejemplo lo escribe gemma4:12b servida por oCabra (mismo muestreo que en
+producción): si acierta, se queda su respuesta con su razonamiento (o sin él si
+decidió no razonar); si falla, se le da una nota interna con la acción correcta,
+razona hacia ella y se queda ese razonamiento con la respuesta de referencia
+(se descarta si menciona la nota); un 20 % se pide sin razonar y, si falla, va
+la referencia sin razonamiento. Cada ejemplo lleva `thinking` para entrenarse
+en el modo en que se generó. En la prueba de 60, la base razonaba solo en la
+mitad de los turnos y con trazas de ~85 caracteres de mediana: es exactamente
+el comportamiento que el LoRA no debe perder.
 
 ## Pendiente
 
