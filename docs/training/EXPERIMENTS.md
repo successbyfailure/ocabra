@@ -306,10 +306,11 @@ comprobado con el tokenizador real; el v6 es el v5 con ese arreglo.
 |---|---|---|---|
 | BFCL non-live | 79,5 | **87,9** | 86,6 |
 | Capacidades | 94,4 % | **96,3 %** | **96,3 %** |
+| Documentos | 100 % | 100 % | 100 % |
+| IFEval strict prompt | 93,5 | **93,7** | 92,1 |
 | Fuentes | **89 %** | 83 % | 78 % |
+| Corrala glados_routing | **81 %** | 71 % | 47,6 % |
 | Fulcrum completas | **5/5** (2 válidas) | 3/5 | 1/5 |
-
-(IFEval y Corrala, pendientes al escribir esto.)
 
 **Lo que cambió el arreglo:** tras un resultado de herramienta el v6 ya no razona
 (0 de 166 turnos de Fulcrum, como la base; el v5, 138 de 138), y bajaron los
