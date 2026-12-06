@@ -37,7 +37,10 @@ que costó y lo que se aprendió. Complementa a `docs/tasks/training-plan.md`
 | 06/12 | 395e4b16 | 12b, v4-agent | H100 NVL SECURE | igual pero **batch 1 × acumulación 8**, LR 5e-5, 800 pasos | 9,2 s/paso (~2.000 tok/s); eval_loss 0,595 → **0,538**; prueba 8/8; servido sin 500 y sin rechazar el cálculo | 5,35 $ |
 | 06/12 | Final 56039078 | LoRA v4 | pod RTX 5090 (0,69 $/h; la batería acepta 3090/A6000/4090/5090) | — | ver «Resultado del v4» | ~2,7 $ |
 | 06/12 | distill-1/2 | autodestilación para el v5: 8.000 prompts del v4 | 2 nodos 3090 (0,22 $/h) | gemma4:12b, 8 en paralelo, 192k de contexto | 7.494 aceptados: la base acierta sola el ~92 %; 587 correcciones (331 razonamiento guiado, 248 referencia sin razonar); ~6 % descartados (la traza mencionaba la nota o ni con ella acertaba) | ~1,3 $ |
-| 06/12 | 080ddc0b | 12b, **v5-selfdistill** (2.825: las 587 correcciones + 3 aciertos de la base por corrección, 500 de agent) | H100 NVL SECURE | bf16 + GC, 8192, batch 1×8, LR 1e-4, 1 época (~353 pasos) | en curso | — |
+| 06/12 | 080ddc0b | 12b, **v5-selfdistill** (2.825: las 587 correcciones + 3 aciertos de la base por corrección, 500 de agent) | H100 NVL SECURE | bf16 + GC, 8192, batch 1×8, LR 1e-4, 1 época (354 pasos, 4,8 s/paso) | eval_loss 0,295; prueba 8/8; razonamiento corto (160–840) | 2,08 $ |
+| 06/12 | Final 56250326 | LoRA v5 | pod 3090 (0,22 $/h) | — | ver «Resultado del v5» | ~1,5 $ |
+| 06/12 | c5c79de9 | 12b, **v6** = v5 + bloque de pensamiento vacío tras cada resultado de herramienta (0.181.4) | H100 NVL COMMUNITY (2,59 $/h) | igual que el v5 | eval_loss 0,298; prueba 7/8 (un caso sin razonar, puntual); servido: tras herramienta razona 1/3 (base 0/3, v5 3/3) | 1,68 $ |
+| 06/12 | Final edd8a828 | LoRA v6 | pod 3090 | — | en curso | — |
 | 05/12 | Final 91ddcb06 | base gemma4:12b y v3 (con razonamiento por defecto) | pod 3090, llamacpp_mks e9632e1 | — | ver «Resultado del v3»: BFCL +3,6 pero Fulcrum 5/5 → 0/5 completas y fuentes −44 | ~2 $ |
 
 ## Medidas útiles
@@ -265,6 +268,37 @@ Lo aprendido, aplicado (0.177.0):
 El v4 recupera fuentes y gana irrelevancia, pero pierde el paralelo del v3
 (LR la mitad, menos pasos y un 23 % de conversaciones de agente sin llamadas en
 paralelo) y sigue sin terminar Fulcrum.
+
+## Resultado del v5 (Final 56250326; base y v3 de 91ddcb06, v4 de 56039078)
+
+| Suite | Base | v3 | v4 | v5 |
+|---|---|---|---|---|
+| BFCL non-live | 79,5 | 83,1 | 78,7 | **87,9** |
+| · simple | 93,2 | 90,8 | 93,2 | **94,2** |
+| · paralelo | 72,0 | 86,0 | 72,0 | **91,0** |
+| · paralelo múltiple | 78,0 | 83,5 | 78,0 | **90,5** |
+| · irrelevancia | 71,2 | 82,1 | **83,8** | 75,4 |
+| Capacidades | 94,4 % | **96,3 %** | 92,6 % | **96,3 %** |
+| IFEval strict prompt | 93,5 | 88,9 | 89,6 | **93,7** |
+| Fuentes | **89 %** | 44 % | 78 % | 83 % |
+| Corrala glados_routing | **81 %** | 76 % | 67 % | 71 % |
+| Fulcrum completas | **5/5** (2 válidas) | 0/5 | 0/5 | 3/5 |
+
+**La autodestilación funciona:** con 587 correcciones ancladas en el estilo de la
+propia base se gana más en llamadas (todas las categorías de BFCL, sin perder
+las simples) que con 15.000 ejemplos de otros modelos, y por primera vez no se
+pierde nada general (IFEval y capacidades iguales o mejores). Lo que queda por
+debajo de la base son las tareas de agente.
+
+**Por qué (capturas de Fulcrum del v5):** tras un resultado de herramienta la
+base no razona nunca (0 de 37 turnos) y el v5 razonaba siempre (138 de 138,
+mediana 2.848 caracteres), con 18–62 `check_agent` por repetición. Causa: al
+servir, la plantilla de Gemma 4 deja el prompt en `<|channel>thought\n` tras un
+resultado de herramienta, pero el texto de entrenamiento pasaba directamente a
+la respuesta cuando la base no había razonado; el LoRA nunca aprendió a cerrar
+ese bloque y lo rellenaba. Afecta a todos los LoRA desde el v1. Arreglado en
+0.181.4 (`open_thought_after_tools` + se entrena solo el cierre `<channel|>`),
+comprobado con el tokenizador real; el v6 es el v5 con ese arreglo.
 
 ## v4 y v5
 
