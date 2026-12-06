@@ -16,6 +16,26 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.183.3 — 2026-12-06
+
+- **Palabras de activación:** la preparación llama a la API con una clave
+  temporal del usuario que encarga el trabajo (sus permisos de modelos; las
+  peticiones cuentan a su nombre). Caduca en 12 h y se borra al acabar. Si
+  eliges un motor de clonación al que no tienes acceso, el trabajo se rechaza
+  al encargarlo (403) en vez de fallar a mitad. Desaparece el usuario de
+  servicio `ocabra-wakeword` de la 0.183.0.
+- **Palabras de activación:** en un nodo en modo `zero_data` no están
+  disponibles: todas sus rutas responden 403 `zero_data_mode`, igual que
+  batches y `/v1/files`.
+- **Palabras de activación, arreglos:** los clones fallaban en masa cuando los
+  dos motores no cabían a la vez en la GPU (ahora se generan por motor y se
+  reintentan) o cuando la referencia no traía texto (Qwen3-TTS lo exige: ahora
+  se transcribe). Además, la prueba y las casi palabras escalan con las
+  muestras pedidas, el tope de memoria de TensorFlow sube a 7 GB y el filtro
+  STT acepta la «d» relajada entre vocales («Glaos» por «Glados»).
+- **TTS, Qwen3-TTS:** la clonación sin `reference_text` usa solo el timbre de
+  la referencia. Antes devolvía 400 («ref_text is required»).
+
 ## 0.183.2 — 2026-12-06
 
 - **Palabras de activación:** al subir varias tomas a la vez con el campo
