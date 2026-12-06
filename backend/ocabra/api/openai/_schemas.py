@@ -198,6 +198,19 @@ class SpeechRequest(BaseModel):
     instruct: str | None = Field(
         None, description="Instruccion de estilo (ej: 'Speak calmly and slowly')"
     )
+    exaggeration: float | None = Field(
+        None, description="Chatterbox: expresividad (0.25-2, por defecto 0.5)"
+    )
+    cfg_weight: float | None = Field(
+        None, description="Chatterbox: peso de la guia (0-1, por defecto 0.5; bajo = mas lento)"
+    )
+    temperature: float | None = Field(
+        None, description="Chatterbox: temperatura de muestreo (por defecto 0.8)"
+    )
+    max_new_tokens: int | None = Field(
+        None,
+        description="Qwen3-TTS: tope de pasos (12 por segundo); por defecto segun la longitud del texto",
+    )
 
     model_config = {
         "json_schema_extra": {

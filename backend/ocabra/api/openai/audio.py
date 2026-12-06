@@ -879,6 +879,12 @@ async def speech(
             payload["speaker"] = speaker
         if instruct:
             payload["instruct"] = instruct
+        # Controles propios de cada motor: Chatterbox (exaggeration, cfg_weight,
+        # temperature) y Qwen3-TTS (max_new_tokens). El worker que no los
+        # conoce los ignora.
+        for key in ("exaggeration", "cfg_weight", "temperature", "max_new_tokens"):
+            if merged_body.get(key) is not None:
+                payload[key] = merged_body[key]
 
         tts_headers = await ocabra_response_headers(
             request, model_manager, worker_key, profile.base_model_id

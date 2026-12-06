@@ -6,6 +6,7 @@ Uses FastAPI TestClient with mocked ModelManager and WorkerPool.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -439,6 +440,38 @@ class TestOpenAITTSStreamingErrors:
         assert response.content == b"fake-mp3-bytes"
         sent_request = send.await_args.args[0]
         assert b'"input":"Hello through alias"' in sent_request.content
+
+    def test_engine_controls_are_forwarded_to_the_worker(self):
+        """Chatterbox (exaggeration, cfg_weight, temperature) y Qwen3-TTS
+        (max_new_tokens) reciben sus controles; los ausentes no se mandan."""
+        app = _make_tts_app()
+        client = TestClient(app)
+        upstream = httpx.Response(
+            200,
+            content=b"fake-mp3-bytes",
+            headers={"content-type": "audio/mpeg"},
+            request=httpx.Request("POST", "http://worker/synthesize/stream"),
+        )
+        send = AsyncMock(return_value=upstream)
+
+        with patch.object(httpx.AsyncClient, "send", new=send):
+            response = client.post(
+                "/v1/audio/speech",
+                json={
+                    "model": "piper/test-voice",
+                    "input": "oye cabra",
+                    "response_format": "mp3",
+                    "exaggeration": 0.7,
+                    "max_new_tokens": 60,
+                },
+            )
+
+        assert response.status_code == 200
+        body = json.loads(send.await_args.args[0].content)
+        assert body["exaggeration"] == 0.7
+        assert body["max_new_tokens"] == 60
+        assert "cfg_weight" not in body
+        assert "temperature" not in body
 
 
 class TestOpenAITTSWorkerAndFederationErrors:

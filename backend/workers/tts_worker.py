@@ -276,7 +276,12 @@ def _synthesize_qwen(
     reference_text: str | None,
     speaker: str | None,
     instruct: str | None,
+    max_new_tokens: int | None = None,
 ) -> bytes:
+    # Sin tope, alguna generación no emite el fin y sigue hasta el máximo del
+    # modelo (minutos de audio y OOM; visto al clonar frases cortas el 06/12).
+    # A 12 Hz, ~2 pasos por carácter más 3 s de margen sobra para hablar.
+    gen_kwargs = {"max_new_tokens": max_new_tokens or max(48, 2 * len(text) + 36)}
     if rt.qwen_type == "custom_voice":
         resolved_speaker = speaker or OPENAI_TO_CUSTOMVOICE.get(voice, "Ryan")
         wavs, sr = rt.qwen_model.generate_custom_voice(
@@ -284,6 +289,7 @@ def _synthesize_qwen(
             speaker=resolved_speaker,
             language=language or "Auto",
             instruct=instruct or None,
+            **gen_kwargs,
         )
     elif rt.qwen_type == "base":
         if not reference_audio:
@@ -300,6 +306,7 @@ def _synthesize_qwen(
                     language=language or "Auto",
                     ref_audio=ref_path,
                     ref_text=reference_text or None,
+                    **gen_kwargs,
                 )
             finally:
                 try:
@@ -375,6 +382,7 @@ def _synthesize(
     reference_text: str | None,
     speaker: str | None,
     instruct: str | None,
+    max_new_tokens: int | None = None,
 ) -> bytes:
     import logging
     log = logging.getLogger(__name__)
@@ -384,6 +392,7 @@ def _synthesize(
             return _synthesize_qwen(
                 rt, text, voice, speed, language,
                 reference_audio, reference_text, speaker, instruct,
+                max_new_tokens,
             )
         elif rt.family == "kokoro":
             return _synthesize_kokoro(rt, text, voice, speed)
@@ -412,6 +421,7 @@ class SynthesizeRequest(BaseModel):
     # CustomVoice model
     speaker: str | None = None           # explicit speaker name (overrides voice mapping)
     instruct: str | None = None          # style instruction
+    max_new_tokens: int | None = None    # tope de pasos (Qwen3-TTS); por defecto según el texto
 
 
 def create_app(model_id: str, gpu_indices: list[int]) -> FastAPI:
@@ -556,6 +566,7 @@ def create_app(model_id: str, gpu_indices: list[int]) -> FastAPI:
                 body.reference_text,
                 body.speaker,
                 body.instruct,
+                body.max_new_tokens,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -602,6 +613,7 @@ def create_app(model_id: str, gpu_indices: list[int]) -> FastAPI:
                     body.reference_text,
                     body.speaker,
                     body.instruct,
+                body.max_new_tokens,
                 )
                 if not wav_bytes:
                     continue

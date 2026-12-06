@@ -127,6 +127,28 @@ def _is_turbo(model_id: str) -> bool:
     return "turbo" in model_id.lower()
 
 
+def _is_multilingual(model_id: str) -> bool:
+    """El modelo multilingüe (23 idiomas) vive en el mismo repo que el inglés;
+    se elige por el id del modelo de oCabra (``…multilingual…`` o ``…mtl…``)."""
+    lowered = model_id.lower()
+    return "multilingual" in lowered or "mtl" in lowered
+
+
+# Nombres que manda el cliente (o Qwen3-TTS) → código que espera Chatterbox.
+_LANGUAGE_NAMES = {
+    "english": "en", "spanish": "es", "french": "fr", "german": "de", "italian": "it",
+    "portuguese": "pt", "russian": "ru", "chinese": "zh", "japanese": "ja", "korean": "ko",
+    "arabic": "ar", "dutch": "nl", "polish": "pl", "turkish": "tr", "hindi": "hi",
+}  # fmt: skip
+
+
+def _language_code(language: str | None) -> str:
+    value = (language or "").strip().lower()
+    if not value or value == "auto":
+        return "en"
+    return _LANGUAGE_NAMES.get(value, value.split("-")[0].split("_")[0])
+
+
 def _patch_perth_watermarker() -> None:
     """Replace missing PerthImplicitWatermarker with DummyWatermarker.
 
@@ -152,7 +174,11 @@ def _load_chatterbox(model_id: str, device: str) -> tuple[Any, int, bool]:
 
     is_turbo = _is_turbo(model_id)
 
-    if is_turbo:
+    if _is_multilingual(model_id):
+        from chatterbox.mtl_tts import ChatterboxMultilingualTTS  # type: ignore[import]
+
+        model = ChatterboxMultilingualTTS.from_pretrained(device=device)
+    elif is_turbo:
         from chatterbox.tts_turbo import ChatterboxTurboTTS  # type: ignore[import]
 
         model = ChatterboxTurboTTS.from_pretrained(device=device)
@@ -278,8 +304,10 @@ def _synthesize(
     text: str,
     voice_ref: str | None = None,
     reference_audio: str | None = None,
-    exaggeration: float = 0.5,
-    cfg_weight: float = 0.5,
+    exaggeration: float | None = None,
+    cfg_weight: float | None = None,
+    temperature: float | None = None,
+    language: str | None = None,
 ) -> bytes:
     """Synthesize text using the loaded Chatterbox model."""
     import torch
@@ -287,6 +315,17 @@ def _synthesize(
     kwargs: dict[str, Any] = {
         "text": text,
     }
+    # Antes se aceptaban y no llegaban al modelo. El turbo no los admite.
+    if not rt.is_turbo:
+        for key, value in (
+            ("exaggeration", exaggeration),
+            ("cfg_weight", cfg_weight),
+            ("temperature", temperature),
+        ):
+            if value is not None:
+                kwargs[key] = float(value)
+    if _is_multilingual(rt.model_id):
+        kwargs["language_id"] = _language_code(language)
 
     # Voice cloning via reference audio (file path or base64)
     resolved_ref = _resolve_voice_ref(voice_ref, reference_audio)
@@ -324,6 +363,9 @@ class SynthesizeRequest(BaseModel):
     voice_ref: str | None = None  # path to reference audio for voice cloning
     reference_audio: str | None = None  # base64-encoded reference audio (OpenAI-compat)
     reference_text: str | None = None  # transcript of reference audio (unused but accepted)
+    exaggeration: float | None = None
+    cfg_weight: float | None = None
+    temperature: float | None = None
 
     @property
     def resolved_text(self) -> str:
@@ -432,6 +474,10 @@ def create_app(model_id: str, gpu_indices: list[int]) -> FastAPI:
                 body.resolved_text,
                 body.voice_ref,
                 body.reference_audio,
+                body.exaggeration,
+                body.cfg_weight,
+                body.temperature,
+                body.language,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -471,6 +517,10 @@ def create_app(model_id: str, gpu_indices: list[int]) -> FastAPI:
                     sentence,
                     body.voice_ref,
                     body.reference_audio,
+                    body.exaggeration,
+                    body.cfg_weight,
+                    body.temperature,
+                    body.language,
                 )
                 if not wav_bytes:
                     continue
