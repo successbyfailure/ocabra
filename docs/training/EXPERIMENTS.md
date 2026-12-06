@@ -40,7 +40,7 @@ que costó y lo que se aprendió. Complementa a `docs/tasks/training-plan.md`
 | 06/12 | 080ddc0b | 12b, **v5-selfdistill** (2.825: las 587 correcciones + 3 aciertos de la base por corrección, 500 de agent) | H100 NVL SECURE | bf16 + GC, 8192, batch 1×8, LR 1e-4, 1 época (354 pasos, 4,8 s/paso) | eval_loss 0,295; prueba 8/8; razonamiento corto (160–840) | 2,08 $ |
 | 06/12 | Final 56250326 | LoRA v5 | pod 3090 (0,22 $/h) | — | ver «Resultado del v5» | ~1,5 $ |
 | 06/12 | c5c79de9 | 12b, **v6** = v5 + bloque de pensamiento vacío tras cada resultado de herramienta (0.181.4) | H100 NVL COMMUNITY (2,59 $/h) | igual que el v5 | eval_loss 0,298; prueba 7/8 (un caso sin razonar, puntual); servido: tras herramienta razona 1/3 (base 0/3, v5 3/3) | 1,68 $ |
-| 06/12 | Final edd8a828 | LoRA v6 | pod 3090 | — | en curso | — |
+| 06/12 | Final edd8a828 | LoRA v6 | pod 3090 | — | ver «Resultado del v6» (tres reinicios del api por despliegues de otra sesión; las suites se reanudaron) | ~1,5 $ |
 | 05/12 | Final 91ddcb06 | base gemma4:12b y v3 (con razonamiento por defecto) | pod 3090, llamacpp_mks e9632e1 | — | ver «Resultado del v3»: BFCL +3,6 pero Fulcrum 5/5 → 0/5 completas y fuentes −44 | ~2 $ |
 
 ## Medidas útiles
@@ -299,6 +299,36 @@ la respuesta cuando la base no había razonado; el LoRA nunca aprendió a cerrar
 ese bloque y lo rellenaba. Afecta a todos los LoRA desde el v1. Arreglado en
 0.181.4 (`open_thought_after_tools` + se entrena solo el cierre `<channel|>`),
 comprobado con el tokenizador real; el v6 es el v5 con ese arreglo.
+
+## Resultado del v6 (Final edd8a828)
+
+| Suite | Base | v5 | v6 |
+|---|---|---|---|
+| BFCL non-live | 79,5 | **87,9** | 86,6 |
+| Capacidades | 94,4 % | **96,3 %** | **96,3 %** |
+| Fuentes | **89 %** | 83 % | 78 % |
+| Fulcrum completas | **5/5** (2 válidas) | 3/5 | 1/5 |
+
+(IFEval y Corrala, pendientes al escribir esto.)
+
+**Lo que cambió el arreglo:** tras un resultado de herramienta el v6 ya no razona
+(0 de 166 turnos de Fulcrum, como la base; el v5, 138 de 138), y bajaron los
+`check_agent` (5–16 por repetición, v5 18–62) y los mensajes repetidos. **Pero**
+dejó de razonar también ante los avisos de Fulcrum (18 de 52, mediana 0; la base
+razona en 18 de 33 con ~1.000 caracteres), que es donde decide en qué fase está
+cada run: recibe «la sesión X ha terminado» (fase 1), comprueba con
+`docker compose ps`/`curl`, declara «FASE 3 TERMINADA» y lanza la siguiente run,
+saltándose las fases 2 y 3 (0 `send_to_agent` en 2 de 5 repeticiones). En BFCL,
+en cambio, razona más que el v5 (mediana 399 tokens de salida frente a 124;
+máximo 16.730).
+
+**Conclusión:** con un LoRA tan pequeño, *cuándo* razona el modelo decide
+Fulcrum, y es muy sensible a cómo se pinta el texto de entrenamiento. El v5 es
+el mejor LoRA (mejor que la base en llamadas y capacidades, igual en IFEval,
+por debajo en tareas de agente). Para la próxima: en vez de cerrar el bloque
+vacío en todos los turnos tras herramienta, dejar que la base decida también
+ahí (generar esos turnos con el prompt abierto como al servir y conservar su
+traza, vacía o no), y vigilar el razonamiento ante avisos/mensajes del sistema.
 
 ## v4 y v5
 
