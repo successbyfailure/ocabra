@@ -186,6 +186,31 @@ def build_job_file(job: TrainingJob) -> dict[str, Any]:
 # ── Gestor ───────────────────────────────────────────────────────────────────
 
 
+def copy_local_inputs(recipe: dict, inputs: Path, folder: Path) -> list[str]:
+    """Copia a ``<dataset>/input/`` los ficheros que piden las fuentes ``local``.
+
+    El contenedor que construye solo ve la carpeta del dataset (y se borra en
+    cada construcción), así que los ficheros propios (p. ej. la salida de
+    ``self_distill.py``) se dejan en ``<training>/inputs/`` y se copian aquí.
+    ``loader.file`` tiene que ser ``input/<nombre>``.
+    """
+    copied: list[str] = []
+    for source in recipe.get("sources") or []:
+        loader = source.get("loader") or {}
+        if loader.get("type") != "local":
+            continue
+        rel = Path(str(loader.get("file") or ""))
+        if len(rel.parts) != 2 or rel.parts[0] != "input" or rel.name in ("", ".", ".."):
+            raise TrainingError(f"Fuente local no válida: {rel} (usa input/<fichero>)")
+        src = inputs / rel.name
+        if not src.is_file():
+            raise TrainingError(f"Falta el fichero de entrada {src}", 409)
+        (folder / "input").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, folder / "input" / rel.name)
+        copied.append(rel.name)
+    return copied
+
+
 # Un pod entrenando manda algo al menos cada pocos minutos (progreso cada
 # ``logging_steps``, fases, checkpoints). Lo más largo sin eventos es la
 # evaluación, la prueba tras entrenar o la conversión, muy por debajo de esto.
@@ -303,6 +328,7 @@ class TrainingManager:
                 shutil.rmtree(folder)
             (folder / "out").mkdir(parents=True)
             self._copy_scripts(folder, ("build_mix.py", "decontam.py", "sources"))
+            copy_local_inputs(dataset.recipe, self.root / "inputs", folder)
             (folder / "recipe.json").write_text(
                 json.dumps(dataset.recipe, ensure_ascii=False, indent=2)
             )

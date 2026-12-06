@@ -56,6 +56,8 @@ CATEGORIES = (
     "cannot",
     "no_call",
     "no_tools",
+    # Conversaciones de agente largas (prompt de sistema con normas, varios turnos).
+    "agent",
 )
 # «No llamar o preguntar»: la proporción que vigila la receta.
 NO_CALL_CATEGORIES = frozenset({"ask_missing", "cannot", "no_call", "no_tools"})
@@ -749,11 +751,30 @@ def normalize_nemotron(row: dict, opts: dict) -> dict:
     return finish_example(messages, tools, category, None, "nemotron_v4:tool_calling")
 
 
+def normalize_prepared(row: dict, opts: dict) -> dict:
+    """Ejemplos ya en el formato del dataset (p. ej. la salida de self_distill.py).
+
+    Se vuelven a validar; se conservan la categoría, el modo (``thinking``) y de
+    dónde sale la respuesta (``distill``).
+    """
+    messages = [dict(m) for m in row["messages"]]
+    tools = normalize_tools(row.get("tools"))
+    ex = finish_example(
+        messages, tools, str(row.get("category") or ""), row.get("lang"), "prepared"
+    )
+    if isinstance(row.get("thinking"), bool):
+        ex["thinking"] = row["thinking"]
+    if row.get("distill"):
+        ex["distill"] = str(row["distill"])
+    return ex
+
+
 NORMALIZERS: dict[str, Callable[[dict, dict], dict]] = {
     "openeurollm": normalize_openeurollm,
     "when2call": normalize_when2call,
     "toucan": normalize_toucan,
     "nemotron": normalize_nemotron,
+    "prepared": normalize_prepared,
 }
 
 
@@ -1149,7 +1170,35 @@ def iter_jsonl(
     stats["bytes_read"] = bytes_read
 
 
-LOADERS = {"parquet": iter_parquet, "jsonl": iter_jsonl}
+def iter_local(
+    spec: dict, max_rows: int | None, per_group_cap: int | None, rng: random.Random, stats: dict
+) -> Iterator[dict]:
+    """Un JSONL dentro de la carpeta del propio dataset (solo esa se monta al
+    construir). ``loader.file`` es relativo a ella; nada de rutas absolutas ni
+    ``..``."""
+    rel = Path(spec["loader"]["file"])
+    if rel.is_absolute() or ".." in rel.parts:
+        raise ValueError(f"Ruta local no permitida: {rel}")
+    path = Path(spec["_root"]) / rel
+    stats["files"] = 1
+    stats["bytes_total"] = path.stat().st_size
+    yielded = 0
+    with path.open(encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                stats["unparseable_lines"] = stats.get("unparseable_lines", 0) + 1
+                continue
+            yield row
+            yielded += 1
+            if max_rows and yielded >= max_rows:
+                return
+
+
+LOADERS = {"parquet": iter_parquet, "jsonl": iter_jsonl, "local": iter_local}
 
 
 # ---------------------------------------------------------------------------
@@ -1259,6 +1308,9 @@ def output_line(ex: dict) -> str:
         "origin": ex.get("origin", ""),
         "uid": ex["uid"],
     }
+    for key in ("thinking", "distill"):
+        if key in ex:
+            out[key] = ex[key]
     return json.dumps(out, ensure_ascii=False)
 
 
@@ -1338,6 +1390,7 @@ def run(
         emit("progress", phase="load", source=sid, done=0)
         try:
             loader = row_source or LOADERS[spec["loader"]["type"]]
+            spec = {**spec, "_root": str(out_dir.parent)}
             rows = loader(spec, max_rows, per_group_cap, rng, load_stats)
             pools[sid] = process_rows(spec, rows, opts, index, seen, st)
         except Exception as exc:  # noqa: BLE001 - una fuente rota no tumba la receta

@@ -1,0 +1,49 @@
+{
+  "name": "tool-calling-v5-selfdistill",
+  "version": 5,
+  "description": "v5: los prompts del v4 con el último turno escrito por la propia gemma4:12b (autodestilación: su razonamiento, su frecuencia de razonar); donde la base falla, razonamiento guiado hacia la respuesta de referencia. Los v1–v4 aprendían a razonar como DeepSeek/Qwen y rompían Fulcrum.",
+  "seed": 3407,
+  "eval_fraction": 0.02,
+  "categories": {
+    "parallel": 1900,
+    "single": 1350,
+    "multi_step": 1200,
+    "multi_turn": 800,
+    "agent": 1900,
+    "ask_missing": 430,
+    "cannot": 220,
+    "no_call": 220,
+    "no_tools": 80
+  },
+  "normalize": {
+    "drop_tool_call_preamble": false,
+    "max_approx_tokens": 7800,
+    "keep_reasoning": true
+  },
+  "decontam": {
+    "enabled": true,
+    "bfcl_commit": "f7cf7359b7ac615a0b294831c5ba2bc95ee4a000",
+    "ngram": 13,
+    "exact_min_tokens": 4,
+    "function_set_ngram": 6
+  },
+  "sources": [
+    {
+      "id": "self_distill",
+      "repo": null,
+      "license": "derivado de tool-calling-v4-agent (fuentes y licencias allí)",
+      "normalizer": "prepared",
+      "loader": {
+        "type": "local",
+        "file": "input/distilled.jsonl"
+      },
+      "max_rows": null,
+      "weight": 1.0
+    }
+  ],
+  "notes": [
+    "Generado con backend/training/self_distill.py contra dos nodos en la nube con gemma4:12b (llamacpp_mks, mismo muestreo que en producción): 8.000 prompts del dataset v4 (11942898).",
+    "Cada ejemplo lleva «thinking» (modo en que se generó) y «distill» (self / rationalized / reference). La base razonaba en ~la mitad de los turnos con razonamiento activado y con trazas cortas (mediana ~85 caracteres en la prueba): eso es lo que se conserva.",
+    "Antes de construir hay que copiar distilled.jsonl a input/ dentro de la carpeta del dataset (solo esa se monta en el contenedor)."
+  ]
+}

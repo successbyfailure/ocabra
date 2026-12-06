@@ -445,3 +445,41 @@ def test_pod_silent_only_while_running():
     assert tm.pod_silent(seen, "j", "running", 1000.0 + limit + 1)
     # Arrancando no cuenta y borra el registro.
     assert not tm.pod_silent(seen, "j", "launching", 1e9) and "j" not in seen
+
+
+def test_render_follows_the_thinking_flag():
+    train = _train_module()
+    seen = {}
+
+    class Tok:
+        def apply_chat_template(self, messages, **kwargs):
+            seen.update(kwargs)
+            return "<bos>x"
+
+    row = {
+        "messages": [{"role": "user", "content": "hola"}, {"role": "assistant", "content": "hola"}]
+    }
+    train.render(Tok(), {**row, "thinking": True}, "gemma-4")
+    assert seen["enable_thinking"] is True
+    train.render(Tok(), row, "gemma-4")
+    assert seen["enable_thinking"] is False
+
+
+def test_copy_local_inputs(tmp_path):
+    inputs, folder = tmp_path / "inputs", tmp_path / "ds"
+    inputs.mkdir()
+    folder.mkdir()
+    (inputs / "distilled.jsonl").write_text("{}\n")
+    recipe = {"sources": [{"loader": {"type": "local", "file": "input/distilled.jsonl"}},
+                          {"loader": {"type": "jsonl", "file": "data/x.jsonl"}}]}  # fmt: skip
+    assert tm.copy_local_inputs(recipe, inputs, folder) == ["distilled.jsonl"]
+    assert (folder / "input" / "distilled.jsonl").read_text() == "{}\n"
+    for bad in ("../x.jsonl", "input/../../etc/passwd", "otra/x.jsonl"):
+        with pytest.raises(tm.TrainingError):
+            tm.copy_local_inputs(
+                {"sources": [{"loader": {"type": "local", "file": bad}}]}, inputs, folder
+            )
+    with pytest.raises(tm.TrainingError):
+        tm.copy_local_inputs(
+            {"sources": [{"loader": {"type": "local", "file": "input/nada.jsonl"}}]}, inputs, folder
+        )

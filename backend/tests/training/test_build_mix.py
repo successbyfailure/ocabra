@@ -1096,3 +1096,41 @@ def test_select_fills_with_reasoning_when_a_source_always_reasons():
     assert len(chosen) == 40 and report["agent"]["shortfall"] == 0
     assert report["agent"]["reasoning_selected"] == 40
     assert len({id(e) for e in chosen}) == 40
+
+
+def test_local_loader_and_prepared_examples_keep_mode_and_category(tmp_path):
+    work = tmp_path / "ds"
+    (work / "input").mkdir(parents=True)
+    row = {
+        "uid": "u1",
+        "category": "agent",
+        "thinking": True,
+        "distill": "self",
+        "tools": [],
+        "messages": [
+            {"role": "user", "content": "Hola, quiero cambiar mi pedido"},
+            {"role": "assistant", "content": "Claro, ¿cuál es el número de pedido?"},
+        ],
+    }
+    (work / "input" / "distilled.jsonl").write_text(json.dumps(row) + "\n")
+    spec = {
+        "id": "d",
+        "loader": {"type": "local", "file": "input/distilled.jsonl"},
+        "_root": str(work),
+    }
+    rows = list(bm.iter_local(spec, None, None, random.Random(1), {}))
+    ex = bm.normalize_prepared(rows[0], {})
+    assert ex["category"] == "agent" and ex["thinking"] is True and ex["distill"] == "self"
+    ex.update(source="d", uid="x")
+    line = json.loads(bm.output_line(ex))
+    assert line["thinking"] is True and line["distill"] == "self"
+    with pytest.raises(ValueError):
+        list(
+            bm.iter_local(
+                {**spec, "loader": {"type": "local", "file": "../x"}},
+                None,
+                None,
+                random.Random(1),
+                {},
+            )
+        )

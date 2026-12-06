@@ -82,7 +82,12 @@ def render(tokenizer: Any, row: dict[str, Any], template: str) -> str:
         # Con razonamiento, el ejemplo va en modo «pensando» (la plantilla pinta
         # el canal con el razonamiento y no mete el bloque vacío); sin él, en modo
         # sin razonar. Así el LoRA aprende los dos y no rompe el que no ve.
-        kwargs["enable_thinking"] = has_reasoning(row["messages"])
+        # ``thinking`` (autodestilación) manda: un turno en que la base decidió
+        # no razonar también se entrena en modo «pensando».
+        thinking = row.get("thinking")
+        kwargs["enable_thinking"] = (
+            thinking if isinstance(thinking, bool) else has_reasoning(row["messages"])
+        )
     text = tokenizer.apply_chat_template(messages, **kwargs)
     # El tokenizador añade <bos> al tokenizar: no duplicarlo.
     return text.removeprefix("<bos>")

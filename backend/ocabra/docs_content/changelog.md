@@ -16,6 +16,18 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.181.0 — 2026-12-06
+
+- **Entrenamientos:** autodestilación. `backend/training/self_distill.py` hace
+  que el último turno de cada ejemplo lo escriba el propio modelo base servido
+  por oCabra, quedándose con lo que acierta y razonando hacia la respuesta de
+  referencia donde falla.
+- **Recetas:** fuentes `local`, que leen un fichero de
+  `<training>/inputs/` copiado a la carpeta del dataset al construir;
+  normalizador `prepared`; categoría `agent`.
+- **Ejemplos con `thinking`:** se entrenan en ese modo aunque no traigan
+  razonamiento.
+
 ## 0.180.0 — 2026-12-06
 
 - **Agentes en Realtime.** `GET /v1/realtime?model=agent/<slug>` abre una
