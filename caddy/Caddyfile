@@ -71,6 +71,11 @@
     handle /redoc {
         import api
     }
+    # Palabras de activación para ESPHome (.json + .tflite): sin auth, con un
+    # token en la ruta que solo da la api (ESPHome no manda cabeceras).
+    handle /wakewords/* {
+        import api
+    }
     handle /openapi.json {
         import api
     }

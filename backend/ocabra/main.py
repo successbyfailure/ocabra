@@ -313,6 +313,8 @@ from ocabra.api.internal.stats import router as stats_router  # noqa: E402
 from ocabra.api.internal.training import router as training_router  # noqa: E402
 from ocabra.api.internal.trtllm import router as trtllm_router  # noqa: E402
 from ocabra.api.internal.users import router as users_router  # noqa: E402
+from ocabra.api.internal.wakeword import public_router as wakeword_public_router  # noqa: E402
+from ocabra.api.internal.wakeword import router as wakeword_router  # noqa: E402
 from ocabra.api.metrics import router as metrics_router  # noqa: E402
 
 app.include_router(metrics_router)
@@ -322,6 +324,9 @@ app.include_router(trtllm_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(auth_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(benchmarks_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(training_router, prefix="/ocabra", include_in_schema=False)
+app.include_router(wakeword_router, prefix="/ocabra", include_in_schema=False)
+# Sin auth: ESPHome descarga aquí la palabra de activación (token en la ruta).
+app.include_router(wakeword_public_router, include_in_schema=False)
 app.include_router(users_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(groups_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(estimate_router, prefix="/ocabra", include_in_schema=False)

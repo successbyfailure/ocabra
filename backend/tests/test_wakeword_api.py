@@ -1,0 +1,229 @@
+"""Rutas de palabras de activación: pública para ESPHome, subidas, recursos y forma del trabajo."""
+
+from __future__ import annotations
+
+import uuid
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from ocabra.api._deps_auth import UserContext, get_current_user
+from ocabra.core import wakeword_manager as wm
+from ocabra.db.wakeword import WakewordJob, WakewordSampleSet
+
+JOB_ID = uuid.UUID("12345678-1234-1234-1234-123456789abc")
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    from ocabra.api.internal.wakeword import public_router, router
+
+    monkeypatch.setattr(wm.settings, "training_data_dir", str(tmp_path))
+    monkeypatch.setattr(wm.settings, "wakeword_public_base_url", "")
+    app = FastAPI()
+    app.include_router(router, prefix="/ocabra")
+    app.include_router(public_router)
+    app.dependency_overrides[get_current_user] = lambda: UserContext(
+        user_id=None, username="admin", role="model_manager"
+    )
+    manager = wm.WakewordManager(app)
+    for sub in ("samples", "jobs", "served", "tmp"):
+        (manager.root / sub).mkdir(parents=True)
+    app.state.wakeword_manager = manager
+    return app, manager
+
+
+def _completed(manager) -> WakewordJob:
+    job = WakewordJob(
+        id=JOB_ID,
+        name="oye",
+        wake_word="oye cabra",
+        language="es",
+        config={"target_faph": 0.5},
+        status="completed",
+        report={"slug": "oye_cabra", "roc": [{"cutoff": 0.9, "frr": 0.1, "faph": 0.3}]},
+        artifacts={"slug": "oye_cabra"},
+        public_token="tok_" + "x" * 30,
+    )
+    served = manager.served_dir(JOB_ID)
+    served.mkdir(parents=True)
+    (served / "oye_cabra.tflite").write_bytes(b"TFL3")
+    (served / "oye_cabra.json").write_text('{"model": "oye_cabra.tflite"}')
+    return job
+
+
+def test_ruta_publica_solo_con_el_token(setup, monkeypatch):
+    app, manager = setup
+    job = _completed(manager)
+
+    async def fake_public(job_id, token, filename):
+        assert job_id == JOB_ID
+        if not wm.token_matches(job.public_token, token):
+            raise wm.WakewordError("No encontrado", 404)
+        if filename not in ("oye_cabra.json", "oye_cabra.tflite"):
+            raise wm.WakewordError("No encontrado", 404)
+        return manager.artifact(job, filename.rsplit(".", 1)[1])
+
+    monkeypatch.setattr(manager, "public_file", fake_public)
+    client = TestClient(app)
+    ok = client.get(f"/wakewords/{JOB_ID}/{job.public_token}/oye_cabra.json")
+    assert ok.status_code == 200 and ok.json() == {"model": "oye_cabra.tflite"}
+    model = client.get(f"/wakewords/{JOB_ID}/{job.public_token}/oye_cabra.tflite")
+    assert model.status_code == 200 and model.content == b"TFL3"
+    assert client.get(f"/wakewords/{JOB_ID}/malo/oye_cabra.json").status_code == 404
+    assert client.get(f"/wakewords/no-uuid/{job.public_token}/oye_cabra.json").status_code == 404
+    assert client.get(f"/wakewords/{JOB_ID}/{job.public_token}/..%2Freport.json").status_code == 404
+
+
+def test_forma_del_trabajo_y_url_publica(setup):
+    from ocabra.api.internal.wakeword import job_dict
+
+    _app, manager = setup
+    job = _completed(manager)
+    full = job_dict(job, "https://ocabra.example")
+    assert full["public_url"] == (
+        f"https://ocabra.example/wakewords/{JOB_ID}/{job.public_token}/oye_cabra.json"
+    )
+    assert full["slug"] == "oye_cabra" and full["report"]["roc"]
+    assert full["report"]["target_faph"] == 0.5
+    assert "micro_wake_word" in full["esphome_yaml"]
+    short = job_dict(job, None, full=False)
+    assert "roc" not in short["report"] and short["public_url"].startswith("/wakewords/")
+    job.status = "failed"
+    assert job_dict(job, "https://x")["public_url"] is None
+    assert job_dict(job, "https://x")["public_token"] is None
+
+
+def test_subida_multipart(setup, monkeypatch):
+    app, manager = setup
+    set_id = uuid.uuid4()
+    row = WakewordSampleSet(
+        id=set_id, name="casa", kind="positive", sample_count=0, total_seconds=0.0, speakers=[]
+    )
+    got: dict = {}
+
+    async def fake_get(_sid):
+        return row
+
+    async def fake_add(sid, uploads, speaker):
+        got.update(
+            sid=sid,
+            names=[name for name, _ in uploads],
+            data=[p.read_bytes() for _, p in uploads],
+            speaker=speaker,
+            in_tmp=all(manager.root / "tmp" in p.parents for _, p in uploads),
+        )
+        return {"added": [], "rejected": []}
+
+    monkeypatch.setattr(manager, "get_sample_set", fake_get)
+    monkeypatch.setattr(manager, "add_files", fake_add)
+    client = TestClient(app)
+    resp = client.post(
+        f"/ocabra/training/wakeword/sample-sets/{set_id}/files",
+        files=[
+            ("files", ("../../a.wav", b"AAA", "audio/wav")),
+            ("files", ("b.webm", b"BB", "audio/webm")),
+            ("file", ("c.mp3", b"C", "audio/mpeg")),
+        ],
+        data={"speaker": "Javi"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["set"]["id"] == str(set_id)
+    assert got["names"] == ["../../a.wav", "b.webm", "c.mp3"]
+    assert got["data"] == [b"AAA", b"BB", b"C"] and got["speaker"] == "Javi"
+    assert got["in_tmp"]
+    # Los temporales se borran al terminar.
+    assert list((manager.root / "tmp").iterdir()) == []
+    empty = client.post(f"/ocabra/training/wakeword/sample-sets/{set_id}/files", data={})
+    assert empty.status_code in (400, 422)
+
+
+def test_recursos(setup, monkeypatch):
+    app, manager = setup
+    profiles = [
+        SimpleNamespace(
+            profile_id="qwen3-tts-1.7b-base",
+            display_name="Qwen3-TTS Base",
+            base_model_id="tts/Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+            backend=None,
+        ),
+        SimpleNamespace(
+            profile_id="chatterbox-multilingual",
+            display_name=None,
+            base_model_id="chatterbox/ResembleAI/chatterbox-multilingual",
+            backend=None,
+        ),
+        SimpleNamespace(
+            profile_id="piper-es-es-davefx-medium",
+            display_name=None,
+            base_model_id="piper/piper-es-es-davefx-medium",
+            backend=None,
+        ),
+        SimpleNamespace(
+            profile_id="gemma4:26b", display_name=None, base_model_id="llama_cpp/g", backend=None
+        ),
+    ]
+
+    class _Registry:
+        async def list_enabled(self):
+            return profiles
+
+    class _MM:
+        async def get_state(self, model_id):
+            status = SimpleNamespace(value="loaded" if "Qwen" in model_id else "configured")
+            return SimpleNamespace(backend_type=model_id.split("/", 1)[0], status=status)
+
+    app.state.profile_registry = _Registry()
+    app.state.model_manager = _MM()
+    body = TestClient(app).get("/ocabra/training/wakeword/resources?language=es").json()
+    assert {e["model_id"]: e["loaded"] for e in body["clone_engines"]} == {
+        "qwen3-tts-1.7b-base": True,
+        "chatterbox-multilingual": False,
+    }
+    assert body["piper"]["installed"] == ["piper-es-es-davefx-medium"]
+    assert body["piper"]["voices"] and body["corpora"] and body["negatives"]
+    assert body["libritts"]["available"] is True
+
+
+def test_escucha_previa_sin_piper_da_409(setup, monkeypatch):
+    app, manager = setup
+    manager._api_key = "sk-ocabra-x"
+
+    class _Registry:
+        async def list_enabled(self):
+            return []
+
+    app.state.profile_registry = _Registry()
+    resp = TestClient(app).post(
+        "/ocabra/training/wakeword/preview",
+        json={"phrase": "oye cabra", "language": "es", "source": "piper", "count": 3},
+    )
+    assert resp.status_code == 409 and "Piper" in resp.json()["detail"]
+    resp = TestClient(app).post(
+        "/ocabra/training/wakeword/preview",
+        json={"phrase": "oye cabra", "source": "clone", "engine": "no-existe"},
+    )
+    assert resp.status_code == 409
+
+
+async def test_escucha_previa_llama_a_la_api_con_la_clave_de_servicio(setup, monkeypatch):
+    app, manager = setup
+    manager._api_key = "sk-ocabra-servicio"
+    sent: list = []
+
+    async def fake_engines():
+        return [{"model_id": "qwen3-tts-1.7b-base"}]
+
+    async def fake_synth(requests):
+        sent.extend(requests)
+        return [{"label": label, "audio_b64": "AAA", "mime": "audio/wav"} for label, _ in requests]
+
+    monkeypatch.setattr(manager, "clone_engines", fake_engines)
+    monkeypatch.setattr(manager, "_synthesize", fake_synth)
+    clips = await manager.preview(
+        phrase="oye cabra", language="es", source="clone", engine="qwen3-tts-1.7b-base", count=9
+    )
+    assert len(clips) == 6
+    assert sent[0][1] == {"model": "qwen3-tts-1.7b-base", "input": "oye cabra", "language": "es"}

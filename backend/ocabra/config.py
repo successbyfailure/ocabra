@@ -734,6 +734,18 @@ class Settings(BaseSettings):
     training_pod_max_hours: float = 12.0
     training_pod_disk_gb: int = 200
 
+    # Palabras de activación (microWakeWord → ESPHome,
+    # docs/tasks/wakeword-training-plan.md). Imagen propia (TensorFlow +
+    # piper-sample-generator) que lanza docker-agent; caché de recursos (ruta
+    # del host, montada en /cache/wakeword; vacía = <training>/cache/wakeword);
+    # tope de memoria de TensorFlow, que es lo único que se reserva en la GPU;
+    # URL pública para construir la del manifiesto de ESPHome (vacía = la de
+    # la petición).
+    wakeword_training_image: str = "ocabra-wakeword-trainer:latest"
+    wakeword_cache_host_dir: str = ""
+    wakeword_tf_memory_mb: int = 4096
+    wakeword_public_base_url: str = ""
+
     # Docker Compose project directory (for `docker compose up -d <service>`)
     compose_project_dir: str = "/opt/ocabra"
     # Docker agent (SEG-03): the container that holds the Docker socket and

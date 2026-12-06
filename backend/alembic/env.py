@@ -21,6 +21,7 @@ import ocabra.db.stats  # noqa: F401  (RequestStat, ToolCallStat, ...)
 import ocabra.db.training  # noqa: F401  (TrainingDataset, TrainingJob)
 import ocabra.db.trtllm  # noqa: F401
 import ocabra.db.videos  # noqa: F401  (VideoJob)
+import ocabra.db.wakeword  # noqa: F401  (WakewordSampleSet, WakewordJob)
 from alembic import context
 from ocabra.config import settings
 from ocabra.database import Base

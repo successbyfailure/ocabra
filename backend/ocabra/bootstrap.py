@@ -771,3 +771,17 @@ async def _startup(app: FastAPI, teardown: _Teardown) -> None:
         teardown.push("training_manager", training_manager.stop)
         app.state.training_manager = training_manager
         logger.info("training_manager_ready")
+
+    # Palabras de activación (microWakeWord → ESPHome): mismo patrón; crea su
+    # usuario de servicio y su clave (en memoria, rotada en cada arranque).
+    from ocabra.core.wakeword_manager import WakewordManager
+
+    wakeword_manager = WakewordManager(app)
+    try:
+        await wakeword_manager.start()
+    except Exception as exc:  # noqa: BLE001 — no impide arrancar
+        logger.warning("wakeword_manager_unavailable", error=str(exc))
+    else:
+        teardown.push("wakeword_manager", wakeword_manager.stop)
+        app.state.wakeword_manager = wakeword_manager
+        logger.info("wakeword_manager_ready")

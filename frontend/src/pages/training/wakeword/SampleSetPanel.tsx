@@ -1,0 +1,256 @@
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { Lightbulb, Loader2, Plus, Trash2, Upload, Users } from "lucide-react"
+import { toast } from "sonner"
+import { api } from "@/api/client"
+import { ConfirmDialog } from "@/components/common/ConfirmDialog"
+import type { WakewordSampleFile, WakewordSampleKind, WakewordSampleSet } from "@/types/wakeword"
+import { SampleRecorder } from "./SampleRecorder"
+
+const ACCEPT = ".wav,.mp3,.ogg,.webm,.zip,audio/*,application/zip"
+const input = "rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+
+/** Tomas por persona (las que no llevan nombre van a «sin nombre»). */
+export function speakerCounts(files: WakewordSampleFile[]): [string, number][] {
+  const counts = new Map<string, number>()
+  for (const f of files) {
+    const key = f.speaker || "sin nombre"
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])
+}
+
+/**
+ * Conjuntos de muestras del usuario de un tipo (positivos o audio de la casa):
+ * elegir cuáles entran en el trabajo, crear uno, grabar, subir y borrar tomas.
+ */
+export function SampleSetPanel({
+  kind,
+  language,
+  phrase,
+  sets,
+  selected,
+  onSelectedChange,
+  onSetsChanged,
+}: {
+  kind: WakewordSampleKind
+  language: string
+  phrase: string
+  sets: WakewordSampleSet[]
+  selected: string[]
+  onSelectedChange: (ids: string[]) => void
+  onSetsChanged: () => void
+}) {
+  const mine = sets.filter((s) => s.kind === kind)
+  const [openId, setOpenId] = useState<string | null>(null)
+  const [newName, setNewName] = useState("")
+  const [speaker, setSpeaker] = useState("")
+  const [files, setFiles] = useState<WakewordSampleFile[]>([])
+  const [uploading, setUploading] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState<WakewordSampleSet | null>(null)
+
+  const open = mine.find((s) => s.id === openId) ?? null
+
+  const loadFiles = useCallback(async () => {
+    if (!openId) return setFiles([])
+    try {
+      setFiles(await api.training.wakeword.sampleSets.files(openId))
+    } catch {
+      setFiles([])
+    }
+  }, [openId])
+
+  useEffect(() => {
+    void loadFiles()
+  }, [loadFiles])
+
+  const toggle = (id: string) =>
+    onSelectedChange(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id])
+
+  const create = async () => {
+    const name = newName.trim() || (kind === "positive" ? `${phrase || "palabra"} · grabaciones` : "audio de la casa")
+    try {
+      const set = await api.training.wakeword.sampleSets.create({ name, kind, language, phrase: kind === "positive" ? phrase : null })
+      setNewName("")
+      setOpenId(set.id)
+      if (!selected.includes(set.id)) onSelectedChange([...selected, set.id])
+      onSetsChanged()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "No se pudo crear el conjunto")
+    }
+  }
+
+  const upload = async (blobs: (File | Blob)[], filename?: string) => {
+    if (!openId || !blobs.length) return
+    setUploading(true)
+    try {
+      const result = await api.training.wakeword.sampleSets.upload(openId, blobs, speaker.trim() || null, filename)
+      if (result.rejected.length) {
+        const first = result.rejected[0]
+        toast.warning(`${result.rejected.length} fichero(s) rechazado(s): ${first.name}: ${first.reason}`)
+      } else if (blobs.length > 1 || blobs[0] instanceof File) {
+        toast.success(`${result.added.length} muestra(s) añadida(s)`)
+      }
+      await loadFiles()
+      onSetsChanged()
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const removeFile = async (name: string) => {
+    if (!openId) return
+    try {
+      await api.training.wakeword.sampleSets.removeFile(openId, name)
+      await loadFiles()
+      onSetsChanged()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "No se pudo borrar la toma")
+    }
+  }
+
+  const removeSet = async (set: WakewordSampleSet) => {
+    try {
+      await api.training.wakeword.sampleSets.remove(set.id)
+      onSelectedChange(selected.filter((x) => x !== set.id))
+      if (openId === set.id) setOpenId(null)
+      onSetsChanged()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "No se pudo borrar el conjunto")
+    }
+  }
+
+  const counts = useMemo(() => speakerCounts(files), [files])
+  const speakerTakes = files.filter((f) => (f.speaker || "") === speaker.trim()).length
+
+  return (
+    <div className="space-y-3">
+      <div className="space-y-1.5">
+        {mine.length === 0 && <p className="text-xs text-muted-foreground">Aún no hay conjuntos de este tipo.</p>}
+        {mine.map((s) => (
+          <div
+            key={s.id}
+            className={`flex flex-wrap items-center gap-2 rounded-md border px-2 py-1.5 text-sm ${openId === s.id ? "border-primary bg-primary/5" : "border-border"}`}
+          >
+            <input type="checkbox" checked={selected.includes(s.id)} onChange={() => toggle(s.id)} aria-label={`Usar ${s.name}`} />
+            <button type="button" className="flex-1 truncate text-left hover:underline" onClick={() => setOpenId(openId === s.id ? null : s.id)}>
+              {s.name}
+            </button>
+            <span className="text-xs text-muted-foreground">
+              {s.sampleCount} {kind === "positive" ? "tomas" : "clips"} · {Math.round(s.totalSeconds / 60)} min
+              {s.speakers.length ? ` · ${s.speakers.length} persona${s.speakers.length === 1 ? "" : "s"}` : ""}
+              {s.phrase && kind === "positive" && s.phrase !== phrase ? ` · «${s.phrase}»` : ""}
+            </span>
+            <button type="button" onClick={() => setConfirmDelete(s)} className="rounded p-1 text-muted-foreground hover:bg-muted" aria-label={`Borrar ${s.name}`}>
+              <Trash2 size={12} />
+            </button>
+          </div>
+        ))}
+        <div className="flex gap-2">
+          <input
+            className={`${input} flex-1`}
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder={kind === "positive" ? "Nombre del conjunto (p. ej. familia)" : "Nombre (p. ej. salón por la tarde)"}
+          />
+          <button type="button" onClick={() => void create()} className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 text-xs hover:bg-muted">
+            <Plus size={12} /> Crear conjunto
+          </button>
+        </div>
+      </div>
+
+      {open && (
+        <div className="space-y-3 rounded-lg border border-border p-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor={`spk-${kind}`}>Quién graba</label>
+              <input id={`spk-${kind}`} className={input} value={speaker} onChange={(e) => setSpeaker(e.target.value)} placeholder="Nombre (opcional)" />
+            </div>
+            {kind === "positive" && (
+              <p className="text-xs text-muted-foreground">
+                {speaker.trim() ? `${speaker.trim()}: ${speakerTakes} tomas` : `${files.length} tomas en «${open.name}»`}
+              </p>
+            )}
+          </div>
+
+          <SampleRecorder
+            mode={kind === "positive" ? "take" : "long"}
+            disabled={uploading}
+            onRecorded={(blob, filename) => upload([blob], filename)}
+          />
+          {kind === "positive" && (
+            <p className="flex items-start justify-center gap-1.5 text-center text-xs text-muted-foreground">
+              <Lightbulb size={13} className="mt-0.5 shrink-0 text-amber-300" />
+              Muévete por la habitación, cambia de distancia y de tono (normal, bajito, con prisa…) entre toma y toma.
+            </p>
+          )}
+
+          <label
+            onDragOver={(e) => {
+              e.preventDefault()
+              setDragging(true)
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault()
+              setDragging(false)
+              void upload([...e.dataTransfer.files]).catch((err: unknown) => toast.error(err instanceof Error ? err.message : "No se pudo subir"))
+            }}
+            className={`flex cursor-pointer flex-col items-center gap-1 rounded-md border border-dashed px-3 py-4 text-xs text-muted-foreground ${dragging ? "border-primary bg-primary/5" : "border-border"}`}
+          >
+            {uploading ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
+            Arrastra aquí WAV, MP3, OGG o un ZIP, o pulsa para elegir
+            <input
+              type="file"
+              multiple
+              accept={ACCEPT}
+              className="hidden"
+              onChange={(e) => {
+                const list = [...(e.target.files ?? [])]
+                e.target.value = ""
+                void upload(list).catch((err: unknown) => toast.error(err instanceof Error ? err.message : "No se pudo subir"))
+              }}
+            />
+          </label>
+
+          {counts.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <Users size={12} className="text-muted-foreground" />
+              {counts.map(([name, n]) => (
+                <span key={name} className="rounded bg-muted px-1.5 py-0.5">
+                  {name}: {n}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {files.length > 0 && (
+            <div className="max-h-64 space-y-1 overflow-y-auto">
+              {[...files].reverse().map((f) => (
+                <div key={f.name} className="flex items-center gap-2 text-xs">
+                  <audio controls preload="none" src={api.training.wakeword.sampleSets.fileUrl(open.id, f.name)} className="h-7 max-w-[220px]" />
+                  <span className="flex-1 truncate font-mono text-muted-foreground">{f.name}</span>
+                  {f.speaker && <span className="text-muted-foreground">{f.speaker}</span>}
+                  {f.seconds != null && <span className="text-muted-foreground">{f.seconds.toFixed(1)} s</span>}
+                  <button type="button" onClick={() => void removeFile(f.name)} className="rounded p-1 text-muted-foreground hover:bg-muted" aria-label={`Borrar ${f.name}`}>
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        onOpenChange={(o) => !o && setConfirmDelete(null)}
+        title="Borrar el conjunto"
+        description={`Se borran «${confirmDelete?.name ?? ""}» y todas sus grabaciones del servidor. Los modelos ya entrenados con ellas no cambian.`}
+        variant="danger"
+        confirmLabel="Borrar"
+        onConfirm={() => confirmDelete && void removeSet(confirmDelete)}
+      />
+    </div>
+  )
+}

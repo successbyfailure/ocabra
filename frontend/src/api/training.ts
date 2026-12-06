@@ -1,6 +1,7 @@
 // Cliente tipado de /ocabra/training/* — entrenamientos LoRA/QLoRA.
 
 import { request } from "@/api/http"
+import { wakewordApi } from "@/api/wakeword"
 import type {
   TrainingDataset,
   TrainingJob,
@@ -13,6 +14,8 @@ const enc = encodeURIComponent
 
 export const trainingApiModule = {
   training: {
+    /** Palabras de activación (microWakeWord → ESPHome). */
+    wakeword: wakewordApi,
     options: () => request<TrainingOptions>("GET", "/ocabra/training/options"),
     recipes: () => request<TrainingRecipe[]>("GET", "/ocabra/training/recipes"),
     datasets: {

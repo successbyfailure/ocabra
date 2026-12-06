@@ -8,6 +8,7 @@ import type { TrainingDataset, TrainingJob, TrainingOptions } from "@/types"
 import { TrainingDatasets } from "./training/TrainingDatasets"
 import { TrainingJobDetail } from "./training/TrainingJobDetail"
 import { TrainingJobDialog } from "./training/TrainingJobDialog"
+import { WakewordTab } from "./training/wakeword/WakewordTab"
 import { ACTIVE_JOB, StatusBadge, elapsed, jobProgressPct } from "./training/trainingFormat"
 
 function JobRow({ job, selected, onSelect }: { job: TrainingJob; selected: boolean; onSelect: () => void }) {
@@ -44,6 +45,7 @@ export function Training() {
   const [jobs, setJobs] = useState<TrainingJob[]>([])
   const [selected, setSelected] = useState<string | null>(null)
   const [dialog, setDialog] = useState(false)
+  const [wakewordCount, setWakewordCount] = useState<number | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -58,6 +60,10 @@ export function Training() {
   useEffect(() => {
     void refresh()
     api.training.options().then(setOptions).catch(() => setOptions(null))
+    api.training.wakeword.jobs
+      .list()
+      .then((list) => setWakewordCount(list.length))
+      .catch(() => setWakewordCount(null))
   }, [refresh])
 
   const busy = useMemo(
@@ -79,7 +85,7 @@ export function Training() {
           <h1 className="flex items-center gap-2 text-2xl font-semibold"><GraduationCap size={22} /> Entrenamiento</h1>
           <p className="text-sm text-muted-foreground">
             LoRA/QLoRA con Unsloth en una GPU de este nodo o en un pod de RunPod; el resultado se sirve como perfil y
-            se mide en Benchmarks.
+            se mide en Benchmarks. También palabras de activación para ESPHome.
           </p>
         </div>
         <button type="button" onClick={() => void refresh()} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted">
@@ -89,7 +95,11 @@ export function Training() {
 
       <Tabs.Root defaultValue="jobs">
         <Tabs.List className="mb-3 flex gap-1 border-b border-border">
-          {[["jobs", `Entrenamientos (${jobs.length})`], ["datasets", `Datasets (${datasets.length})`]].map(([value, text]) => (
+          {[
+            ["jobs", `Entrenamientos (${jobs.length})`],
+            ["datasets", `Datasets (${datasets.length})`],
+            ["wakeword", `Palabras de activación${wakewordCount === null ? "" : ` (${wakewordCount})`}`],
+          ].map(([value, text]) => (
             <Tabs.Trigger key={value} value={value} className="border-b-2 border-transparent px-3 py-1.5 text-sm text-muted-foreground data-[state=active]:border-primary data-[state=active]:text-foreground">
               {text}
             </Tabs.Trigger>
@@ -124,6 +134,10 @@ export function Training() {
 
         <Tabs.Content value="datasets">
           <TrainingDatasets datasets={datasets} onChanged={() => void refresh()} />
+        </Tabs.Content>
+
+        <Tabs.Content value="wakeword">
+          <WakewordTab onCount={setWakewordCount} />
         </Tabs.Content>
       </Tabs.Root>
 

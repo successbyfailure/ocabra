@@ -1,0 +1,1201 @@
+"""Palabras de activación (microWakeWord → ESPHome) entrenadas desde oCabra.
+
+Ver ``docs/tasks/wakeword-training-plan.md``. Hermano de
+:mod:`ocabra.core.training_manager` (LoRA), con el que comparte el formato de
+eventos (``@@ {...}``) y la forma de lanzar contenedores (docker-agent,
+``training.run``). Cada trabajo son dos ejecuciones del mismo entrenador
+(``backend/training/wakeword/wakeword_train.py``):
+
+- ``wakeword-prepare`` (sin GPU, en la red del api): recursos, voces Piper y
+  LibriTTS, clones y filtro STT **a través de la API** (``127.0.0.1:8000``)
+  con la clave de servicio ``ocabra-wakeword``. El scheduler reparte la GPU
+  entre los modelos de TTS/STT como con cualquier otra petición.
+- ``wakeword-train`` (una GPU): TensorFlow con tope de memoria
+  (``wakeword_tf_memory_mb``), así que solo se reserva eso (+1 GB de margen)
+  con ``lock_vram`` y no la tarjeta entera como en los LoRA.
+
+Las grabaciones del usuario son **conjuntos reutilizables**
+(``wakeword/samples/<id>/*.wav``, 16 kHz mono 16 bits, normalizados al subir);
+el gestor los copia a la carpeta del trabajo antes de preparar. El resultado
+(``<slug>.tflite`` + ``<slug>.json``) se copia a ``wakeword/served/<id>/`` y se
+sirve sin auth en ``/wakewords/<id>/<token>/<slug>.json`` (ESPHome no manda
+cabeceras; el token de la ruta la hace no adivinable).
+
+La clave de servicio es **propia** (nunca la de benchmarks: su tráfico se
+captura y CLAUDE.md prohíbe extender la captura a otras claves), vive solo en
+memoria y se rota en cada arranque.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import hmac
+import io
+import json
+import re
+import secrets
+import shutil
+import uuid
+import wave
+import zipfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import structlog
+from sqlalchemy import select
+
+from ocabra.config import settings
+from ocabra.core.training_manager import finite, parse_event, tail_lines, thin
+from ocabra.database import AsyncSessionLocal
+from ocabra.db.wakeword import WakewordJob, WakewordSampleSet
+
+logger = structlog.get_logger(__name__)
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "training" / "wakeword"
+ACTIVE = ("queued", "preparing", "training")
+RUNNING = ("preparing", "training")
+FINISHED = ("completed", "failed", "cancelled")
+CURVE_KEYS = ("loss", "eval_loss", "recall", "ambient_faph")
+CURVE_MAX_POINTS = 2000
+PROGRESS_SAVE_EVERY_S = 10.0
+SAMPLE_KINDS = ("positive", "ambient")
+AUDIO_EXTENSIONS = (".wav", ".mp3", ".ogg", ".oga", ".opus", ".webm", ".m4a", ".flac", ".aac")
+# Una toma con la palabra no dura más que esto: lo largo es un error (o audio
+# de la casa subido al conjunto equivocado).
+MAX_POSITIVE_SECONDS = 30.0
+# El audio de la casa puede ser largo, pero no sin límite.
+MAX_AMBIENT_SECONDS = 3600.0
+MAX_UPLOAD_BYTES = 1024 * 2**20
+MAX_ZIP_MEMBERS = 5000
+FFMPEG_TIMEOUT_S = 300
+SERVICE_USERNAME = "ocabra-wakeword"
+SERVICE_KEY_NAME = "ocabra-wakeword"
+API_URL = "http://127.0.0.1:8000"
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_]{0,80}$")
+SAMPLE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.wav$")
+PROFILE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,200}$")
+# Margen sobre el tope de TensorFlow (contexto CUDA, cuDNN…).
+VRAM_MARGIN_MB = 1024
+
+
+class WakewordError(Exception):
+    def __init__(self, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+# ── Catálogo de recursos ─────────────────────────────────────────────────────
+
+# Voces Piper buenas por idioma. Las rotas (mls_10246, mls_9972, ald-medium)
+# se quedan fuera a propósito: generan audio ininteligible (PoC 06/12).
+PIPER_VOICES: dict[str, list[dict[str, Any]]] = {
+    "es": [
+        {"id": "es_AR-daniela-high", "name": "Daniela (Argentina)", "quality": "high"},
+        {"id": "es_ES-carlfm-x_low", "name": "Carlfm (España)", "quality": "x_low"},
+        {"id": "es_ES-davefx-medium", "name": "Davefx (España)", "quality": "medium"},
+        {
+            "id": "es_ES-sharvard-medium",
+            "name": "Sharvard (España)",
+            "quality": "medium",
+            "speakers": 2,
+        },
+        {"id": "es_MX-ald-x_low", "name": "Ald (México)", "quality": "x_low"},
+        {"id": "es_MX-claude-high", "name": "Claude (México)", "quality": "high"},
+    ],
+}
+BROKEN_PIPER_VOICES = ("es_ES-mls_10246-low", "es_ES-mls_9972-low", "es_MX-ald-medium")
+
+# Corpus de locutores reales para clonar (marcador: ``refs/<id>/index.json``).
+CORPORA: list[dict[str, Any]] = [
+    {"id": "mls", "name": "Multilingual LibriSpeech", "accent": "España y otros",
+     "language": "es", "speakers": 40, "license": "CC BY 4.0"},
+    {"id": "voxpopuli", "name": "VoxPopuli", "accent": "Parlamento Europeo",
+     "language": "es", "speakers": 49, "license": "CC0"},
+    {"id": "google-ar", "name": "Google crowdsourced (Argentina)", "accent": "Argentina",
+     "language": "es", "speakers": 28, "license": "CC BY-SA 4.0"},
+    {"id": "google-cl", "name": "Google crowdsourced (Chile)", "accent": "Chile",
+     "language": "es", "speakers": 18, "license": "CC BY-SA 4.0"},
+    {"id": "google-co", "name": "Google crowdsourced (Colombia)", "accent": "Colombia",
+     "language": "es", "speakers": 17, "license": "CC BY-SA 4.0"},
+]  # fmt: skip
+
+# Negativos, ruido y reverberación (marcadores en la caché del entrenador).
+NEGATIVES: list[dict[str, Any]] = [
+    {"id": "microwakeword", "name": "Negativos precomputados de microWakeWord", "kind": "negative",
+     "license": "CC BY-NC 4.0", "non_commercial": True, "size_bytes": 18 * 10**9,
+     "markers": ["negatives/speech", "negatives/dinner_party", "negatives/no_speech",
+                 "negatives/dinner_party_eval"]},
+    {"id": "mls_speech", "name": "Habla real del idioma (MLS dev/test)", "kind": "speech",
+     "license": "CC BY 4.0", "non_commercial": False, "size_bytes": 2 * 10**9,
+     "language": "es", "markers": ["speech/mls_{language}_dev", "speech/mls_{language}_test"]},
+    {"id": "background", "name": "Ruido de fondo (FMA xsmall + AudioSet)", "kind": "noise",
+     "license": "mixta, no comercial", "non_commercial": True, "size_bytes": 350 * 10**6,
+     "markers": ["background/fma_16k", "background/audioset_16k"]},
+    {"id": "mit_rir", "name": "Respuestas al impulso del MIT", "kind": "rir",
+     "license": "uso de investigación", "non_commercial": True, "size_bytes": 10 * 10**6,
+     "markers": ["rir"]},
+]  # fmt: skip
+
+
+def cache_dir_in_api() -> Path | None:
+    """La caché de recursos vista desde el api, o None si el api no la ve.
+
+    Por defecto vive bajo ``training_data_dir`` (que el api monta); si se
+    apuntó a otro disco del host con ``wakeword_cache_host_dir``, el api solo
+    la ve si casualmente esa ruta existe también dentro del contenedor.
+    """
+    host = settings.wakeword_cache_host_dir.strip()
+    path = Path(host) if host else Path(settings.training_data_dir) / "cache" / "wakeword"
+    try:
+        return path if path.is_dir() else None
+    except OSError:
+        return None
+
+
+def _cached(cache: Path | None, markers: list[str]) -> bool | None:
+    if cache is None:
+        return None
+    try:
+        return all((cache / m / ".ok").exists() for m in markers)
+    except OSError:
+        return None
+
+
+def resources_catalog(language: str, cache: Path | None) -> dict[str, Any]:
+    """Catálogo estático del idioma con lo que ya está en caché (None = no se sabe)."""
+    voices = [
+        {**v, "license": "según voz (MIT/CC)"}
+        for v in PIPER_VOICES.get(language, [])
+        if v["id"] not in BROKEN_PIPER_VOICES
+    ]
+    corpora = []
+    for corpus in CORPORA:
+        if corpus["language"] != language:
+            continue
+        cached: bool | None = None
+        if cache is not None:
+            try:
+                cached = (cache / "refs" / corpus["id"] / "index.json").exists()
+            except OSError:
+                cached = None
+        corpora.append({**corpus, "size_bytes": None, "cached": cached})
+    negatives = []
+    for item in NEGATIVES:
+        if item.get("language") and item["language"] != language:
+            continue
+        markers = [m.format(language=language) for m in item["markers"]]
+        negatives.append(
+            {
+                **{k: v for k, v in item.items() if k != "markers"},
+                "cached": _cached(cache, markers),
+            }
+        )
+    generator_cached: bool | None = None
+    if cache is not None:
+        with contextlib.suppress(OSError):
+            generator_cached = (cache / "generator" / "en_US-libritts_r-medium.pt").exists()
+    return {
+        "language": language,
+        "piper": {"voices": voices, "hidden_broken": list(BROKEN_PIPER_VOICES)},
+        "libritts": {
+            "available": True,
+            "count": 904,
+            "license": "MIT (piper-sample-generator) / CC BY 4.0 (LibriTTS-R)",
+            "notes": "Generador inglés: solo sirve con fonemas «anglicados».",
+            "cached": generator_cached,
+        },
+        "corpora": corpora,
+        "negatives": negatives,
+        "clone_engines": [],
+        "cache_visible": cache is not None,
+    }
+
+
+def is_clone_engine(profile_id: str, backend: str | None, base_model_id: str | None) -> bool:
+    """Qwen3-TTS Base (backend ``tts``) o Chatterbox multilingüe."""
+    text = f"{profile_id} {base_model_id or ''}".lower()
+    if backend == "tts":
+        return "qwen3-tts" in text and "base" in text
+    if backend == "chatterbox":
+        return "multilingual" in text
+    return False
+
+
+# ── Puro: job.json, eventos, nombres ─────────────────────────────────────────
+
+
+def build_job_file(job: WakewordJob) -> dict[str, Any]:
+    """``job.json`` que lee ``wakeword_train.py`` (esquema del plan)."""
+    config = {
+        k: v
+        for k, v in dict(job.config or {}).items()
+        if k not in ("id", "name", "wake_word", "language")
+    }
+    return {
+        "id": str(job.id),
+        "name": job.name,
+        "wake_word": job.wake_word,
+        "language": job.language,
+        **config,
+    }
+
+
+def apply_event(job: WakewordJob, event: dict[str, Any]) -> None:
+    """Refleja un evento de ``wakeword_train.py`` en el trabajo (sin guardar)."""
+    event = finite(event)
+    kind = event.get("event")
+    if kind == "phase":
+        job.phase = str(event.get("phase") or "") or job.phase
+        if event.get("total_steps"):
+            job.progress = {**(job.progress or {}), "total_steps": event["total_steps"]}
+    elif kind == "progress":
+        fields = {k: v for k, v in event.items() if k != "event"}
+        job.progress = {**(job.progress or {}), **fields}
+        step = event.get("step")
+        curve = dict(job.curve or {})
+        for key in CURVE_KEYS:
+            value = event.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                if isinstance(step, int):
+                    points = list(curve.get(key) or [])
+                    points.append([step, round(float(value), 5)])
+                    curve[key] = thin(points, CURVE_MAX_POINTS)
+        job.curve = curve
+    elif kind == "metric":
+        metrics = {k: v for k, v in event.items() if k != "event"}
+        job.report = {**(job.report or {}), **metrics}
+    elif kind == "done":
+        if isinstance(event.get("report"), dict):
+            job.report = {**(job.report or {}), **event["report"]}
+    elif kind == "error":
+        job.error = str(event.get("message") or "error")[:4000]
+
+
+def deep_merge(base: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+    """``changes`` sobre ``base``; los diccionarios se mezclan, el resto se sustituye."""
+    out = dict(base)
+    for key, value in changes.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = deep_merge(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def safe_sample_name(original: str) -> str:
+    """Nombre de fichero seguro para una toma: sin rutas ni caracteres raros, ``.wav``."""
+    base = original.replace("\\", "/").rsplit("/", 1)[-1]
+    stem = base.rsplit(".", 1)[0] if "." in base else base
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-._")[:80]
+    return f"{stem or 'toma'}.wav"
+
+
+def valid_sample_name(name: str) -> bool:
+    return bool(SAMPLE_NAME_RE.match(name)) and ".." not in name
+
+
+def token_matches(expected: str | None, given: str) -> bool:
+    """Comparación en tiempo constante; sin token (trabajo sin terminar) nunca casa."""
+    if not expected or not given:
+        return False
+    return hmac.compare_digest(expected.encode(), given.encode())
+
+
+def esphome_yaml(url: str) -> str:
+    """Fragmento de ``micro_wake_word`` para pegar en la configuración de ESPHome."""
+    return f"micro_wake_word:\n  models:\n    - model: {url}\n"
+
+
+def wav_seconds(path: Path) -> float:
+    with wave.open(str(path), "rb") as handle:
+        frames = handle.getnframes()
+        rate = handle.getframerate() or 16000
+    return round(frames / rate, 3)
+
+
+async def convert_to_wav16k(src: Path, dest: Path, max_seconds: float) -> float:
+    """Convierte cualquier audio a WAV 16 kHz mono 16 bits con ffmpeg.
+
+    Corta a ``max_seconds + 1`` para no convertir horas de audio por error;
+    devuelve la duración del resultado. Lanza :class:`WakewordError` si
+    ffmpeg no lo entiende.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(src),
+        "-t", str(int(max_seconds) + 1),
+        "-vn", "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", "-f", "wav", str(dest),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )  # fmt: skip
+    try:
+        _out, err = await asyncio.wait_for(proc.communicate(), timeout=FFMPEG_TIMEOUT_S)
+    except TimeoutError as exc:
+        proc.kill()
+        await proc.wait()
+        raise WakewordError("La conversión del audio tardó demasiado") from exc
+    if proc.returncode != 0:
+        await asyncio.to_thread(dest.unlink, missing_ok=True)
+        message = (err or b"").decode("utf-8", errors="replace").strip().splitlines()[-1:] or [""]
+        raise WakewordError(f"No es un audio que se pueda leer ({message[0][:200]})")
+    return await asyncio.to_thread(wav_seconds, dest)
+
+
+def unzip_audio(archive: Path, dest: Path, limit_bytes: int = MAX_UPLOAD_BYTES) -> list[Path]:
+    """Extrae del ZIP solo los audios, con nombres saneados y tope de tamaño.
+
+    No usa ``extractall``: cada miembro se escribe con un nombre propio dentro
+    de ``dest`` (nada de rutas del ZIP), y se corta si lo descomprimido pasa de
+    ``limit_bytes`` (bombas ZIP).
+    """
+    out: list[Path] = []
+    total = 0
+    try:
+        handle = zipfile.ZipFile(archive)
+    except zipfile.BadZipFile as exc:
+        raise WakewordError("El ZIP no es válido") from exc
+    with handle:
+        members = [
+            m
+            for m in handle.infolist()
+            if not m.is_dir()
+            and m.filename.lower().endswith(AUDIO_EXTENSIONS)
+            and not m.filename.rsplit("/", 1)[-1].startswith(".")
+            and "__MACOSX" not in m.filename
+        ]
+        if len(members) > MAX_ZIP_MEMBERS:
+            raise WakewordError(f"El ZIP tiene más de {MAX_ZIP_MEMBERS} audios")
+        for index, member in enumerate(members):
+            total += member.file_size
+            if total > limit_bytes:
+                raise WakewordError("El ZIP descomprimido es demasiado grande")
+            ext = "." + member.filename.rsplit(".", 1)[-1].lower()
+            target = dest / f"{index:05d}{ext}"
+            written = 0
+            with handle.open(member) as src, target.open("wb") as dst:
+                while chunk := src.read(1 << 20):
+                    written += len(chunk)
+                    if (
+                        written > member.file_size
+                        or total - member.file_size + written > limit_bytes
+                    ):
+                        raise WakewordError("El ZIP descomprimido es demasiado grande")
+                    dst.write(chunk)
+            out.append(target)
+            # Se conserva el nombre original (saneado después) al lado.
+            target.with_suffix(target.suffix + ".name").write_text(member.filename)
+    return out
+
+
+# ── Gestor ───────────────────────────────────────────────────────────────────
+
+
+class WakewordManager:
+    def __init__(self, app: Any) -> None:
+        self._app = app
+        self.root = Path(settings.training_data_dir) / "wakeword"
+        self._tasks: dict[uuid.UUID, asyncio.Task] = {}
+        self._lock = asyncio.Lock()
+        self._wake = asyncio.Event()
+        self._loop_task: asyncio.Task | None = None
+        self._last_save: dict[uuid.UUID, float] = {}
+        self._pending: dict[uuid.UUID, list[dict]] = {}
+        self._set_locks: dict[uuid.UUID, asyncio.Lock] = {}
+        self._api_key: str | None = None
+
+    # ── ciclo de vida ──
+    async def start(self) -> None:
+        for sub in ("samples", "jobs", "served", "tmp"):
+            (self.root / sub).mkdir(parents=True, exist_ok=True)
+        if not settings.wakeword_cache_host_dir.strip():
+            (Path(settings.training_data_dir) / "cache" / "wakeword").mkdir(
+                parents=True, exist_ok=True
+            )
+        try:
+            self._api_key = await self._create_service_identity()
+        except Exception as exc:  # noqa: BLE001 — sin clave no hay clones ni filtro STT
+            logger.warning("wakeword_service_identity_failed", error=str(exc))
+        await self._recover()
+        self._loop_task = asyncio.create_task(self._scheduler(), name="wakeword-scheduler")
+
+    async def stop(self) -> None:
+        tasks = [self._loop_task, *self._tasks.values()]
+        for task in tasks:
+            if task:
+                task.cancel()
+        for task in tasks:
+            if task:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+
+    @property
+    def api_key(self) -> str | None:
+        return self._api_key
+
+    async def _create_service_identity(self) -> str:
+        """Usuario de servicio ``ocabra-wakeword`` con una clave nueva en cada arranque.
+
+        ``system_admin`` para poder usar cualquier modelo de TTS/STT sin
+        depender de grupos. La clave solo vive en memoria; la anterior se borra.
+        """
+        import sqlalchemy as sa
+
+        from ocabra.core.auth_manager import generate_api_key, hash_password_async
+        from ocabra.db.auth import ApiKey, User, UserRole
+
+        raw, key_hash, prefix = generate_api_key()
+        async with AsyncSessionLocal() as session:
+            user = await session.scalar(select(User).where(User.username == SERVICE_USERNAME))
+            if user is None:
+                user = User(
+                    username=SERVICE_USERNAME,
+                    email=None,
+                    hashed_password=await hash_password_async(secrets.token_urlsafe(48)),
+                    role=UserRole.system_admin.value,
+                    is_active=True,
+                )
+                session.add(user)
+                await session.flush()
+            else:
+                user.is_active = True
+                user.role = UserRole.system_admin.value
+            await session.execute(
+                sa.delete(ApiKey).where(ApiKey.user_id == user.id, ApiKey.name == SERVICE_KEY_NAME)
+            )
+            session.add(
+                ApiKey(user_id=user.id, name=SERVICE_KEY_NAME, key_hash=key_hash, key_prefix=prefix)
+            )
+            await session.commit()
+        return raw
+
+    async def _recover(self) -> None:
+        """Lo que estaba en marcha murió con la api."""
+        async with AsyncSessionLocal() as session:
+            rows = (
+                await session.execute(select(WakewordJob).where(WakewordJob.status.in_(RUNNING)))
+            ).scalars()
+            for job in rows:
+                job.status = "failed"
+                job.error = "La api se reinició durante el entrenamiento; vuelve a lanzarlo"
+                job.finished_at = datetime.now(UTC)
+                job.phase = None
+            await session.commit()
+
+    # ── recursos ──
+    async def resources(self, language: str) -> dict[str, Any]:
+        catalog = resources_catalog(language, cache_dir_in_api())
+        catalog["clone_engines"] = await self.clone_engines()
+        catalog["piper"]["installed"] = [p["model_id"] for p in await self.piper_profiles()]
+        return catalog
+
+    async def _profiles(self) -> list[tuple[Any, str | None, Any]]:
+        """(perfil, backend, estado) de los perfiles habilitados."""
+        registry = getattr(self._app.state, "profile_registry", None)
+        mm = getattr(self._app.state, "model_manager", None)
+        if registry is None:
+            return []
+        out = []
+        for profile in await registry.list_enabled():
+            base = profile.base_model_id or ""
+            state = await mm.get_state(base) if (mm is not None and base) else None
+            backend = (
+                getattr(state, "backend_type", None)
+                or profile.backend
+                or (base.split("/", 1)[0] if "/" in base else None)
+            )
+            out.append((profile, backend, state))
+        return out
+
+    @staticmethod
+    def _loaded(state: Any) -> bool:
+        status = getattr(state, "status", None)
+        return str(getattr(status, "value", status)) == "loaded"
+
+    async def clone_engines(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "model_id": profile.profile_id,
+                "name": profile.display_name or profile.profile_id,
+                "backend": backend,
+                "loaded": self._loaded(state),
+            }
+            for profile, backend, state in await self._profiles()
+            if is_clone_engine(profile.profile_id, backend, profile.base_model_id)
+        ]
+
+    async def piper_profiles(self) -> list[dict[str, Any]]:
+        return [
+            {"model_id": profile.profile_id, "name": profile.display_name or profile.profile_id}
+            for profile, backend, _state in await self._profiles()
+            if backend == "piper" or profile.profile_id.startswith("piper")
+        ]
+
+    # ── escucha previa ──
+    async def preview(
+        self,
+        *,
+        phrase: str,
+        language: str,
+        source: str,
+        voice: str | None = None,
+        engine: str | None = None,
+        reference: dict[str, str] | None = None,
+        count: int = 4,
+    ) -> list[dict[str, Any]]:
+        """Unos pocos clips con la frase, sintetizados por la API de oCabra."""
+        if not self._api_key:
+            raise WakewordError("No hay clave de servicio para llamar a la API", 503)
+        count = max(1, min(int(count), 6))
+        requests: list[tuple[str, dict[str, Any]]] = []
+        if source in ("clone", "engine"):
+            engines = {e["model_id"] for e in await self.clone_engines()}
+            if not engine or engine not in engines:
+                raise WakewordError(
+                    "Elige un motor de clonación instalado (Qwen3-TTS Base o Chatterbox multilingüe)",
+                    409,
+                )
+            body: dict[str, Any] = {"model": engine, "input": phrase, "language": language}
+            if reference:
+                body["reference_audio"] = base64.b64encode(
+                    (
+                        await self.sample_file(uuid.UUID(reference["set_id"]), reference["name"])
+                    ).read_bytes()
+                ).decode()
+            for i in range(count):
+                requests.append((f"{engine} #{i + 1}", dict(body)))
+        elif source == "piper":
+            piper = await self.piper_profiles()
+            lang = language.lower().split("-")[0]
+            same_language = [p for p in piper if f"-{lang}-" in f"-{p['model_id'].lower()}-"]
+            if voice:
+                chosen = [p for p in piper if p["model_id"] == voice]
+            else:
+                chosen = same_language
+            if not chosen:
+                raise WakewordError(
+                    "No hay ninguna voz Piper de este idioma instalada en oCabra para "
+                    "escucharla aquí (el entrenador descarga las suyas al preparar)",
+                    409,
+                )
+            speeds = (1.0, 0.9, 1.1)
+            for i in range(count):
+                profile = chosen[i % len(chosen)]
+                speed = speeds[(i // len(chosen)) % len(speeds)]
+                requests.append(
+                    (
+                        f"{profile['name']} ×{speed}",
+                        {"model": profile["model_id"], "input": phrase, "speed": speed},
+                    )
+                )
+        elif source == "libritts":
+            raise WakewordError(
+                "LibriTTS solo se genera dentro del entrenador; no se puede escuchar aquí", 409
+            )
+        else:
+            raise WakewordError(f"Fuente desconocida: {source}")
+        return await self._synthesize(requests)
+
+    async def _synthesize(self, requests: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+        import httpx
+
+        clips: list[dict[str, Any]] = []
+        async with httpx.AsyncClient(
+            base_url=API_URL,
+            timeout=httpx.Timeout(300.0, connect=10.0),
+            headers={"Authorization": f"Bearer {self._api_key}"},
+        ) as client:
+            for label, body in requests:
+                try:
+                    response = await client.post(
+                        "/v1/audio/speech", json={**body, "response_format": "wav"}
+                    )
+                except httpx.HTTPError as exc:
+                    clips.append({"label": label, "error": str(exc)[:300]})
+                    continue
+                if response.status_code != 200:
+                    try:
+                        detail = response.json().get("error", {}).get("message")
+                    except (ValueError, AttributeError):
+                        detail = None
+                    clips.append(
+                        {"label": label, "error": detail or f"HTTP {response.status_code}"}
+                    )
+                    continue
+                clips.append(
+                    {
+                        "label": label,
+                        "mime": "audio/wav",
+                        "audio_b64": base64.b64encode(response.content).decode(),
+                    }
+                )
+        return clips
+
+    # ── conjuntos de muestras ──
+    def sample_dir(self, set_id: uuid.UUID) -> Path:
+        return self.root / "samples" / str(set_id)
+
+    async def create_sample_set(
+        self, data: dict[str, Any], user_id: uuid.UUID | None
+    ) -> WakewordSampleSet:
+        if data.get("kind") not in SAMPLE_KINDS:
+            raise WakewordError(f"'kind' tiene que ser uno de {list(SAMPLE_KINDS)}")
+        async with AsyncSessionLocal() as session:
+            row = WakewordSampleSet(
+                name=data["name"],
+                kind=data["kind"],
+                language=data.get("language"),
+                phrase=data.get("phrase"),
+                sample_count=0,
+                total_seconds=0.0,
+                speakers=[],
+                created_by=user_id,
+            )
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+        self.sample_dir(row.id).mkdir(parents=True, exist_ok=True)
+        return row
+
+    async def get_sample_set(self, set_id: uuid.UUID) -> WakewordSampleSet:
+        async with AsyncSessionLocal() as session:
+            row = await session.get(WakewordSampleSet, set_id)
+            if row is None:
+                raise WakewordError("Conjunto no encontrado", 404)
+            return row
+
+    async def delete_sample_set(self, set_id: uuid.UUID) -> None:
+        async with AsyncSessionLocal() as session:
+            row = await session.get(WakewordSampleSet, set_id)
+            if row is None:
+                raise WakewordError("Conjunto no encontrado", 404)
+            busy = (
+                (await session.execute(select(WakewordJob).where(WakewordJob.status.in_(ACTIVE))))
+                .scalars()
+                .all()
+            )
+            for job in busy:
+                if str(set_id) in _set_ids(job.config):
+                    raise WakewordError("Lo usa un trabajo en marcha; espera o cancélalo", 409)
+            await session.delete(row)
+            await session.commit()
+        await asyncio.to_thread(shutil.rmtree, self.sample_dir(set_id), True)
+
+    def _index(self, set_id: uuid.UUID) -> dict[str, dict[str, Any]]:
+        path = self.sample_dir(set_id) / "index.json"
+        if not path.exists():
+            return {}
+        try:
+            data = json.loads(path.read_text())
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _write_index(self, set_id: uuid.UUID, index: dict[str, dict[str, Any]]) -> None:
+        path = self.sample_dir(set_id) / "index.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(index, ensure_ascii=False, indent=1))
+        tmp.replace(path)
+
+    async def _refresh_set(self, set_id: uuid.UUID, index: dict[str, dict[str, Any]]) -> None:
+        async with AsyncSessionLocal() as session:
+            row = await session.get(WakewordSampleSet, set_id)
+            if row is None:
+                return
+            row.sample_count = len(index)
+            row.total_seconds = round(sum(float(v.get("seconds") or 0) for v in index.values()), 2)
+            row.speakers = sorted({v["speaker"] for v in index.values() if v.get("speaker")})
+            row.updated_at = datetime.now(UTC)
+            await session.commit()
+
+    def _lock_for(self, set_id: uuid.UUID) -> asyncio.Lock:
+        return self._set_locks.setdefault(set_id, asyncio.Lock())
+
+    async def add_files(
+        self, set_id: uuid.UUID, uploads: list[tuple[str, Path]], speaker: str | None
+    ) -> dict[str, Any]:
+        """Convierte y guarda las subidas (``(nombre original, fichero temporal)``).
+
+        Un ``.zip`` se abre y se procesa cada audio de dentro. Lo que no se
+        puede leer o es demasiado largo se devuelve en ``rejected``.
+        """
+        row = await self.get_sample_set(set_id)
+        limit = MAX_POSITIVE_SECONDS if row.kind == "positive" else MAX_AMBIENT_SECONDS
+        folder = self.sample_dir(set_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        speaker = (speaker or "").strip()[:80] or None
+        added: list[dict[str, Any]] = []
+        rejected: list[dict[str, str]] = []
+        work = Path(await asyncio.to_thread(_mkdtemp, self.root / "tmp"))
+        try:
+            items: list[tuple[str, Path]] = []
+            for original, path in uploads:
+                if original.lower().endswith(".zip"):
+                    try:
+                        inner = await asyncio.to_thread(
+                            unzip_audio, path, Path(await asyncio.to_thread(_mkdtemp, work))
+                        )
+                    except WakewordError as exc:
+                        rejected.append({"name": original, "reason": str(exc)})
+                        continue
+                    for member in inner:
+                        name_file = member.with_suffix(member.suffix + ".name")
+                        items.append((name_file.read_text(), member))
+                elif original.lower().endswith(AUDIO_EXTENSIONS):
+                    items.append((original, path))
+                else:
+                    rejected.append({"name": original, "reason": "Formato no admitido"})
+            async with self._lock_for(set_id):
+                index = self._index(set_id)
+                for original, path in items:
+                    name = _unique(safe_sample_name(original), index, folder)
+                    dest = folder / name
+                    try:
+                        seconds = await convert_to_wav16k(path, dest, limit)
+                    except WakewordError as exc:
+                        rejected.append({"name": original, "reason": str(exc)})
+                        continue
+                    if seconds > limit:
+                        dest.unlink(missing_ok=True)
+                        rejected.append({"name": original, "reason": f"Dura más de {int(limit)} s"})
+                        continue
+                    if seconds < 0.2:
+                        dest.unlink(missing_ok=True)
+                        rejected.append({"name": original, "reason": "Está vacío"})
+                        continue
+                    entry = {
+                        "speaker": speaker,
+                        "seconds": seconds,
+                        "size": dest.stat().st_size,
+                        "created_at": datetime.now(UTC).isoformat(),
+                    }
+                    index[name] = entry
+                    added.append({"name": name, **entry})
+                self._write_index(set_id, index)
+                await self._refresh_set(set_id, index)
+        finally:
+            await asyncio.to_thread(shutil.rmtree, work, True)
+        return {"added": added, "rejected": rejected}
+
+    async def list_files(self, set_id: uuid.UUID) -> list[dict[str, Any]]:
+        await self.get_sample_set(set_id)
+        index = self._index(set_id)
+        return [{"name": name, **meta} for name, meta in sorted(index.items())]
+
+    async def sample_file(self, set_id: uuid.UUID, name: str) -> Path:
+        await self.get_sample_set(set_id)
+        if not valid_sample_name(name):
+            raise WakewordError("Nombre de fichero no válido", 400)
+        path = self.sample_dir(set_id) / name
+        if not path.is_file():
+            raise WakewordError("Fichero no encontrado", 404)
+        return path
+
+    async def delete_file(self, set_id: uuid.UUID, name: str) -> None:
+        path = await self.sample_file(set_id, name)
+        async with self._lock_for(set_id):
+            index = self._index(set_id)
+            index.pop(name, None)
+            path.unlink(missing_ok=True)
+            self._write_index(set_id, index)
+            await self._refresh_set(set_id, index)
+
+    # ── trabajos ──
+    async def _check_gpu(self, gpu: Any) -> None:
+        gm = getattr(self._app.state, "gpu_manager", None)
+        states = await gm.get_all_states() if gm else []
+        if not isinstance(gpu, int) or not any(s.index == gpu for s in states):
+            raise WakewordError(f"No existe la GPU {gpu} en este nodo")
+
+    async def _check_sets(self, config: dict[str, Any]) -> None:
+        sources = config.get("sources") or {}
+        negatives = config.get("negatives") or {}
+        wanted = [("positive", s) for s in sources.get("user_sets") or []] + [
+            ("ambient", s) for s in negatives.get("ambient_sets") or []
+        ]
+        async with AsyncSessionLocal() as session:
+            for kind, raw in wanted:
+                try:
+                    set_id = uuid.UUID(str(raw))
+                except ValueError as exc:
+                    raise WakewordError(f"Conjunto no válido: {raw}") from exc
+                row = await session.get(WakewordSampleSet, set_id)
+                if row is None:
+                    raise WakewordError(f"No existe el conjunto {raw}", 404)
+                if row.kind != kind:
+                    raise WakewordError(
+                        f"El conjunto «{row.name}» es de tipo {row.kind}, no {kind}"
+                    )
+
+    async def create_job(
+        self, data: dict[str, Any], user_id: uuid.UUID | None, parent_id: uuid.UUID | None = None
+    ) -> WakewordJob:
+        config = dict(data.get("config") or {})
+        await self._check_gpu(data.get("gpu"))
+        await self._check_sets(config)
+        async with AsyncSessionLocal() as session:
+            job = WakewordJob(
+                name=data.get("name") or data["wake_word"],
+                wake_word=data["wake_word"],
+                language=data["language"],
+                config=config,
+                gpu=data.get("gpu"),
+                parent_id=parent_id,
+                status="queued",
+                created_by=user_id,
+            )
+            session.add(job)
+            await session.commit()
+            await session.refresh(job)
+        self._wake.set()
+        return job
+
+    async def iterate_job(
+        self, job_id: uuid.UUID, changes: dict[str, Any], user_id: uuid.UUID | None
+    ) -> WakewordJob:
+        """Trabajo nuevo con la configuración de otro y los cambios mezclados encima."""
+        parent = await self.get_job(job_id)
+        data = {
+            "name": changes.get("name") or parent.name,
+            "wake_word": changes.get("wake_word") or parent.wake_word,
+            "language": changes.get("language") or parent.language,
+            "gpu": changes["gpu"] if changes.get("gpu") is not None else parent.gpu,
+            "config": deep_merge(dict(parent.config or {}), dict(changes.get("config") or {})),
+        }
+        return await self.create_job(data, user_id, parent_id=parent.id)
+
+    async def cancel_job(self, job_id: uuid.UUID) -> WakewordJob:
+        async with AsyncSessionLocal() as session:
+            job = await session.get(WakewordJob, job_id)
+            if job is None:
+                raise WakewordError("Trabajo no encontrado", 404)
+            if job.status not in ACTIVE:
+                raise WakewordError("El trabajo ya terminó", 409)
+            job.status, job.error, job.phase = "cancelled", "Cancelado", None
+            job.finished_at = datetime.now(UTC)
+            await session.commit()
+        task = self._tasks.get(job_id)
+        if task:
+            # Cancelar la tarea cierra el stream de docker-agent, que para el contenedor.
+            task.cancel()
+        return await self.get_job(job_id)
+
+    async def delete_job(self, job_id: uuid.UUID) -> None:
+        async with AsyncSessionLocal() as session:
+            job = await session.get(WakewordJob, job_id)
+            if job is None:
+                raise WakewordError("Trabajo no encontrado", 404)
+            if job.status in ACTIVE:
+                raise WakewordError("Está en marcha; cancélalo antes", 409)
+            await session.delete(job)
+            await session.commit()
+        for folder in (self.job_dir(job_id), self.served_dir(job_id)):
+            await asyncio.to_thread(shutil.rmtree, folder, True)
+
+    async def get_job(self, job_id: uuid.UUID) -> WakewordJob:
+        async with AsyncSessionLocal() as session:
+            job = await session.get(WakewordJob, job_id)
+            if job is None:
+                raise WakewordError("Trabajo no encontrado", 404)
+            return job
+
+    def job_dir(self, job_id: uuid.UUID) -> Path:
+        return self.root / "jobs" / str(job_id)
+
+    def served_dir(self, job_id: uuid.UUID) -> Path:
+        return self.root / "served" / str(job_id)
+
+    def job_log(self, job_id: uuid.UUID, limit: int) -> list[str]:
+        return tail_lines(self.job_dir(job_id) / "log.txt", limit)
+
+    def artifact(self, job: WakewordJob, what: str) -> Path:
+        """``tflite`` o ``json`` servidos de un trabajo terminado."""
+        slug = (job.artifacts or {}).get("slug")
+        if job.status != "completed" or not slug or what not in ("tflite", "json"):
+            raise WakewordError("Este trabajo no tiene resultado", 404)
+        path = self.served_dir(job.id) / f"{slug}.{what}"
+        if not path.is_file():
+            raise WakewordError("Falta el fichero del resultado", 404)
+        return path
+
+    def artifacts_zip(self, job: WakewordJob) -> bytes:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for what in ("tflite", "json"):
+                path = self.artifact(job, what)
+                archive.write(path, path.name)
+            report = self.job_dir(job.id) / "out" / "report.json"
+            if report.is_file():
+                archive.write(report, "report.json")
+        return buffer.getvalue()
+
+    async def public_file(self, job_id: uuid.UUID, token: str, filename: str) -> Path:
+        """Fichero de la ruta pública de ESPHome; 404 ante cualquier duda."""
+        async with AsyncSessionLocal() as session:
+            job = await session.get(WakewordJob, job_id)
+        if job is None or not token_matches(job.public_token, token):
+            raise WakewordError("No encontrado", 404)
+        slug = (job.artifacts or {}).get("slug")
+        if not slug or filename not in (f"{slug}.json", f"{slug}.tflite"):
+            raise WakewordError("No encontrado", 404)
+        return self.artifact(job, filename.rsplit(".", 1)[1])
+
+    # ── ejecución ──
+    async def _scheduler(self) -> None:
+        """Lanza lo que está en cola, uno a la vez."""
+        while True:
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=30)
+            except TimeoutError:
+                pass
+            self._wake.clear()
+            try:
+                if self._lock.locked() or self._tasks:
+                    continue
+                async with AsyncSessionLocal() as session:
+                    job = (
+                        await session.execute(
+                            select(WakewordJob)
+                            .where(WakewordJob.status == "queued")
+                            .order_by(WakewordJob.created_at)
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+                if job is not None:
+                    self._spawn(job.id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.exception("wakeword_scheduler_failed")
+
+    def _spawn(self, job_id: uuid.UUID) -> None:
+        task = asyncio.create_task(self._run(job_id), name=f"wakeword-job-{job_id}")
+        self._tasks[job_id] = task
+
+        def done(_t: asyncio.Task) -> None:
+            self._tasks.pop(job_id, None)
+            self._wake.set()
+
+        task.add_done_callback(done)
+
+    async def _claim(self, job_id: uuid.UUID) -> WakewordJob | None:
+        async with AsyncSessionLocal() as session:
+            job = await session.get(WakewordJob, job_id)
+            if job is None or job.status != "queued":
+                return None
+            job.status, job.phase, job.started_at = "preparing", "copying", datetime.now(UTC)
+            job.error, job.progress, job.curve, job.report = None, None, None, None
+            await session.commit()
+            await session.refresh(job)
+            return job
+
+    async def _set(self, job_id: uuid.UUID, **fields: Any) -> WakewordJob | None:
+        """Cambia campos de un trabajo en marcha (no toca uno ya terminado o cancelado)."""
+        async with AsyncSessionLocal() as session:
+            job = await session.get(WakewordJob, job_id)
+            if job is None or job.status in FINISHED:
+                return None
+            for key, value in fields.items():
+                setattr(job, key, value)
+            await session.commit()
+            await session.refresh(job)
+            return job
+
+    async def prepare_folder(self, job: WakewordJob) -> Path:
+        """Carpeta del trabajo: scripts, muestras del usuario y ``job.json``."""
+        folder = self.job_dir(job.id)
+        (folder / "out").mkdir(parents=True, exist_ok=True)
+        for src in sorted(SCRIPTS_DIR.glob("*.py")):
+            shutil.copy2(src, folder / src.name)
+        config = job.config or {}
+        groups = {
+            "user": (config.get("sources") or {}).get("user_sets") or [],
+            "ambient": (config.get("negatives") or {}).get("ambient_sets") or [],
+        }
+        for group, ids in groups.items():
+            for raw in ids:
+                set_id = uuid.UUID(str(raw))
+                src = self.sample_dir(set_id)
+                dest = folder / "samples" / group / str(set_id)
+                if dest.exists():
+                    await asyncio.to_thread(shutil.rmtree, dest)
+                dest.mkdir(parents=True)
+                for wav in sorted(src.glob("*.wav")):
+                    await asyncio.to_thread(shutil.copy2, wav, dest / wav.name)
+        (folder / "job.json").write_text(
+            json.dumps(build_job_file(job), ensure_ascii=False, indent=2)
+        )
+        return folder
+
+    async def _apply_events(
+        self, job_id: uuid.UUID, events: list[dict], *, force: bool = False
+    ) -> None:
+        if not events and not self._pending.get(job_id):
+            return
+        now = asyncio.get_running_loop().time()
+        important = any(e.get("event") != "progress" for e in events)
+        if (
+            not (force or important)
+            and now - self._last_save.get(job_id, 0) < PROGRESS_SAVE_EVERY_S
+        ):
+            self._pending.setdefault(job_id, []).extend(events)
+            return
+        events = [*self._pending.pop(job_id, []), *events]
+        self._last_save[job_id] = now
+        async with AsyncSessionLocal() as session:
+            job = await session.get(WakewordJob, job_id)
+            if job is None or job.status in FINISHED:
+                return
+            for event in events:
+                apply_event(job, event)
+            await session.commit()
+
+    async def _stream(self, job_id: uuid.UUID, folder: Path, kind: str, **args: Any) -> int | None:
+        """Una ejecución del entrenador; vuelca la salida en ``log.txt``."""
+        from ocabra.core import docker_ops
+
+        code: int | None = None
+        lines = docker_ops.stream("training.run", kind=kind, id=str(job_id), **args)
+        try:
+            with (folder / "log.txt").open("a", encoding="utf-8") as handle:
+                handle.write(f"[api] {kind}\n")
+                async for line in lines:
+                    if line.startswith(docker_ops.EXIT_MARKER):
+                        code = int(line[len(docker_ops.EXIT_MARKER) :])
+                        break
+                    handle.write(line + "\n")
+                    handle.flush()
+                    event = parse_event(line)
+                    if event:
+                        await self._apply_events(job_id, [event])
+        finally:
+            await lines.aclose()
+        await self._apply_events(job_id, [], force=True)
+        return code
+
+    async def _run(self, job_id: uuid.UUID) -> None:
+        async with self._lock:
+            job = await self._claim(job_id)
+            if job is None:
+                return
+            gpu = job.gpu
+            lock_key = f"service:wakeword-{job_id}"
+            gm = getattr(self._app.state, "gpu_manager", None)
+            mm = getattr(self._app.state, "model_manager", None)
+            locked = False
+            try:
+                folder = await self.prepare_folder(job)
+                if not self._api_key:
+                    raise WakewordError("No hay clave de servicio para llamar a la API")
+                await self._set(job_id, phase="assets")
+                code = await self._stream(job_id, folder, "wakeword-prepare", api_key=self._api_key)
+                if code != 0:
+                    await self._finalize(job_id, ok=False, error=self._failure(folder, code))
+                    return
+                job = await self._set(job_id, status="training", phase="reserving")
+                if job is None or job.status != "training":
+                    return
+                if gm is not None and gpu is not None:
+                    need = int(settings.wakeword_tf_memory_mb) + VRAM_MARGIN_MB
+                    if mm is not None:
+                        from ocabra.core.scheduler import InsufficientVRAMError
+
+                        try:
+                            await mm.ensure_vram_free(
+                                f"wakeword-{job_id}", need, gpu, suppress_reload_seconds=300
+                            )
+                        except InsufficientVRAMError as exc:
+                            raise WakewordError(
+                                f"No se pudieron liberar {need} MB en la GPU {gpu}: {exc}"
+                            ) from exc
+                    await gm.lock_vram(gpu, need, lock_key)
+                    locked = True
+                code = await self._stream(job_id, folder, "wakeword-train", gpu=gpu)
+                await self._finalize(
+                    job_id,
+                    ok=code == 0,
+                    error=None if code == 0 else self._failure(folder, code),
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("wakeword_job_failed", job_id=str(job_id))
+                await self._finalize(job_id, ok=False, error=str(exc)[:4000])
+            finally:
+                if locked and gm is not None and gpu is not None:
+                    await gm.unlock_vram(gpu, lock_key)
+
+    @staticmethod
+    def _failure(folder: Path, code: int | None) -> str:
+        tail = "\n".join(tail_lines(folder / "log.txt", 20))
+        return f"El entrenador terminó con código {code}\n{tail}"[:4000]
+
+    async def _finalize(self, job_id: uuid.UUID, *, ok: bool, error: str | None) -> None:
+        out = self.job_dir(job_id) / "out"
+        async with AsyncSessionLocal() as session:
+            job = await session.get(WakewordJob, job_id)
+            if job is None or job.status in FINISHED:
+                return
+            report_file = out / "report.json"
+            if report_file.exists():
+                with contextlib.suppress(ValueError):
+                    job.report = finite(
+                        {**(job.report or {}), **json.loads(report_file.read_text())}
+                    )
+            slug = str((job.report or {}).get("slug") or "")
+            if ok:
+                if not SLUG_RE.match(slug):
+                    ok, error = False, "El entrenador no dejó un resultado (falta «slug»)"
+                elif not (out / f"{slug}.tflite").is_file() or not (out / f"{slug}.json").is_file():
+                    ok, error = False, f"Faltan {slug}.tflite o {slug}.json en la salida"
+            if ok:
+                served = self.served_dir(job_id)
+                served.mkdir(parents=True, exist_ok=True)
+                for ext in ("tflite", "json"):
+                    await asyncio.to_thread(
+                        shutil.copy2, out / f"{slug}.{ext}", served / f"{slug}.{ext}"
+                    )
+                job.artifacts = {
+                    "slug": slug,
+                    "tflite": f"{slug}.tflite",
+                    "json": f"{slug}.json",
+                    "tflite_kb": round((served / f"{slug}.tflite").stat().st_size / 1024, 1),
+                }
+                job.public_token = secrets.token_urlsafe(24)
+                job.status = "completed"
+                job.error = None
+            else:
+                job.status = "failed"
+                job.error = error or job.error or "Falló"
+            job.phase = None
+            job.finished_at = datetime.now(UTC)
+            await session.commit()
+
+
+def _set_ids(config: dict[str, Any] | None) -> set[str]:
+    config = config or {}
+    return {
+        str(s)
+        for s in [
+            *((config.get("sources") or {}).get("user_sets") or []),
+            *((config.get("negatives") or {}).get("ambient_sets") or []),
+        ]
+    }
+
+
+def _unique(name: str, index: dict[str, Any], folder: Path) -> str:
+    stem = name[: -len(".wav")]
+    candidate, n = name, 2
+    while candidate in index or (folder / candidate).exists():
+        candidate = f"{stem}-{n}.wav"
+        n += 1
+    return candidate
+
+
+def _mkdtemp(parent: Path) -> str:
+    import tempfile
+
+    parent.mkdir(parents=True, exist_ok=True)
+    return tempfile.mkdtemp(dir=parent)

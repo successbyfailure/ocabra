@@ -427,6 +427,35 @@ hub o en un pod de RunPod (ver `docs/tasks/training-plan.md`). Las rutas
 | PUT | `/ocabra/training/pod/{job_id}/artifacts/{rel:path}` | Artifact chunk uploaded by the pod | token del trabajo |
 | POST | `/ocabra/training/pod/{job_id}/finish` | The pod finished | token del trabajo |
 
+## Palabras de activación (microWakeWord → ESPHome)
+
+Conjuntos de grabaciones del usuario y trabajos que entrenan un modelo
+`micro_wake_word` (ver `docs/tasks/wakeword-training-plan.md`). La ruta
+`/wakewords/*` no lleva auth: ESPHome la descarga con el token del trabajo en
+la ruta (regla propia en Caddy).
+
+| Método | Ruta | Qué hace | Acceso |
+|---|---|---|---|
+| GET | `/ocabra/training/wakeword/resources` | Wake-word training resources (voices, corpora, negatives, clone engines) | `model_manager` |
+| POST | `/ocabra/training/wakeword/preview` | Listen to the wake word before training | `model_manager` |
+| GET | `/ocabra/training/wakeword/sample-sets` | List wake-word sample sets | `model_manager` |
+| POST | `/ocabra/training/wakeword/sample-sets` | Create a sample set | `model_manager` |
+| GET | `/ocabra/training/wakeword/sample-sets/{set_id}` | Get a sample set | `model_manager` |
+| DELETE | `/ocabra/training/wakeword/sample-sets/{set_id}` | Delete a sample set | `model_manager` |
+| POST | `/ocabra/training/wakeword/sample-sets/{set_id}/files` | Upload recordings (audio files or a ZIP) | `model_manager` |
+| GET | `/ocabra/training/wakeword/sample-sets/{set_id}/files` | List recordings | `model_manager` |
+| GET | `/ocabra/training/wakeword/sample-sets/{set_id}/files/{name}` | Listen to a recording | `model_manager` |
+| DELETE | `/ocabra/training/wakeword/sample-sets/{set_id}/files/{name}` | Delete a recording | `model_manager` |
+| GET | `/ocabra/training/wakeword/jobs` | List wake-word jobs | `model_manager` |
+| POST | `/ocabra/training/wakeword/jobs` | Train a wake word | `model_manager` |
+| GET | `/ocabra/training/wakeword/jobs/{job_id}` | Get a wake-word job | `model_manager` |
+| POST | `/ocabra/training/wakeword/jobs/{job_id}/cancel` | Cancel a wake-word job | `model_manager` |
+| DELETE | `/ocabra/training/wakeword/jobs/{job_id}` | Delete a job | `model_manager` |
+| GET | `/ocabra/training/wakeword/jobs/{job_id}/log` | Wake-word job log | `model_manager` |
+| POST | `/ocabra/training/wakeword/jobs/{job_id}/iterate` | Improve a job (new job from another with changes) | `model_manager` |
+| GET | `/ocabra/training/wakeword/jobs/{job_id}/download/{what}` | Download the trained model (tflite, json or zip) | `model_manager` |
+| GET | `/wakewords/{job_id}/{token}/{filename}` | Trained wake word for ESPHome (`<slug>.json` / `<slug>.tflite`) | token en la ruta (sin auth) |
+
 ## Daemon Ollama
 
 | Método | Ruta | Qué hace | Acceso |

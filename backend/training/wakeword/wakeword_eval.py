@@ -15,12 +15,12 @@ from typing import Any
 
 # (carpeta, prefijo del fichero) → fuente
 SOURCES = (
-    ("holdout", "hold", "sinteticas_no_vistas", True),
-    ("holdout", "qw-", "clones_no_vistos", True),
-    ("holdout", "cb-", "clones_no_vistos", True),
-    ("holdout", "usr-", "tus_grabaciones", True),
-    ("adversarial", "adv_", "casi_palabras", False),
-    ("adversarial", "adv-", "casi_palabras", False),
+    ("holdout", "hold", "synthetic_unseen", True),
+    ("holdout", "qw-", "clones_unseen", True),
+    ("holdout", "cb-", "clones_unseen", True),
+    ("holdout", "usr-", "user_recordings", True),
+    ("adversarial", "adv_", "near_misses", False),
+    ("adversarial", "adv-", "near_misses", False),
 )
 MAX_PER_SOURCE = 400
 
@@ -44,10 +44,9 @@ def _score(model: Any, path: Path, window: int) -> float:
 
 
 def evaluate(tflite: Path, samples: Path, cutoff: float, window: int = 5) -> dict[str, Any]:
-    """``{fuente: {n, detected, detected_at_0_5, median, positive}}``.
-
-    En las positivas ``detected`` es el acierto; en las casi palabras, la tasa
-    de falsas activaciones (cuanto más baja, mejor).
+    """``{fuente: {count, recall, recall_at_0_5, median}}`` para las positivas
+    y ``{count, false_accept, false_accept_at_0_5, median}`` para las casi
+    palabras (cuanto más baja, mejor). Claves y campos los lee la UI.
     """
     import numpy as np
     from microwakeword.inference import Model
@@ -68,11 +67,13 @@ def evaluate(tflite: Path, samples: Path, cutoff: float, window: int = 5) -> dic
         if not values:
             continue
         arr = np.asarray(values)
+        rate = round(float(np.mean(arr >= cutoff)), 4)
+        rate_05 = round(float(np.mean(arr >= 0.5)), 4)
+        name = "recall" if positive[source] else "false_accept"
         report[source] = {
-            "n": int(arr.size),
-            "positive": positive[source],
-            "detected": round(float(np.mean(arr >= cutoff)), 4),
-            "detected_at_0_5": round(float(np.mean(arr >= 0.5)), 4),
+            "count": int(arr.size),
+            name: rate,
+            f"{name}_at_0_5": rate_05,
             "median": round(float(np.median(arr)), 4),
         }
     return report

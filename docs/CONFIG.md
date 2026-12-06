@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 390 variables, pero una instalación solo necesita las de la
+oCabra lee 394 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -536,6 +536,10 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `TRAINING_IMAGE` | `unsloth/unsloth:core-v0.1.926-beta` | .env (avanzado; casi nunca hace falta) | Entrenamientos gestionados (página Entrenamiento): datasets y trabajos en TRAINING_DATA_DIR; imagen de Unsloth con la que se entrena en local y en pods; tope de horas y disco de un pod de entrenamiento. |
 | `TRAINING_POD_MAX_HOURS` | `12` | .env (avanzado; casi nunca hace falta) | Entrenamientos gestionados (página Entrenamiento): datasets y trabajos en TRAINING_DATA_DIR; imagen de Unsloth con la que se entrena en local y en pods; tope de horas y disco de un pod de entrenamiento. |
 | `TRAINING_POD_DISK_GB` | `200` | .env (avanzado; casi nunca hace falta) | Entrenamientos gestionados (página Entrenamiento): datasets y trabajos en TRAINING_DATA_DIR; imagen de Unsloth con la que se entrena en local y en pods; tope de horas y disco de un pod de entrenamiento. |
+| `WAKEWORD_TRAINING_IMAGE` | `ocabra-wakeword-trainer:latest` | .env (avanzado; casi nunca hace falta) | Palabras de activación (microWakeWord → ESPHome): imagen del entrenador; caché de recursos en el host (vacía = <TRAINING_DATA_DIR del host>/cache/wakeword); tope de memoria de TensorFlow en la GPU (lo único que se reserva); URL pública para la del manifiesto de ESPHome (vacía = la de la petición). |
+| `WAKEWORD_CACHE_HOST_DIR` | — | .env (avanzado; casi nunca hace falta) | Palabras de activación (microWakeWord → ESPHome): imagen del entrenador; caché de recursos en el host (vacía = <TRAINING_DATA_DIR del host>/cache/wakeword); tope de memoria de TensorFlow en la GPU (lo único que se reserva); URL pública para la del manifiesto de ESPHome (vacía = la de la petición). |
+| `WAKEWORD_TF_MEMORY_MB` | `4096` | .env (avanzado; casi nunca hace falta) | Palabras de activación (microWakeWord → ESPHome): imagen del entrenador; caché de recursos en el host (vacía = <TRAINING_DATA_DIR del host>/cache/wakeword); tope de memoria de TensorFlow en la GPU (lo único que se reserva); URL pública para la del manifiesto de ESPHome (vacía = la de la petición). |
+| `WAKEWORD_PUBLIC_BASE_URL` | — | .env (avanzado; casi nunca hace falta) | Palabras de activación (microWakeWord → ESPHome): imagen del entrenador; caché de recursos en el host (vacía = <TRAINING_DATA_DIR del host>/cache/wakeword); tope de memoria de TensorFlow en la GPU (lo único que se reserva); URL pública para la del manifiesto de ESPHome (vacía = la de la petición). |
 | `GATEWAY_PORT` | `9000` | .env (avanzado; casi nunca hace falta) | Gateway de servicios: puerto del host, URL pública del directorio de servicios y tiempos de arranque / aviso de actividad. |
 | `DIRECTORY_UI_URL` | — | .env (avanzado; casi nunca hace falta) | Gateway de servicios: puerto del host, URL pública del directorio de servicios y tiempos de arranque / aviso de actividad. |
 | `GATEWAY_STARTUP_TIMEOUT_S` | `180` | .env (avanzado; casi nunca hace falta) | Gateway de servicios: puerto del host, URL pública del directorio de servicios y tiempos de arranque / aviso de actividad. |

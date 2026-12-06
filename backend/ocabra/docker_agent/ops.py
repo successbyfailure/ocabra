@@ -556,6 +556,18 @@ _TRAINING_KINDS = {
                              "--out", "/work/out"], False),
 }  # fmt: skip
 
+# Palabras de activación (microWakeWord): otra imagen, la carpeta del trabajo
+# bajo ``wakeword/jobs`` y la caché de recursos propia.
+_WAKEWORD_SCRIPT = ["/work/wakeword_train.py", "--job", "/work/job.json"]
+_WAKEWORD_KINDS = {
+    # kind: (script and arguments inside the container, needs a GPU)
+    # Sin GPU y en la red del api: voces clonadas y filtro STT por la API de
+    # oCabra (127.0.0.1:8000) con la clave de servicio ``ocabra-wakeword``.
+    "wakeword-prepare": ([*_WAKEWORD_SCRIPT, "--stop-after", "generating"], False),
+    "wakeword-train": (_WAKEWORD_SCRIPT, True),
+}  # fmt: skip
+_API_KEY = re.compile(r"^[A-Za-z0-9_-]{16,256}$")
+
 
 async def _api_mount_source(destination: str) -> str:
     """Host path of the api's mount at ``destination`` (``/data/training``).
@@ -625,11 +637,15 @@ async def _training_run(args: dict[str, Any]) -> AsyncIterator[str]:
     reserved for it; a dataset build gets none.
     """
     kind = args.get("kind")
-    if kind not in _TRAINING_KINDS:
-        raise OpError(f"'kind' must be one of {sorted(_TRAINING_KINDS)}")
+    if kind not in _TRAINING_KINDS and kind not in _WAKEWORD_KINDS:
+        raise OpError(f"'kind' must be one of {sorted([*_TRAINING_KINDS, *_WAKEWORD_KINDS])}")
     ident = _str(args, "id")
     if not _UUID.match(ident):
         raise OpError("'id' must be a UUID")
+    if kind in _WAKEWORD_KINDS:
+        async for line in _wakeword_run(kind, ident, args):
+            yield line
+        return
     gpu = args.get("gpu")
     if _TRAINING_KINDS[kind][2]:
         if not isinstance(gpu, int) or isinstance(gpu, bool) or not 0 <= gpu < 64:
@@ -642,6 +658,77 @@ async def _training_run(args: dict[str, Any]) -> AsyncIterator[str]:
     async for line in _attached_container(
         argv, f"ocabra-training-{kind}-{ident[:8]}", env=env_token
     ):
+        yield line
+
+
+def _wakeword_argv(
+    kind: str, ident: str, gpu: int | None, host_root: str, api: str | None
+) -> list[str]:
+    """``docker run`` del entrenador de palabras de activación.
+
+    Monta solo la carpeta del trabajo (``/work``) y la caché de recursos
+    (``/cache/wakeword``). ``wakeword-prepare`` va sin GPU y en la red del api
+    (``--network=container:<api>``) para hablar con ``127.0.0.1:8000``; la
+    clave de servicio va por entorno (``-e OCABRA_API_KEY`` sin valor), nunca
+    en la línea de órdenes. ``wakeword-train`` recibe exactamente la GPU
+    reservada y el tope de memoria de TensorFlow.
+    """
+    script, needs_gpu = _WAKEWORD_KINDS[kind]
+    uid = os.environ.get("OCABRA_UID", "1000")
+    gid = os.environ.get("OCABRA_GID", "1000")
+    cache = settings.wakeword_cache_host_dir.strip() or f"{host_root}/cache/wakeword"
+    argv = [
+        "docker", "run", "--rm", "--shm-size=8g",
+        "-u", f"{uid}:{gid}",
+        "-w", "/work",
+        "-e", "HOME=/work/.home",
+        "-e", "HF_HOME=/cache/wakeword/hf",
+        "-e", "WAKEWORD_CACHE=/cache/wakeword",
+        "-e", "CUDA_DEVICE_ORDER=PCI_BUS_ID",
+        "-e", "PYTHONUNBUFFERED=1",
+        "-e", "TQDM_DISABLE=1",
+        "-e", "HF_HUB_DISABLE_PROGRESS_BARS=1",
+        "-e", "HF_DATASETS_DISABLE_PROGRESS_BARS=1",
+        "-v", f"{host_root}/wakeword/jobs/{ident}:/work",
+        "-v", f"{cache}:/cache/wakeword",
+    ]  # fmt: skip
+    if settings.hf_token:
+        argv += ["-e", "HF_TOKEN"]
+    if needs_gpu:
+        argv += [
+            "--gpus", f"device={gpu}",
+            "-e", f"WAKEWORD_TF_MEMORY_MB={int(settings.wakeword_tf_memory_mb)}",
+        ]  # fmt: skip
+    else:
+        argv += [
+            "-e", "CUDA_VISIBLE_DEVICES=",
+            f"--network=container:{api}",
+            "-e", "OCABRA_API_URL=http://127.0.0.1:8000",
+            "-e", "OCABRA_API_KEY",
+        ]  # fmt: skip
+    return [*argv, "--entrypoint", "python3", settings.wakeword_training_image, "-u", *script]
+
+
+async def _wakeword_run(kind: str, ident: str, args: dict[str, Any]) -> AsyncIterator[str]:
+    """Las dos ejecuciones de un trabajo de palabra de activación (ver :func:`_wakeword_argv`)."""
+    env: dict[str, str] = {"HF_TOKEN": settings.hf_token} if settings.hf_token else {}
+    gpu = None
+    api = None
+    if _WAKEWORD_KINDS[kind][1]:
+        gpu = args.get("gpu")
+        if not isinstance(gpu, int) or isinstance(gpu, bool) or not 0 <= gpu < 64:
+            raise OpError("'gpu' must be a GPU index")
+    else:
+        key = args.get("api_key")
+        if not isinstance(key, str) or not _API_KEY.match(key):
+            raise OpError("'api_key' must be a non-empty API key")
+        env["OCABRA_API_KEY"] = key
+        api = await _api_container()
+        if not api:
+            raise OpError("api container not found")
+    host_root = await _api_mount_source(settings.training_data_dir)
+    argv = _wakeword_argv(kind, ident, gpu, host_root, api)
+    async for line in _attached_container(argv, f"ocabra-{kind}-{ident[:8]}", env=env):
         yield line
 
 
