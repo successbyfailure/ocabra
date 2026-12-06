@@ -73,7 +73,9 @@ class FakeCloud:
 
 def _manager(cloud: FakeCloud) -> BenchmarkManager:
     registry = SimpleNamespace(
-        get=lambda model: _async(SimpleNamespace(base_model_id=f"llamacpp_mks/{model}"))
+        get=lambda model: _async(
+            SimpleNamespace(base_model_id=f"llamacpp_mks/{model}", is_default=True)
+        )
     )
     app = SimpleNamespace(
         state=SimpleNamespace(
@@ -532,3 +534,26 @@ async def test_un_pod_que_no_llega_a_conectarse_tambien_se_reintenta(tmp_path: P
         assert again.status == "queued" and again.cloud["broken_gpus"] == {"4090": 1}
     finally:
         await _delete(run.id)
+
+
+@pytest.mark.asyncio
+async def test_espera_a_que_el_nodo_vuelva_antes_de_medir(monkeypatch) -> None:
+    """Tras reiniciar el hub, el túnel del pod tarda en volver: se espera."""
+    peer = SimpleNamespace(name="ocabra-bench-x", peer_id="p1", online=False)
+    federation = SimpleNamespace(get_all_peers=lambda: [peer])
+    manager = BenchmarkManager.__new__(BenchmarkManager)
+    manager._app = SimpleNamespace(state=SimpleNamespace(federation_manager=federation))
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 3:
+            peer.online = True
+
+    monkeypatch.setattr("ocabra.benchmarks.manager.asyncio.sleep", fake_sleep)
+    assert await manager._wait_node_online("ocabra-bench-x", timeout_s=600)
+    assert len(sleeps) == 3
+    # Si no vuelve, se rinde al cabo del tope y la medida sigue (sin bloquear).
+    peer.online = False
+    sleeps.clear()
+    assert not await manager._wait_node_online("ocabra-bench-x", timeout_s=0)

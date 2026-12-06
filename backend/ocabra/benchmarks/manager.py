@@ -1133,12 +1133,32 @@ class BenchmarkManager:
         if not external_api and not node and await ensure_deployment(self._app.state, model):
             # Un backend compatible que aquí no estaba desplegado.
             logger.info("benchmark_deployment_created", run_id=str(run_id), model=model)
+        if node:
+            # Tras reiniciar el hub, la medida se reanuda antes de que el pod
+            # vuelva a conectar el túnel: sin esperar, la foto del modelo sale
+            # vacía (concurrencia 1) y la primera petición espera al túnel.
+            await self._wait_node_online(node)
         environment = await self._base_environment(run_id, source, app, suite, model)
         if node:
             environment["node"] = await self._node_description(node)
         sampling = await self._recommended_sampling(run_id, model)
         if sampling is not None:
             environment["sampling"] = {"mode": "recommended", **sampling}
+        args = await self._suite_args(run_id)
+        if app.name in {"ifeval", "bfcl"}:
+            if provider:
+                limit, args = concurrency_limit(None, args)
+            else:
+                snapshot = await self._model_snapshot(model, node)
+                limit, args = concurrency_limit(snapshot or {}, args)
+                if snapshot is None:
+                    # Sin foto (nodo sin responder): la del intento anterior de
+                    # esta misma medida, en vez de caer a 1.
+                    previous = await self._previous_concurrency(run_id, model)
+                    if previous:
+                        limit = previous
+            args.extend(("--concurrency", str(limit)))
+            environment["concurrency"] = limit
         attempt = await self._create_attempt(
             run_id, model, attempt_number, workspace, log_path, environment
         )
@@ -1147,14 +1167,6 @@ class BenchmarkManager:
         if suite.local_runner:
             command.extend(("--source-root", str(source)))
         command.extend((suite.models_flag, model, *suite.default_args))
-        args = await self._suite_args(run_id)
-        if app.name in {"ifeval", "bfcl"}:
-            if provider:
-                limit, args = concurrency_limit(None, args)
-            else:
-                snapshot = await self._model_snapshot(model, node)
-                limit, args = concurrency_limit(snapshot or {}, args)
-            args.extend(("--concurrency", str(limit)))
         command.extend(args)
         if resume:
             command.extend(suite.resume_args)
@@ -2025,6 +2037,35 @@ class BenchmarkManager:
         return list({str(item.get("requestId")): item for item in items}.values())
 
     # ── Nodos de la federación ──────────────────────────────────────────
+    async def _wait_node_online(self, node: str, timeout_s: float = 300.0) -> bool:
+        """Espera (como mucho *timeout_s*) a que el nodo esté conectado."""
+        clock = asyncio.get_running_loop().time
+        deadline = clock() + timeout_s
+        while True:
+            peer = self._peer(node)
+            if peer is not None and getattr(peer, "online", False):
+                return True
+            if clock() >= deadline:
+                logger.warning("benchmark_node_offline", node=node, waited_s=timeout_s)
+                return False
+            await asyncio.sleep(5)
+
+    async def _previous_concurrency(self, run_id: uuid.UUID, model: str) -> int | None:
+        """La concurrencia con la que midió el último intento de esta medida."""
+        async with AsyncSessionLocal() as session:
+            rows = (
+                await session.execute(
+                    select(BenchmarkAttempt.environment)
+                    .where(BenchmarkAttempt.run_id == run_id, BenchmarkAttempt.model == model)
+                    .order_by(BenchmarkAttempt.attempt_number.desc())
+                )
+            ).scalars()
+            for environment in rows:
+                value = (environment or {}).get("concurrency")
+                if isinstance(value, int) and value > 0:
+                    return value
+        return None
+
     def _peer(self, node: str):
         manager = getattr(self._app.state, "federation_manager", None)
         if manager is None:

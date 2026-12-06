@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.181.2 — 2026-12-06
+
+- **Benchmarks en un nodo o pod:** al reanudar una medida tras reiniciar el
+  hub, se espera (hasta 5 minutos) a que el nodo vuelva a conectarse antes de
+  empezar. Antes empezaba sin él: no podía leer la configuración del modelo y
+  BFCL/IFEval bajaban a concurrencia 1. Si aun así falta, se usa la concurrencia
+  del intento anterior de la misma medida, que ahora queda en el entorno del
+  intento (`concurrency`).
+
 ## 0.181.1 — 2026-12-06
 
 - **Las herramientas MCP por HTTP de los agentes fallaban desde 0.105.1.**
