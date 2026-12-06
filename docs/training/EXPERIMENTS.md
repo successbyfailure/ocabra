@@ -176,6 +176,42 @@ razonamiento sin que un cliente lo rompa.
   razonamiento de esta Final (servido de hoy) ya hace 5/5 en Fulcrum; el 0/5 de
   la Final 48cbf867 era en buena parte de la versión de oCabra (0.169.1).
 
+### Por qué los LoRA no terminan Fulcrum (capturas del 06/12)
+
+Comparando las capturas de Fulcrum de la base (91ddcb06), el v3 y el v4
+(56039078), por repetición:
+
+| | Base | v3 | v4 |
+|---|---|---|---|
+| Turnos con razonamiento | ~25 % (mediana 0 caracteres) | 100 % | 100 % |
+| Razonamiento máximo en un turno | 3k–8k caracteres | hasta 27k | 23k–26k |
+| `check_agent` por repetición | 0–1 | 4–18 | 22–47 |
+| `send_to_agent` (lo esperado: 10) | 10 | 1–11 | 3–10, a sesiones equivocadas |
+| Mensajes que repiten uno anterior | 0 | 0–7 | 0–8 |
+| Contexto máximo | 16–17k tokens | 10–23k | 20–47k |
+
+- La base piensa solo en los turnos que lo necesitan, espera los avisos de
+  Fulcrum y responde a cada uno con exactamente una acción.
+- Los LoRA piensan en todos los turnos y a veces se desbocan, **sondean**
+  (`check_agent` en bucle a las tres sesiones en vez de esperar el aviso),
+  mandan fases a la sesión equivocada y repiten mensajes antiguos («He lanzado
+  las 3 primeras runs…» en mitad del flujo). El contexto crece hasta 47k tokens,
+  muy por encima de los 8k entrenados, y el modelo se pierde.
+- Origen probable: las trazas son de otros modelos (DeepSeek, Qwen, GLM) que
+  razonan en cada turno y «comprueban el estado» por costumbre. Con un 75–80 %
+  de ejemplos con razonamiento, el LoRA aprende a razonar siempre y a su
+  manera, no a la de Gemma.
+- Ojo: en la Final base, 3 de las 5 repeticiones de Fulcrum fallaron por el
+  túnel con el pod (reinicios del api): su «5/5» se apoya en 2 repeticiones
+  completas.
+
+**Para un v5** (no lanzado): autodestilación. Generar las respuestas con la
+propia gemma4:12b (con razonamiento cuando ella lo use) para los prompts de la
+mezcla, quedarse con las correctas (rechazo contra la respuesta de referencia)
+y entrenar con eso; así se corrige el formato de las llamadas sin cambiar cómo
+y cuánto razona. Alternativa más barata: quitar el razonamiento de los turnos
+tras un resultado de herramienta y descartar trazas de más de ~2k caracteres.
+
 ### Ideas para un v4
 
 1. Conversaciones de agente largas y multiturno de fuentes públicas
