@@ -16,6 +16,14 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.183.2 — 2026-12-06
+
+- **Palabras de activación:** al subir varias tomas a la vez con el campo
+  `file` repetido (como hace el navegador) solo entraba la primera. Ahora
+  entran todas; también vale `files`.
+- **Palabras de activación:** los trabajos con voces clonadas fallaban con «No
+  hay locutores de referencia para clonar»: no se leía el audio de los corpus.
+
 ## 0.183.1 — 2026-12-06
 
 - **TTS, Qwen3-TTS:** el modelo 1.7B no llegaba a cargar («TTS worker failed to

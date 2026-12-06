@@ -311,7 +311,7 @@ async def upload_files(
     set_id: uuid.UUID,
     request: Request,
     files: Annotated[list[UploadFile] | None, File()] = None,
-    file: Annotated[UploadFile | None, File()] = None,
+    file: Annotated[list[UploadFile] | None, File()] = None,
     speaker: Annotated[str | None, Form(max_length=80)] = None,
     _user: UserContext = Depends(require_role("model_manager")),
 ) -> dict[str, Any]:
@@ -322,7 +322,7 @@ async def upload_files(
     the same way.
 
     Parameters:
-        files: One or more files (multipart field ``files``; ``file`` also works).
+        files: One or more files (multipart field ``files`` or ``file``, repeated).
         speaker: Optional name of who is speaking, applied to every file.
 
     Returns:
@@ -331,7 +331,9 @@ async def upload_files(
     from ocabra.core.wakeword_manager import MAX_UPLOAD_BYTES, _mkdtemp
 
     manager = _manager(request)
-    uploads = [*(files or []), *([file] if file is not None else [])]
+    # El navegador repite el campo ``file`` por cada fichero: antes solo
+    # entraba el primero (06/12, 12 subidos → 1 añadido).
+    uploads = [*(files or []), *(file or [])]
     if not uploads:
         raise HTTPException(400, "No llegó ningún fichero")
     try:

@@ -156,7 +156,7 @@ def ensure_refs(cache: Path, corpora: list[str], hf_file: Callable, emit: Emit) 
             continue
         folder = cache / "refs" / corpus
         index_file = folder / "index.json"
-        if index_file.exists():
+        if index_file.exists() and json.loads(index_file.read_text()):
             items += json.loads(index_file.read_text())
             continue
         folder.mkdir(parents=True, exist_ok=True)
@@ -168,8 +168,11 @@ def ensure_refs(cache: Path, corpora: list[str], hf_file: Callable, emit: Emit) 
         for name in files:
             path = hf_file(spec["repo"], name)
             pf = pq.ParquetFile(str(path))
-            columns = [c for c in ("audio", "speaker_id", spec["text"], "gender") if c in pf.schema.names]
-            gender_hint = "female" if "/female/" in name else "male" if "/male/" in name else None
+            # schema_arrow: ``schema.names`` da las columnas hoja (bytes, path…) y
+            # se perdía «audio» (0 locutores el 06/12).
+            names = pf.schema_arrow.names
+            columns = [c for c in ("audio", "speaker_id", spec["text"], "gender") if c in names]
+            gender_hint = "female" if f"/{name}".count("/female/") else "male" if f"/{name}".count("/male/") else None
             for batch in pf.iter_batches(batch_size=64, columns=columns):
                 for row in batch.to_pylist():
                     speaker = str(row.get("speaker_id"))
@@ -193,6 +196,8 @@ def ensure_refs(cache: Path, corpora: list[str], hf_file: Callable, emit: Emit) 
                             "gender": row.get("gender") or gender_hint,
                         }
                     )
+        if not found:
+            raise RuntimeError(f"No se pudo sacar ningún locutor de {corpus}")
         index_file.write_text(json.dumps(found, ensure_ascii=False, indent=1))
         emit("metric", refs={corpus: len(found)})
         items += found

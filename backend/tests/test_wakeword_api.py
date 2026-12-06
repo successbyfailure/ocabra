@@ -126,13 +126,15 @@ def test_subida_multipart(setup, monkeypatch):
             ("files", ("../../a.wav", b"AAA", "audio/wav")),
             ("files", ("b.webm", b"BB", "audio/webm")),
             ("file", ("c.mp3", b"C", "audio/mpeg")),
+            # El navegador repite ``file``: entran todos, no solo el primero.
+            ("file", ("d.ogg", b"D", "audio/ogg")),
         ],
         data={"speaker": "Javi"},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["set"]["id"] == str(set_id)
-    assert got["names"] == ["../../a.wav", "b.webm", "c.mp3"]
-    assert got["data"] == [b"AAA", b"BB", b"C"] and got["speaker"] == "Javi"
+    assert got["names"] == ["../../a.wav", "b.webm", "c.mp3", "d.ogg"]
+    assert got["data"] == [b"AAA", b"BB", b"C", b"D"] and got["speaker"] == "Javi"
     assert got["in_tmp"]
     # Los temporales se borran al terminar.
     assert list((manager.root / "tmp").iterdir()) == []
