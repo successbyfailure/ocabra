@@ -373,9 +373,15 @@ def _norm(text: str) -> str:
 
 def key_words(phrases: list[str]) -> list[str]:
     """La palabra más larga de cada variante: es la que el STT tiene que oír.
-    Comparación sin espacios ni tildes y con k = c («Oshikabra» vale)."""
+    Comparación sin espacios ni tildes y con k = c («Oshikabra» vale). También
+    vale sin la «d» entre vocales, que en español se relaja al hablar: Whisper
+    escribe «Glaos» por «Glados» (06/12). Nada de distancias de edición en
+    general: «cobra» no puede pasar por «cabra».
+    """
     words = {max(re.findall(r"\w+", p), key=len) for p in phrases if re.findall(r"\w+", p)}
-    return sorted({_norm(w) for w in words if _norm(w)})
+    keys = {_norm(w) for w in words if _norm(w)}
+    keys |= {re.sub(r"([aeiou])d([aeiou])", r"\1\2", k) for k in keys}
+    return sorted(keys)
 
 
 def stt_filter(

@@ -116,6 +116,11 @@ def test_key_words_accept_regional_spellings():
     assert any(k in wv._norm("Oshikabra") for k in keys)
     assert any(k in wv._norm("¡Oye, Cabrá!") for k in keys)
     assert not any(k in wv._norm("Oye, cámara") for k in keys)
+    assert not any(k in wv._norm("Oye, cobra") for k in keys)
+    glados = wv.key_words(["oye glados"])
+    assert glados == ["glados", "glaos"]
+    for heard in ("Oye, Glaos.", "Oyeglados", "O sheglados.", "Oye, GLaDOS"):
+        assert any(k in wv._norm(heard) for k in glados), heard
 
 
 def test_engine_payloads_per_engine():
