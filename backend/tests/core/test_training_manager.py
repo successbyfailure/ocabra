@@ -483,3 +483,30 @@ def test_copy_local_inputs(tmp_path):
         tm.copy_local_inputs(
             {"sources": [{"loader": {"type": "local", "file": "input/nada.jsonl"}}]}, inputs, folder
         )
+
+
+def test_open_thought_after_tools_only_in_the_last_model_turn():
+    train = _train_module()
+    text = (
+        "<|turn>model\n<|tool_call>call:a{}<tool_call|><|tool_response>r<tool_response|>hola<turn|>\n"
+        "<|turn>user\nmás<turn|>\n"
+        "<|turn>model\n<|tool_call>call:a{}<tool_call|><|tool_response>r<tool_response|>"
+        "<|tool_call>call:b{}<tool_call|><|tool_response>s<tool_response|>"
+        "<|channel>thought\nya razonado<channel|>fin<turn|>\n"
+    )
+    out = train.open_thought_after_tools(text)
+    first, last = out.split("<|turn>user\n")
+    assert "<|channel>" not in first  # la historia queda como al servir
+    # Tras la 1.ª herramienta del último turno se abre y cierra vacío; tras la 2.ª ya había razonamiento.
+    assert last.count(train.EMPTY_THOUGHT) == 1
+    assert "<tool_response|>" + train.EMPTY_THOUGHT + "<|tool_call>call:b" in last
+
+
+def test_unmask_close_after_tools_trains_only_the_closing_token():
+    train = _train_module()
+    end, empty = 51, [100, 7, 107, 101]  # <tool_response|>, <|channel> thought \n <channel|>
+    ids = [105, 50, 9, 51, 100, 7, 107, 101, 30, 105, 100, 7, 107, 101, 31]
+    labels = train.mask_sequence(ids, list(ids), empty)
+    out = train.unmask_close_after_tools(ids, labels, empty, end)
+    assert out[4:8] == [-100, -100, -100, 101]  # tras la herramienta: solo se entrena el cierre
+    assert out[10:14] == [-100, -100, -100, -100]  # el del principio del turno sigue enmascarado

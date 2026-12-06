@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -89,8 +90,32 @@ def render(tokenizer: Any, row: dict[str, Any], template: str) -> str:
             thinking if isinstance(thinking, bool) else has_reasoning(row["messages"])
         )
     text = tokenizer.apply_chat_template(messages, **kwargs)
+    if template.startswith("gemma") and kwargs.get("enable_thinking"):
+        text = open_thought_after_tools(text)
     # El tokenizador añade <bos> al tokenizar: no duplicarlo.
     return text.removeprefix("<bos>")
+
+
+EMPTY_THOUGHT = "<|channel>thought\n<channel|>"
+_AFTER_TOOL = re.compile(r"<tool_response\|>(?!<\|channel>)")
+
+
+def open_thought_after_tools(text: str) -> str:
+    """Pone el bloque de pensamiento vacío tras cada resultado de herramienta del
+    último turno del modelo (modo «pensando»).
+
+    Al servir, la plantilla de Gemma 4 deja el prompt en ``<|channel>thought\n``
+    después de un resultado de herramienta: el modelo tiene que cerrar el bloque
+    (o razonar). La de entrenamiento, si la base no razonó, pasaba directamente
+    a la respuesta, así que el LoRA nunca veía ese bloque abierto y lo rellenaba
+    con miles de caracteres (06/12: v3–v5 razonaban en el 100 % de esos turnos de
+    Fulcrum; la base, en ninguno). La apertura se enmascara (va en el prompt) y
+    el cierre ``<channel|>`` se entrena (``unmask_close_after_tools``).
+    """
+    start = text.rfind("<|turn>model\n")
+    if start < 0:
+        return text
+    return text[:start] + _AFTER_TOOL.sub("<tool_response|>" + EMPTY_THOUGHT, text[start:])
 
 
 def render_split(
@@ -295,6 +320,19 @@ def mask_sequence(input_ids: list[int], labels: list[int], pattern: list[int]) -
     return out
 
 
+def unmask_close_after_tools(
+    input_ids: list[int], labels: list[int], pattern: list[int], after_id: int
+) -> list[int]:
+    """Vuelve a entrenar el ``<channel|>`` del bloque vacío que sigue a un
+    resultado de herramienta (ver ``open_thought_after_tools``)."""
+    out = list(labels)
+    n = len(pattern)
+    for i in range(1, len(input_ids) - n + 1):
+        if input_ids[i - 1] == after_id and input_ids[i : i + n] == pattern:
+            out[i + n - 1] = input_ids[i + n - 1]
+    return out
+
+
 def find_last(seq: list[int], pattern: list[int]) -> int:
     """Índice de la última aparición de ``pattern`` en ``seq`` (-1 si no está)."""
     n = len(pattern)
@@ -347,7 +385,8 @@ def mask_tool_responses(trainer: Any, tokenizer: Any) -> int:
         def fix(row: dict) -> dict:
             labels = mask_spans(row["input_ids"], row["labels"], start, end)
             labels = mask_sequence(row["input_ids"], labels, empty_thought)
-            if think_id is not None:
+            if think_id is not None and think_id in row["input_ids"]:
+                labels = unmask_close_after_tools(row["input_ids"], labels, empty_thought, end)
                 labels = mask_thinking_history(row["input_ids"], labels, think_id, model_turn)
             return {"labels": labels}
 

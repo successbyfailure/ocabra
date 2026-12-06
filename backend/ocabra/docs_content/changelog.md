@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.181.4 — 2026-12-06
+
+- **Entrenamientos (Gemma 4, modo pensando):** el texto de entrenamiento ahora
+  coincide con lo que ve el modelo al servir tras un resultado de herramienta.
+  El servidor deja abierto ahí el bloque de pensamiento, pero el ejemplo de
+  entrenamiento pasaba directamente a la respuesta. Por eso los LoRA nunca
+  aprendían a cerrarlo y razonaban largo en todos esos turnos. Ahora se
+  entrena el cierre del bloque vacío.
+
 ## 0.181.3 — 2026-12-06
 
 - **Entrenamientos locales y construcción de datasets:** docker-agent podía
