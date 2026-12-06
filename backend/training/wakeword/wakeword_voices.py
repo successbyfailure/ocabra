@@ -1,0 +1,375 @@
+"""Voces para entrenar una palabra de activación: locutores clonados, muestras
+del usuario y filtro de inteligibilidad, a través de la API de oCabra.
+
+Lo usa ``wakeword_train.py`` en la etapa de preparación (contenedor con la red
+del api: ``OCABRA_API_URL`` + ``OCABRA_API_KEY`` de la identidad de servicio
+``ocabra-wakeword``). Ver ``docs/tasks/wakeword-training-plan.md``.
+
+Por qué clonar: con 6 voces Piper el modelo memoriza timbres y falla con
+locutores reales (30–67 % de aciertos en voces no vistas); clonando 129
+locutores reales de corpus abiertos pasó a 96–100 % (PoC del 06/12).
+"""
+
+from __future__ import annotations
+
+import base64
+import glob
+import io
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import time
+import unicodedata
+import urllib.error
+import urllib.request
+import uuid
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+# Corpus de locutores reales para clonar: (repo de HF, patrón de ficheros,
+# columna de texto). MLS trae clips de 10–20 s: se recortan a 8 s y la
+# transcripción ya no vale (se clona sin ella).
+CORPORA: dict[str, dict[str, Any]] = {
+    "mls": {
+        "repo": "facebook/multilingual_librispeech",
+        "files": ["spanish/dev-00000-of-00001.parquet", "spanish/test-00000-of-00001.parquet"],
+        "text": "transcript",
+        "language": "es",
+    },
+    "voxpopuli": {
+        "repo": "facebook/voxpopuli",
+        "files": ["es/validation-00000-of-00001.parquet"],
+        "text": "raw_text",
+        "language": "es",
+    },
+    "google-ar": {"repo": "ylacombe/google-argentinian-spanish", "text": "text", "language": "es"},
+    "google-cl": {"repo": "ylacombe/google-chilean-spanish", "text": "text", "language": "es"},
+    "google-co": {"repo": "ylacombe/google-colombian-spanish", "text": "text", "language": "es"},
+}
+LANGUAGE_NAMES = {"es": "Spanish", "en": "English", "fr": "French", "de": "German",
+                  "it": "Italian", "pt": "Portuguese"}  # fmt: skip
+STT_MODEL = os.environ.get("WAKEWORD_STT_MODEL", "recomendado-stt")
+# La admisión de oCabra deja 4 peticiones a la vez por clave: 3 deja margen.
+API_THREADS = int(os.environ.get("WAKEWORD_API_THREADS", "3"))
+
+Emit = Callable[..., None]
+
+
+# ── Cliente de la API ────────────────────────────────────────────────────────
+
+
+class Api:
+    def __init__(self, base: str | None = None, key: str | None = None) -> None:
+        self.base = (base or os.environ.get("OCABRA_API_URL", "")).rstrip("/")
+        self.key = key or os.environ.get("OCABRA_API_KEY", "")
+        if not self.base or not self.key:
+            raise RuntimeError("Faltan OCABRA_API_URL/OCABRA_API_KEY para usar la API")
+
+    def _send(self, req: urllib.request.Request, timeout: float) -> bytes:
+        """Reintenta 429/503 (respetando Retry-After) y errores de red."""
+        last: Exception | None = None
+        for attempt in range(10):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return resp.read()
+            except urllib.error.HTTPError as exc:
+                last = exc
+                if exc.code not in (429, 502, 503, 504):
+                    detail = exc.read()[:300].decode("utf-8", "replace")
+                    raise RuntimeError(f"{req.full_url} → {exc.code}: {detail}") from exc
+                time.sleep(float(exc.headers.get("Retry-After") or 2) + attempt)
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                last = exc
+                time.sleep(2 + attempt * 2)
+        raise RuntimeError(f"{req.full_url} sin respuesta tras reintentos: {last}")
+
+    def speech(self, payload: dict[str, Any], timeout: float = 300) -> bytes:
+        req = urllib.request.Request(
+            f"{self.base}/v1/audio/speech",
+            json.dumps(payload).encode(),
+            {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"},
+        )
+        return self._send(req, timeout)
+
+    def transcribe(self, path: Path, language: str, timeout: float = 120) -> str:
+        boundary = uuid.uuid4().hex
+        parts = [
+            ("model", STT_MODEL),
+            ("language", language),
+        ]
+        body = b""
+        for name, value in parts:
+            body += (
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
+                f"{value}\r\n"
+            ).encode()
+        body += (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
+            "Content-Type: audio/wav\r\n\r\n"
+        ).encode()
+        body += path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+        req = urllib.request.Request(
+            f"{self.base}/v1/audio/transcriptions",
+            body,
+            {
+                "Authorization": f"Bearer {self.key}",
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+            },
+        )
+        return json.loads(self._send(req, timeout)).get("text", "")
+
+
+# ── Referencias: un clip por locutor ─────────────────────────────────────────
+
+
+def _audio_seconds(data: bytes) -> float:
+    import soundfile as sf
+
+    try:
+        return float(sf.info(io.BytesIO(data)).duration)
+    except Exception:  # noqa: BLE001 — formato raro: ffprobe no lee WAV por tubería
+        return 0.0
+
+
+def _to_wav(data: bytes, dest: Path, rate: int, max_s: float | None = None) -> bool:
+    cut = ["-t", str(max_s)] if max_s else []
+    cmd = ["ffmpeg", "-v", "error", "-y", "-i", "pipe:0", *cut, "-ac", "1", "-ar", str(rate)]
+    result = subprocess.run([*cmd, str(dest)], input=data, capture_output=True)
+    return result.returncode == 0 and dest.exists() and dest.stat().st_size > 1000
+
+
+def ensure_refs(cache: Path, corpora: list[str], hf_file: Callable, emit: Emit) -> list[dict]:
+    """Un clip de 4–8 s por locutor de cada corpus (24 kHz), con su texto si
+    cabe entero. Se guardan en ``<cache>/refs/<corpus>/`` con un índice."""
+    import pyarrow.parquet as pq
+    from huggingface_hub import list_repo_files
+
+    items: list[dict] = []
+    for corpus in corpora:
+        spec = CORPORA.get(corpus)
+        if spec is None:
+            continue
+        folder = cache / "refs" / corpus
+        index_file = folder / "index.json"
+        if index_file.exists():
+            items += json.loads(index_file.read_text())
+            continue
+        folder.mkdir(parents=True, exist_ok=True)
+        files = spec.get("files") or sorted(
+            f for f in list_repo_files(spec["repo"], repo_type="dataset") if f.endswith(".parquet")
+        )
+        seen: set[str] = set()
+        found: list[dict] = []
+        for name in files:
+            path = hf_file(spec["repo"], name)
+            pf = pq.ParquetFile(str(path))
+            columns = [c for c in ("audio", "speaker_id", spec["text"], "gender") if c in pf.schema.names]
+            gender_hint = "female" if "/female/" in name else "male" if "/male/" in name else None
+            for batch in pf.iter_batches(batch_size=64, columns=columns):
+                for row in batch.to_pylist():
+                    speaker = str(row.get("speaker_id"))
+                    data = (row.get("audio") or {}).get("bytes")
+                    if speaker in seen or not data:
+                        continue
+                    seconds = _audio_seconds(data)
+                    if seconds < 4:
+                        continue
+                    trimmed = seconds > 10
+                    ref = f"{corpus}__{re.sub(r'[^A-Za-z0-9]', '', speaker)}"
+                    if not _to_wav(data, folder / f"{ref}.wav", 24000, 8 if trimmed else None):
+                        continue
+                    seen.add(speaker)
+                    found.append(
+                        {
+                            "name": ref,
+                            "corpus": corpus,
+                            "path": f"refs/{corpus}/{ref}.wav",
+                            "text": None if trimmed else str(row.get(spec["text"]) or "").strip(),
+                            "gender": row.get("gender") or gender_hint,
+                        }
+                    )
+        index_file.write_text(json.dumps(found, ensure_ascii=False, indent=1))
+        emit("metric", refs={corpus: len(found)})
+        items += found
+    return items
+
+
+def split_speakers(refs: list[dict], holdout_share: float, seed: int = 7) -> tuple[list, list]:
+    """Reparte locutores (no clips) entre entrenamiento y prueba, por corpus."""
+    rng = random.Random(seed)
+    train, holdout = [], []
+    by_corpus: dict[str, list[dict]] = {}
+    for ref in refs:
+        by_corpus.setdefault(ref["corpus"], []).append(ref)
+    for items in by_corpus.values():
+        items = sorted(items, key=lambda r: r["name"])
+        rng.shuffle(items)
+        cut = max(1, round(len(items) * holdout_share)) if holdout_share > 0 else 0
+        holdout += items[:cut]
+        train += items[cut:]
+    return train, holdout
+
+
+# ── Clones ───────────────────────────────────────────────────────────────────
+
+
+def engine_payload(engine: str, text: str, language: str, rng: random.Random) -> dict[str, Any]:
+    """Petición a /v1/audio/speech con variedad por motor.
+
+    Qwen3-TTS: ``max_new_tokens`` corto (frases de 1–3 s; sin tope alguna
+    generación no termina). Chatterbox: expresividad, guía y temperatura al
+    azar en rangos que se entienden (98 % pasa el STT en la PoC).
+    """
+    payload: dict[str, Any] = {
+        "model": engine,
+        "input": text,
+        "language": LANGUAGE_NAMES.get(language, language),
+        "response_format": "wav",
+    }
+    if "chatterbox" in engine:
+        payload.update(
+            exaggeration=round(rng.uniform(0.3, 0.7), 2),
+            cfg_weight=round(rng.uniform(0.3, 0.6), 2),
+            temperature=round(rng.uniform(0.6, 0.9), 2),
+        )
+    else:
+        payload["max_new_tokens"] = min(120, max(48, 2 * len(text) + 36))
+    return payload
+
+
+def generate_clones(
+    api: Api,
+    cache: Path,
+    refs: list[dict],
+    engines: list[str],
+    phrases: list[str],
+    per_speaker: int,
+    language: str,
+    out: Path,
+    prefix: str,
+    emit: Emit,
+    stage: str,
+) -> int:
+    """``per_speaker`` clips por locutor, repartidos entre los motores. Los
+    que ya existen no se repiten (la etapa se puede reanudar)."""
+    out.mkdir(parents=True, exist_ok=True)
+    jobs: list[tuple[Path, dict]] = []
+    for ref in refs:
+        audio_b64 = base64.b64encode((cache / ref["path"]).read_bytes()).decode()
+        rng = random.Random(f"{prefix}{ref['name']}")
+        for k in range(per_speaker):
+            engine = engines[k % len(engines)]
+            tag = "cb" if "chatterbox" in engine else "qw"
+            dest = out / f"{prefix}{tag}-{ref['name'].replace('_', '')}_{k:04d}.wav"
+            if dest.exists():
+                continue
+            payload = engine_payload(engine, rng.choice(phrases), language, rng)
+            payload["reference_audio"] = audio_b64
+            if ref.get("text") and "chatterbox" not in engine:
+                payload["reference_text"] = ref["text"]
+            jobs.append((dest, payload))
+    total = len(jobs)
+    done = 0
+    failed = 0
+
+    def run(item: tuple[Path, dict]) -> bool:
+        dest, payload = item
+        try:
+            wav = api.speech(payload)
+        except RuntimeError:
+            return False
+        tmp = dest.with_suffix(".part")
+        tmp.write_bytes(wav)
+        tmp.rename(dest)
+        return True
+
+    with ThreadPoolExecutor(API_THREADS) as pool:
+        for ok in pool.map(run, jobs):
+            done += 1
+            failed += 0 if ok else 1
+            if done % 25 == 0 or done == total:
+                emit("progress", stage=stage, done=done, total=total, failed=failed)
+    if total and failed > total * 0.2:
+        raise RuntimeError(f"La clonación falló en {failed} de {total} clips")
+    return total - failed
+
+
+# ── Muestras del usuario ─────────────────────────────────────────────────────
+
+
+def place_user_samples(work: Path, holdout_share: float, seed: int = 11) -> dict[str, int]:
+    """Las tomas del usuario (``samples/user/<set>/``) van a entrenamiento y
+    una parte a la prueba: es la medida que de verdad importa (su voz, su
+    micrófono). Prefijo ``usr-`` para distinguirlas en la evaluación."""
+    rng = random.Random(seed)
+    files = sorted(Path(p) for p in glob.glob(str(work / "samples" / "user" / "*" / "*.wav")))
+    rng.shuffle(files)
+    cut = round(len(files) * holdout_share) if len(files) >= 5 else 0
+    counts = {"train": 0, "holdout": 0}
+    for i, src in enumerate(files):
+        split = "holdout" if i < cut else "seen"
+        dest = work / "samples" / split / f"usr-{src.parent.name[:8]}-{src.stem}_{i:04d}.wav"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not dest.exists():
+            shutil.copy2(src, dest)
+        counts["holdout" if split == "holdout" else "train"] += 1
+    return counts
+
+
+# ── Filtro de inteligibilidad ────────────────────────────────────────────────
+
+
+def _norm(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text.lower()).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z]", "", text).replace("k", "c")
+
+
+def key_words(phrases: list[str]) -> list[str]:
+    """La palabra más larga de cada variante: es la que el STT tiene que oír.
+    Comparación sin espacios ni tildes y con k = c («Oshikabra» vale)."""
+    words = {max(re.findall(r"\w+", p), key=len) for p in phrases if re.findall(r"\w+", p)}
+    return sorted({_norm(w) for w in words if _norm(w)})
+
+
+def stt_filter(
+    api: Api,
+    folder: Path,
+    phrases: list[str],
+    language: str,
+    prefixes: tuple[str, ...],
+    emit: Emit,
+) -> dict[str, dict[str, int]]:
+    """Aparta (a ``<carpeta>_rechazadas``) los clips generados que el STT de
+    oCabra no reconoce. Las grabaciones del usuario no se filtran."""
+    keys = key_words(phrases)
+    files = sorted(f for f in folder.glob("*.wav") if f.name.startswith(prefixes))
+    rejected_dir = folder.parent / f"{folder.name}_rechazadas"
+    stats: dict[str, dict[str, int]] = {}
+    done = 0
+
+    def check(path: Path) -> tuple[Path, bool]:
+        try:
+            text = _norm(api.transcribe(path, language))
+        except RuntimeError:
+            return path, True  # sin STT no se descarta nada
+        return path, any(k in text for k in keys)
+
+    with ThreadPoolExecutor(API_THREADS) as pool:
+        for path, ok in pool.map(check, files):
+            done += 1
+            source = path.name.split("_")[0].split("-")[0]
+            entry = stats.setdefault(source, {"kept": 0, "rejected": 0})
+            if ok:
+                entry["kept"] += 1
+            else:
+                entry["rejected"] += 1
+                rejected_dir.mkdir(exist_ok=True)
+                shutil.move(str(path), rejected_dir / path.name)
+            if done % 50 == 0 or done == len(files):
+                emit("progress", stage="filtering", set=folder.name, done=done, total=len(files))
+    return stats
