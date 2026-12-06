@@ -16,6 +16,24 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.182.0 — 2026-12-06
+
+- **TTS, Chatterbox multilingüe:** un modelo Chatterbox cuyo id contenga
+  `multilingual` (o `mtl`) carga el modelo de 23 idiomas y habla en el idioma
+  de `language`: vale el código (`es`, `pt-BR`…) o el nombre (`Spanish`). Antes
+  el campo se ignoraba y todo salía en inglés aunque `/v1/audio/voices`
+  anunciara más idiomas. `/v1/audio/voices` devuelve ahora los idiomas que
+  habla de verdad cada variante (el inglés y Turbo, solo `en`).
+- **TTS, controles por motor en `/v1/audio/speech`:** `exaggeration`,
+  `cfg_weight` y `temperature` (Chatterbox) llegan por fin al modelo; antes se
+  aceptaban y no tenían efecto. Turbo usa solo `temperature`.
+  `max_new_tokens` (Qwen3-TTS) fija el tope de pasos (12 por segundo).
+- **TTS, Qwen3-TTS:** si no mandas `max_new_tokens`, el tope se calcula según
+  la longitud del texto. Antes no había tope y, de vez en cuando, una
+  generación no terminaba: devolvía minutos de audio o fallaba por memoria.
+- **TTS, Chatterbox Turbo con voz clonada:** una referencia de menos de 5 s
+  daba error 500. Ahora se repite hasta pasar de 5 s.
+
 ## 0.181.4 — 2026-12-06
 
 - **Entrenamientos (Gemma 4, modo pensando):** el texto de entrenamiento ahora
