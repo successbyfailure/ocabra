@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import re
+import unicodedata
 from collections.abc import Callable
 
 import structlog
@@ -28,6 +29,11 @@ logger = structlog.get_logger(__name__)
 PROFILE_CATEGORIES = frozenset(
     {"llm", "embedding", "rerank", "tts", "stt", "image", "music", "video_upscaling"}
 )
+
+def _ascii(text: str) -> str:
+    """«Clonación» → «Clonacion»: sin esto el slug perdía la letra entera."""
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9.\-:]*$")
 _MAX_PROFILE_ID_LEN = 512
@@ -720,7 +726,9 @@ class ProfileRegistry:
             if "/" in model.model_id:
                 parts = model.model_id.split("/", 1)
                 raw_name = model.display_name or parts[1] if len(parts) > 1 else raw_name
-            slug = re.sub(r"[^a-z0-9\-.]", "", raw_name.lower().replace("/", "-").replace(" ", "-"))
+            slug = re.sub(
+                r"[^a-z0-9\-.]", "", _ascii(raw_name).lower().replace("/", "-").replace(" ", "-")
+            )
             slug = re.sub(r"-{2,}", "-", slug).strip("-")
             profile_id = f"{slug}-diarized"
 
@@ -878,7 +886,7 @@ class ProfileRegistry:
         slug = re.sub(
             r"[^a-z0-9\-.:]",
             "",
-            raw_name.lower().replace("/", "-").replace("_", "-").replace(" ", "-"),
+            _ascii(raw_name).lower().replace("/", "-").replace("_", "-").replace(" ", "-"),
         )
         slug = re.sub(r"-{2,}", "-", slug).strip("-")
         if not slug:
