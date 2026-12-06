@@ -16,6 +16,19 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.183.0 — 2026-12-06
+
+- **Nuevo: palabras de activación para ESPHome** (`micro_wake_word`), en
+  `/ocabra/training/wakeword/*` (rol `model_manager`): conjuntos de muestras
+  propias (subida de WAV/MP3/OGG/WEBM/ZIP o grabación), escucha previa,
+  trabajos de entrenamiento, iteraciones y descarga de `.tflite` + `.json`.
+  El resultado se sirve sin autenticación, para que ESPHome lo descargue al
+  compilar, en `GET /wakewords/{job_id}/{token}/{slug}.json` (y `.tflite`); el
+  token de la ruta es lo que lo protege.
+- **Perfiles creados a partir del nombre:** las tildes se transliteran
+  («Clonación» → `clonacion`). Antes se perdía la letra entera y el id quedaba
+  como `clonacin`. Los perfiles que ya existen no cambian de id.
+
 ## 0.182.0 — 2026-12-06
 
 - **TTS, Chatterbox multilingüe:** un modelo Chatterbox cuyo id contenga
