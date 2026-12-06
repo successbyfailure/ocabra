@@ -48,6 +48,8 @@ def test_load_job_maps_the_api_schema(tmp_path):
         )
     )
     assert job["piper_samples"] == 1200
+    assert job["holdout_samples"] == 171
+    assert job["adversarial_samples"] == 600
     assert job["voices"] == ["es_ES-davefx-medium"]
     assert job["generator_samples"] == 0
     assert job["clones"]["engines"] == ["qwen3-tts-1.7b-base"]

@@ -662,6 +662,10 @@ def load_job(path: Path) -> dict:
     if isinstance(piper, dict):
         merged["voices"] = piper.get("voices") or "all"
         merged["piper_samples"] = int(piper.get("count", 3000)) if piper.get("enabled", True) else 0
+        # Prueba y casi palabras proporcionales a lo pedido (antes 400 y 1500
+        # fijos aunque se pidieran 200 muestras).
+        merged["holdout_samples"] = min(400, max(50, merged["piper_samples"] // 7))
+        merged["adversarial_samples"] = min(1500, merged["piper_samples"] // 2)
         if not piper.get("enabled", True):
             merged["holdout_samples"] = 0
     libritts = sources.get("libritts")

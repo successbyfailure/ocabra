@@ -301,11 +301,14 @@ def _synthesize_qwen(
         else:
             ref_path = _decode_audio(reference_audio)
             try:
+                # Sin transcripción, solo el timbre (x-vector): el modo ICL la
+                # exige y antes la petición acababa en 400.
                 wavs, sr = rt.qwen_model.generate_voice_clone(
                     text=text,
                     language=language or "Auto",
                     ref_audio=ref_path,
                     ref_text=reference_text or None,
+                    x_vector_only_mode=not reference_text,
                     **gen_kwargs,
                 )
             finally:

@@ -56,6 +56,7 @@ LANGUAGE_NAMES = {"es": "Spanish", "en": "English", "fr": "French", "de": "Germa
 STT_MODEL = os.environ.get("WAKEWORD_STT_MODEL", "recomendado-stt")
 # La admisión de oCabra deja 4 peticiones a la vez por clave: 3 deja margen.
 API_THREADS = int(os.environ.get("WAKEWORD_API_THREADS", "3"))
+RETRY_BUDGET_S = float(os.environ.get("WAKEWORD_API_RETRY_S", "600"))
 
 Emit = Callable[..., None]
 
@@ -71,21 +72,29 @@ class Api:
             raise RuntimeError("Faltan OCABRA_API_URL/OCABRA_API_KEY para usar la API")
 
     def _send(self, req: urllib.request.Request, timeout: float) -> bytes:
-        """Reintenta 429/503 (respetando Retry-After) y errores de red."""
+        """Reintenta 429/5xx (respetando Retry-After) y errores de red durante
+        hasta ``RETRY_BUDGET_S``: al cambiar de motor la api expulsa uno y
+        carga el otro, y eso puede durar minutos (10 clips perdidos el 06/12
+        con un presupuesto de 10 intentos)."""
         last: Exception | None = None
-        for attempt in range(10):
+        deadline = time.monotonic() + RETRY_BUDGET_S
+        attempt = -1
+        while time.monotonic() < deadline:
+            attempt += 1
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     return resp.read()
             except urllib.error.HTTPError as exc:
                 last = exc
-                if exc.code not in (429, 502, 503, 504):
+                # 500 incluido: llega cuando el modelo se expulsa con la petición
+                # dentro (dos motores turnándose en una GPU pequeña, 06/12).
+                if exc.code not in (429, 500, 502, 503, 504):
                     detail = exc.read()[:300].decode("utf-8", "replace")
                     raise RuntimeError(f"{req.full_url} → {exc.code}: {detail}") from exc
-                time.sleep(float(exc.headers.get("Retry-After") or 2) + attempt)
+                time.sleep(min(30.0, float(exc.headers.get("Retry-After") or 2) + attempt))
             except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
                 last = exc
-                time.sleep(2 + attempt * 2)
+                time.sleep(min(30.0, 2 + attempt * 2))
         raise RuntimeError(f"{req.full_url} sin respuesta tras reintentos: {last}")
 
     def speech(self, payload: dict[str, Any], timeout: float = 300) -> bytes:
@@ -105,8 +114,7 @@ class Api:
         body = b""
         for name, value in parts:
             body += (
-                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
-                f"{value}\r\n"
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'
             ).encode()
         body += (
             f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
@@ -172,7 +180,13 @@ def ensure_refs(cache: Path, corpora: list[str], hf_file: Callable, emit: Emit) 
             # se perdía «audio» (0 locutores el 06/12).
             names = pf.schema_arrow.names
             columns = [c for c in ("audio", "speaker_id", spec["text"], "gender") if c in names]
-            gender_hint = "female" if f"/{name}".count("/female/") else "male" if f"/{name}".count("/male/") else None
+            gender_hint = (
+                "female"
+                if f"/{name}".count("/female/")
+                else "male"
+                if f"/{name}".count("/male/")
+                else None
+            )
             for batch in pf.iter_batches(batch_size=64, columns=columns):
                 for row in batch.to_pylist():
                     speaker = str(row.get("speaker_id"))
@@ -263,6 +277,17 @@ def generate_clones(
     """``per_speaker`` clips por locutor, repartidos entre los motores. Los
     que ya existen no se repiten (la etapa se puede reanudar)."""
     out.mkdir(parents=True, exist_ok=True)
+    # Qwen3-TTS Base clona en modo ICL y exige el texto de la referencia (400
+    # «ref_text is required» si falta). Las de MLS van recortadas y sin texto:
+    # se transcriben con el STT de oCabra (de paso clona mejor).
+    if any("chatterbox" not in e for e in engines):
+        missing = [r for r in refs if not r.get("text")]
+        with ThreadPoolExecutor(API_THREADS) as pool:
+            texts = list(
+                pool.map(lambda r: _safe_transcribe(api, cache / r["path"], language), missing)
+            )
+        for ref, text in zip(missing, texts, strict=True):
+            ref["text"] = text or None
     jobs: list[tuple[Path, dict]] = []
     for ref in refs:
         audio_b64 = base64.b64encode((cache / ref["path"]).read_bytes()).decode()
@@ -275,9 +300,14 @@ def generate_clones(
                 continue
             payload = engine_payload(engine, rng.choice(phrases), language, rng)
             payload["reference_audio"] = audio_b64
-            if ref.get("text") and "chatterbox" not in engine:
+            if "chatterbox" not in engine:
+                if not ref.get("text"):
+                    continue  # sin texto, Qwen rechaza la petición
                 payload["reference_text"] = ref["text"]
             jobs.append((dest, payload))
+    # Por motor, no alternando: si los dos no caben a la vez en la GPU, cada
+    # cambio expulsa y recarga un modelo (122 de 225 fallos el 06/12).
+    jobs.sort(key=lambda item: item[1]["model"])
     total = len(jobs)
     done = 0
     failed = 0
@@ -302,6 +332,13 @@ def generate_clones(
     if total and failed > total * 0.2:
         raise RuntimeError(f"La clonación falló en {failed} de {total} clips")
     return total - failed
+
+
+def _safe_transcribe(api: Api, path: Path, language: str) -> str:
+    try:
+        return api.transcribe(path, language).strip()
+    except RuntimeError:
+        return ""
 
 
 # ── Muestras del usuario ─────────────────────────────────────────────────────
