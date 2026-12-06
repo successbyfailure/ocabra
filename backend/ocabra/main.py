@@ -3,7 +3,7 @@ import os
 import sys
 
 import structlog
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from ocabra.config import settings
@@ -316,6 +316,7 @@ from ocabra.api.internal.users import router as users_router  # noqa: E402
 from ocabra.api.internal.wakeword import public_router as wakeword_public_router  # noqa: E402
 from ocabra.api.internal.wakeword import router as wakeword_router  # noqa: E402
 from ocabra.api.metrics import router as metrics_router  # noqa: E402
+from ocabra.core.privacy import require_storage_allowed  # noqa: E402
 
 app.include_router(metrics_router)
 app.include_router(config_router, prefix="/ocabra", include_in_schema=False)
@@ -324,9 +325,20 @@ app.include_router(trtllm_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(auth_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(benchmarks_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(training_router, prefix="/ocabra", include_in_schema=False)
-app.include_router(wakeword_router, prefix="/ocabra", include_in_schema=False)
+# Palabras de activación: guardan grabaciones y modelos; en un nodo zero_data
+# no hay (403 zero_data_mode, como batches y /v1/files).
+app.include_router(
+    wakeword_router,
+    prefix="/ocabra",
+    include_in_schema=False,
+    dependencies=[Depends(require_storage_allowed)],
+)
 # Sin auth: ESPHome descarga aquí la palabra de activación (token en la ruta).
-app.include_router(wakeword_public_router, include_in_schema=False)
+app.include_router(
+    wakeword_public_router,
+    include_in_schema=False,
+    dependencies=[Depends(require_storage_allowed)],
+)
 app.include_router(users_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(groups_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(estimate_router, prefix="/ocabra", include_in_schema=False)

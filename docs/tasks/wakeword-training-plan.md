@@ -109,8 +109,11 @@ flowchart LR
 - **Qwen3-TTS Base y Chatterbox multilingüe se instalan como modelos de oCabra**
   para generar los clones a través de la API (y quedan disponibles en
   `/v1/audio/speech` con `reference_audio`).
-- Grabaciones del usuario: conjuntos reutilizables con borrado explícito
-  (pendiente de confirmar retención con `privacy_mode`).
+- Grabaciones del usuario: conjuntos reutilizables que se guardan hasta que
+  el usuario los borra (en modo `functional`; son material de entrenamiento,
+  como un dataset, no tráfico). En un nodo `zero_data` la función entera
+  responde 403 `zero_data_mode` (como batches y `/v1/files`) y la pestaña lo
+  explica (decidido con el usuario el 06/12).
 
 ## Arquitectura (decidida 06/12)
 

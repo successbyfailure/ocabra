@@ -229,3 +229,21 @@ async def test_escucha_previa_llama_a_la_api_con_la_clave_de_servicio(setup, mon
     )
     assert len(clips) == 6
     assert sent[0][1] == {"model": "qwen3-tts-1.7b-base", "input": "oye cabra", "language": "es"}
+
+
+def test_nodo_zero_data_no_ofrece_palabras_de_activacion(monkeypatch):
+    """En zero_data no se guardan grabaciones ni modelos: 403 zero_data_mode."""
+    from fastapi.testclient import TestClient
+
+    from ocabra.config import settings
+    from ocabra.main import app
+
+    monkeypatch.setattr(settings, "privacy_mode", "zero_data")
+    client = TestClient(app)
+    for path in (
+        "/ocabra/training/wakeword/resources",
+        "/wakewords/00000000-0000-0000-0000-000000000000/t/x.json",
+    ):
+        resp = client.get(path)
+        assert resp.status_code == 403, path
+        assert resp.json()["detail"]["error"]["code"] == "zero_data_mode"

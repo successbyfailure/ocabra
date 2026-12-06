@@ -245,3 +245,13 @@ describe("respuestas de subida y escucha", () => {
     })
   })
 })
+
+describe("modo 0 data", () => {
+  it("reconoce el 403 zero_data_mode del api", async () => {
+    const { isZeroDataError } = await import("@/pages/training/wakeword/WakewordTab")
+    const err = Object.assign(new Error("This node runs in zero-data mode: it stores nothing"), { status: 403 })
+    expect(isZeroDataError(err)).toBe(true)
+    expect(isZeroDataError(Object.assign(new Error("Forbidden"), { status: 403 }))).toBe(false)
+    expect(isZeroDataError(new Error("zero-data"))).toBe(false)
+  })
+})

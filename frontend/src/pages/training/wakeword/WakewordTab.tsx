@@ -42,11 +42,18 @@ function JobRow({ job, selected, onSelect }: { job: WakewordJob; selected: boole
   )
 }
 
+/** El api responde 403 ``zero_data_mode`` en nodos que no guardan nada. */
+export function isZeroDataError(e: unknown): boolean {
+  const status = (e as { status?: number } | null)?.status
+  return status === 403 && e instanceof Error && /zero-data/i.test(e.message)
+}
+
 /** Pestaña «Palabras de activación»: lista, detalle y asistente. */
 export function WakewordTab({ onCount }: { onCount?: (n: number) => void }) {
   const [jobs, setJobs] = useState<WakewordJob[]>([])
   const [selected, setSelected] = useState<string | null>(null)
   const [wizard, setWizard] = useState<{ base: WakewordJob | null } | null>(null)
+  const [zeroData, setZeroData] = useState(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -54,6 +61,11 @@ export function WakewordTab({ onCount }: { onCount?: (n: number) => void }) {
       setJobs(list)
       onCount?.(list.length)
     } catch (e) {
+      if (isZeroDataError(e)) {
+        setZeroData(true)
+        onCount?.(0)
+        return
+      }
       toast.error(e instanceof Error ? e.message : "No se pudieron leer las palabras de activación")
     }
   }, [onCount])
@@ -70,6 +82,18 @@ export function WakewordTab({ onCount }: { onCount?: (n: number) => void }) {
   }, [busy, refresh])
 
   const current = jobs.find((j) => j.id === selected) ?? jobs[0]
+
+  if (zeroData) {
+    return (
+      <div className="rounded-md border border-border bg-muted/40 p-4 text-sm">
+        <p className="font-medium">No disponible en este nodo</p>
+        <p className="mt-1 text-muted-foreground">
+          Este nodo funciona en modo «0 data» (Ajustes → Privacidad) y no guarda nada: entrenar una palabra de activación
+          necesita conservar tus grabaciones y el modelo resultante. Entrénala en un nodo en modo funcional.
+        </p>
+      </div>
+    )
+  }
 
   if (wizard) {
     return (
