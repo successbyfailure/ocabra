@@ -11,8 +11,11 @@ This module is the entry point used by the OpenAI / Ollama chat endpoints once
 * Per-hop request stats with ``parent_request_id`` linkage.
 * Per-tool ``tool_call_stats`` rows (with redacted args).
 * The two-turn ``require_approval=always`` handshake.
-* Streaming variant emitting OpenAI SSE chunks plus ``ocabra.tool_result``
-  custom events between hops.
+* Streaming variant: every hop streamed token by token from the worker, with
+  ``tool_calls`` reassembled from their fragments, plus opt-in
+  ``ocabra.tool_*`` events between hops.
+* Caller tools (the request's ``tools``) returned to the client under their
+  own names with ``finish_reason: "tool_calls"``.
 
 Plan: docs/archive/agents-mcp-plan.md — Fase 2 + Fase 3.
 """
@@ -21,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import contextvars
 import json
 import time
 import uuid
@@ -36,6 +38,14 @@ from fastapi import HTTPException
 from ocabra.agents.mcp_client import MCPTool, MCPToolResult
 from ocabra.agents.mcp_registry import MCPRegistry
 from ocabra.agents.resolver import AgentSpec
+from ocabra.agents.trace import (
+    AgentRunTrace,
+    HopStat,
+    ToolStat,
+    current_trace,
+    write_hop,
+    write_tools,
+)
 from ocabra.agents.translation import (
     DEFAULT_REDACT_FIELDS,
     mcp_result_to_openai_message,
@@ -50,16 +60,6 @@ from ocabra.config import settings
 
 logger = structlog.get_logger(__name__)
 
-# Context-vars consumed by the StatsMiddleware to stamp the root request_stat
-# row with the agent_id.  The executor sets these for the duration of ``run``
-# so the middleware-managed root row inherits the link.  Hop child rows are
-# inserted directly by the executor with explicit parent_request_id.
-current_agent_id: contextvars.ContextVar[uuid.UUID | None] = contextvars.ContextVar(
-    "current_agent_id", default=None
-)
-current_root_request_id: contextvars.ContextVar[uuid.UUID | None] = contextvars.ContextVar(
-    "current_root_request_id", default=None
-)
 
 REQUIRE_APPROVAL_NEVER = "never"
 REQUIRE_APPROVAL_ALWAYS = "always"
@@ -135,9 +135,15 @@ class WorkerInvoker:
         raise NotImplementedError
 
     async def forward_stream(self, body: dict[str, Any]) -> AsyncIterator[bytes]:
-        raise NotImplementedError
-        # pragma: no cover - generator stub
-        yield b""
+        """Stream one hop as OpenAI SSE bytes.
+
+        Default: run the hop with :meth:`forward` and replay the answer as the
+        equivalent SSE, so an invoker that only knows non-streaming (test
+        doubles, simple adapters) still works with ``run_stream``.
+        """
+        response = await self.forward({**body, "stream": False})
+        for piece in _response_as_sse(response):
+            yield piece
 
     @property
     def vision_capable(self) -> bool:
@@ -370,87 +376,21 @@ def _finish_reason(response: dict[str, Any]) -> str | None:
 # ── Stats persistence helpers ──────────────────────────────────
 
 
-async def _persist_hop_request_stat(
-    *,
-    agent_id: uuid.UUID,
-    parent_request_id: uuid.UUID | None,
-    base_model_id: str,
-    duration_ms: int,
-    input_tokens: int | None,
-    output_tokens: int | None,
-    status_code: int,
-    error_message: str | None,
-    started_at: datetime,
-) -> uuid.UUID | None:
-    """Insert a child ``request_stats`` row representing one hop of the loop."""
-    try:
-        from ocabra.database import AsyncSessionLocal
-        from ocabra.db.stats import RequestStat
-
-        row_id = uuid.uuid4()
-        async with AsyncSessionLocal() as session:
-            row = RequestStat(
-                id=row_id,
-                model_id=base_model_id,
-                backend_type=None,
-                request_kind="agent_hop",
-                endpoint_path="/v1/chat/completions",
-                status_code=status_code,
-                gpu_index=None,
-                started_at=started_at,
-                duration_ms=duration_ms,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                energy_wh=None,
-                error=error_message,
-                user_id=None,
-                group_id=None,
-                api_key_name=None,
-                remote_node_id=None,
-                agent_id=agent_id,
-                parent_request_id=parent_request_id,
-            )
-            session.add(row)
-            await session.commit()
-        return row_id
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("agent_hop_stat_write_failed", error=str(exc))
-        return None
-
-
-async def _persist_tool_call_stats(
-    *,
-    agent_id: uuid.UUID,
-    request_stat_id: uuid.UUID | None,
-    records: Iterable[ToolCallRecord],
-) -> None:
-    """Bulk-insert ``tool_call_stats`` rows for one hop's tool batch."""
-    records_list = list(records)
-    if not records_list:
-        return
-    try:
-        from ocabra.database import AsyncSessionLocal
-        from ocabra.db.stats import ToolCallStat
-
-        async with AsyncSessionLocal() as session:
-            for rec in records_list:
-                session.add(
-                    ToolCallStat(
-                        request_stat_id=request_stat_id,
-                        agent_id=agent_id,
-                        mcp_server_alias=rec.alias,
-                        tool_name=rec.tool_name,
-                        tool_args_redacted=rec.args_redacted,
-                        result_summary=rec.result_summary,
-                        duration_ms=rec.duration_ms,
-                        status=rec.status,
-                        error=rec.error,
-                        hop_index=rec.hop_index,
-                    )
-                )
-            await session.commit()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("agent_tool_call_stats_write_failed", error=str(exc))
+def _tool_stats(agent_id: uuid.UUID, records: Iterable[ToolCallRecord]) -> list[ToolStat]:
+    return [
+        ToolStat(
+            agent_id=agent_id,
+            alias=rec.alias,
+            tool_name=rec.tool_name,
+            args_redacted=rec.args_redacted,
+            result_summary=rec.result_summary,
+            duration_ms=rec.duration_ms,
+            status=rec.status,
+            error=rec.error,
+            hop_index=rec.hop_index,
+        )
+        for rec in records
+    ]
 
 
 # ── Agent executor ─────────────────────────────────────────────
@@ -469,9 +409,13 @@ class _LoopSetup:
     loop_messages: list[dict[str, Any]]
     merged_options: dict[str, Any]
     agent_id: uuid.UUID
-    root_id: uuid.UUID | None
+    trace: AgentRunTrace | None
     base_model: str
+    public_model: str
     max_tool_hops: int
+    # Funciones del cliente: nombre con prefijo ``caller_`` → nombre original.
+    caller_names: dict[str, str] = field(default_factory=dict)
+    usage: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -484,6 +428,164 @@ class _HopOutcome:
     usage: dict[str, Any]
     content_text: str
     finish_reason: str | None
+
+
+class AgentHopError(RuntimeError):
+    """El backend cortó un hop en streaming con un error en banda."""
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class ChatStreamAccumulator:
+    """Reconstruye un hop a partir del SSE del worker.
+
+    Va devolviendo los trozos de texto y de razonamiento según llegan (para
+    reenviarlos al cliente al momento) y junta las ``tool_calls`` por
+    ``index``: el primer fragmento trae ``id`` y nombre, los siguientes solo
+    trozos de ``arguments``.
+    """
+
+    def __init__(self) -> None:
+        self._buf = b""
+        self.content: list[str] = []
+        self.reasoning: list[str] = []
+        self.reasoning_key = "reasoning_content"
+        self.tool_calls: dict[int, dict[str, Any]] = {}
+        self.finish_reason: str | None = None
+        self.usage: dict[str, Any] = {}
+        self.done = False
+
+    def feed(self, chunk: bytes) -> list[dict[str, str]]:
+        """Procesa bytes del stream; devuelve los deltas visibles (texto/razonamiento)."""
+        out: list[dict[str, str]] = []
+        self._buf += chunk
+        while b"\n" in self._buf:
+            raw, self._buf = self._buf.split(b"\n", 1)
+            line = raw.rstrip(b"\r").decode("utf-8", errors="ignore")
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if not data_str:
+                continue
+            if data_str == "[DONE]":
+                self.done = True
+                continue
+            try:
+                data = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(data, dict):
+                continue
+            err = data.get("error")
+            if err:
+                if isinstance(err, dict):
+                    raise AgentHopError(str(err.get("message") or err), err.get("code"))
+                raise AgentHopError(str(err))
+            if isinstance(data.get("usage"), dict):
+                self.usage = data["usage"]
+            for choice in data.get("choices") or []:
+                if not isinstance(choice, dict) or choice.get("index", 0) != 0:
+                    continue
+                delta = choice.get("delta") or {}
+                text = delta.get("content")
+                if isinstance(text, str) and text:
+                    self.content.append(text)
+                    out.append({"content": text})
+                for key in ("reasoning_content", "reasoning"):
+                    piece = delta.get(key)
+                    if isinstance(piece, str) and piece:
+                        self.reasoning_key = key
+                        self.reasoning.append(piece)
+                        out.append({key: piece})
+                        break
+                for frag in delta.get("tool_calls") or []:
+                    if not isinstance(frag, dict):
+                        continue
+                    idx = int(frag.get("index", len(self.tool_calls)) or 0)
+                    slot = self.tool_calls.setdefault(
+                        idx,
+                        {"id": None, "type": "function", "function": {"name": "", "arguments": ""}},
+                    )
+                    if frag.get("id"):
+                        slot["id"] = frag["id"]
+                    fn = frag.get("function") or {}
+                    if fn.get("name"):
+                        slot["function"]["name"] += fn["name"]
+                    args = fn.get("arguments")
+                    if isinstance(args, str):
+                        slot["function"]["arguments"] += args
+                    elif isinstance(args, dict):
+                        slot["function"]["arguments"] += json.dumps(args, ensure_ascii=False)
+                if choice.get("finish_reason"):
+                    self.finish_reason = choice["finish_reason"]
+        return out
+
+    def response(self) -> dict[str, Any]:
+        """El hop como respuesta OpenAI no-stream (la que entiende el bucle)."""
+        msg: dict[str, Any] = {"role": "assistant", "content": "".join(self.content)}
+        if self.reasoning:
+            msg[self.reasoning_key] = "".join(self.reasoning)
+        calls = []
+        for idx in sorted(self.tool_calls):
+            call = self.tool_calls[idx]
+            if not call["id"]:
+                call["id"] = f"call_{uuid.uuid4().hex[:24]}"
+            calls.append(call)
+        if calls:
+            msg["tool_calls"] = calls
+        finish = self.finish_reason or ("tool_calls" if calls else "stop")
+        return {
+            "choices": [{"index": 0, "message": msg, "finish_reason": finish}],
+            "usage": self.usage or None,
+        }
+
+
+def _response_as_sse(response: dict[str, Any]) -> list[bytes]:
+    """Una respuesta no-stream convertida en el SSE equivalente (dos trozos)."""
+    msg = _extract_message(response) or {}
+    delta: dict[str, Any] = {"role": "assistant"}
+    if msg.get("content"):
+        delta["content"] = msg["content"]
+    for key in ("reasoning_content", "reasoning"):
+        if msg.get(key):
+            delta[key] = msg[key]
+            break
+    if msg.get("tool_calls"):
+        delta["tool_calls"] = [
+            {**tc, "index": i} for i, tc in enumerate(msg["tool_calls"]) if isinstance(tc, dict)
+        ]
+    final: dict[str, Any] = {
+        "choices": [{"index": 0, "delta": {}, "finish_reason": _finish_reason(response) or "stop"}]
+    }
+    if response.get("usage"):
+        final["usage"] = response["usage"]
+    return [
+        _sse_chunk({"choices": [{"index": 0, "delta": delta, "finish_reason": None}]}),
+        _sse_chunk(final),
+        b"data: [DONE]\n\n",
+    ]
+
+
+def _add_usage(total: dict[str, int], usage: dict[str, Any] | None) -> None:
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = (usage or {}).get(key)
+        if isinstance(value, int):
+            total[key] = total.get(key, 0) + value
+
+
+def _rename_tool_calls(
+    tool_calls: list[dict[str, Any]], names: dict[str, str]
+) -> list[dict[str, Any]]:
+    """Copia de ``tool_calls`` con los nombres cambiados según ``names``."""
+    renamed = []
+    for tc in tool_calls:
+        fn = tc.get("function") if isinstance(tc, dict) else None
+        if isinstance(fn, dict) and fn.get("name") in names:
+            tc = {**tc, "function": {**fn, "name": names[fn["name"]]}}
+        renamed.append(tc)
+    return renamed
 
 
 class AgentExecutor:
@@ -810,7 +912,9 @@ class AgentExecutor:
                         tool_call_id, result, vision_capable=vision_capable
                     )
                     if isinstance(msg.get("content"), str):
-                        msg["content"] = summary if len(summary) <= self._result_max_bytes else summary
+                        msg["content"] = (
+                            summary if len(summary) <= self._result_max_bytes else summary
+                        )
                     rec = ToolCallRecord(
                         alias=alias,
                         tool_name=mcp_tool_name,
@@ -836,8 +940,12 @@ class AgentExecutor:
                 schema_err = _validate_args(_subagent_parameters_schema(), args)
                 if schema_err is not None:
                     duration_ms = int((time.monotonic() - t_start) * 1000)
-                    err = MCPToolResult(content=[{"type": "text", "text": schema_err}], is_error=True)
-                    msg = mcp_result_to_openai_message(tool_call_id, err, vision_capable=vision_capable)
+                    err = MCPToolResult(
+                        content=[{"type": "text", "text": schema_err}], is_error=True
+                    )
+                    msg = mcp_result_to_openai_message(
+                        tool_call_id, err, vision_capable=vision_capable
+                    )
                     rec = ToolCallRecord(
                         alias="agent",
                         tool_name=target.subagent_slug or "",
@@ -865,6 +973,23 @@ class AgentExecutor:
                         ),
                         timeout=self._subagent_timeout_s,
                     )
+                except PermissionError as exc:
+                    duration_ms = int((time.monotonic() - t_start) * 1000)
+                    err = MCPToolResult(content=[{"type": "text", "text": str(exc)}], is_error=True)
+                    msg = mcp_result_to_openai_message(
+                        tool_call_id, err, vision_capable=vision_capable
+                    )
+                    rec = ToolCallRecord(
+                        alias="agent",
+                        tool_name=target.subagent_slug,
+                        args_redacted=redacted,
+                        duration_ms=duration_ms,
+                        status="mcp_error",
+                        error="subagent_requires_approval",
+                        hop_index=hop_index,
+                        result_summary=str(exc)[:512],
+                    )
+                    return msg, rec
                 except TimeoutError:
                     duration_ms = int((time.monotonic() - t_start) * 1000)
                     err = MCPToolResult(
@@ -949,10 +1074,22 @@ class AgentExecutor:
         Carga las herramientas, resuelve ``require_approval`` y ``tool_choice``,
         antepone el system prompt y fusiona ``request_defaults`` (gana el cuerpo
         de la petición), quitando las claves que el bucle fija por hop.
+
+        Las funciones del cliente se exponen al modelo con el prefijo
+        ``caller_``; en el historial que manda el cliente vienen con su nombre
+        original (es el que le devolvimos), así que se renombran aquí para que
+        el modelo vea los mismos nombres en el historial y en ``tools``.
         """
         agent_chain = (*(agent_chain_prefix or ()), agent.id)
         agent_tools, lookup = await self._load_tools(agent, per_request_allowed_tools)
         all_tools = self._merge_caller_tools(agent_tools, caller_tools)
+        caller_names: dict[str, str] = {}
+        for raw in caller_tools or []:
+            fn = raw.get("function") if isinstance(raw, dict) else None
+            if isinstance(fn, dict) and fn.get("name"):
+                namespaced = (_build_caller_tool(raw).get("function") or {}).get("name")
+                if namespaced:
+                    caller_names[namespaced] = fn["name"]
         require_approval = _resolve_require_approval(
             agent.require_approval, require_approval_override
         )
@@ -961,11 +1098,28 @@ class AgentExecutor:
         tool_choice = (
             body_tool_choice if body_tool_choice is not None else agent.tool_choice_default
         )
-        loop_messages = _ensure_system_prompt(messages, agent.system_prompt)
+        if isinstance(tool_choice, dict):
+            fn = tool_choice.get("function")
+            if isinstance(fn, dict) and fn.get("name") in caller_names.values():
+                original_to_ns = {v: k for k, v in caller_names.items()}
+                tool_choice = {
+                    **tool_choice,
+                    "function": {**fn, "name": original_to_ns[fn["name"]]},
+                }
+        history = list(messages)
+        if caller_names:
+            original_to_ns = {v: k for k, v in caller_names.items()}
+            history = [
+                {**m, "tool_calls": _rename_tool_calls(m["tool_calls"], original_to_ns)}
+                if isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls")
+                else m
+                for m in history
+            ]
+        loop_messages = _ensure_system_prompt(history, agent.system_prompt)
         # Apply request_defaults from the agent (caller body wins).
         defaults = agent.request_defaults or {}
         merged_options: dict[str, Any] = {**defaults, **request_options}
-        for key in ("tool_choice", "tools", "messages", "model", "stream"):
+        for key in ("tool_choice", "tools", "messages", "model", "stream", "stream_options"):
             merged_options.pop(key, None)
         return _LoopSetup(
             agent_chain=agent_chain,
@@ -976,20 +1130,22 @@ class AgentExecutor:
             loop_messages=loop_messages,
             merged_options=merged_options,
             agent_id=agent.id,
-            root_id=current_root_request_id.get(),
+            trace=current_trace.get(),
             base_model=agent.base_model_id or agent.profile_id or "",
+            public_model=f"agent/{agent.slug}",
             max_tool_hops=agent.max_tool_hops,
+            caller_names=caller_names,
         )
 
     def _build_hop_body(
-        self, setup: _LoopSetup, loop_messages: list[dict[str, Any]]
+        self, setup: _LoopSetup, loop_messages: list[dict[str, Any]], *, stream: bool = False
     ) -> dict[str, Any]:
-        """Cuerpo (no-stream) de un hop del LLM."""
+        """Cuerpo de un hop del LLM."""
         body: dict[str, Any] = {
             **setup.merged_options,
             "model": setup.base_model,
             "messages": loop_messages,
-            "stream": False,
+            "stream": stream,
         }
         if setup.all_tools:
             body["tools"] = setup.all_tools
@@ -1004,19 +1160,21 @@ class AgentExecutor:
         started: datetime,
         t_hop_start: float,
     ) -> _HopOutcome:
-        """Persiste la estadística del hop y extrae el mensaje del asistente."""
+        """Guarda la estadística del hop y extrae el mensaje del asistente."""
         duration_ms = int((time.monotonic() - t_hop_start) * 1000)
         usage = (response or {}).get("usage") or {}
-        await _persist_hop_request_stat(
-            agent_id=setup.agent_id,
-            parent_request_id=setup.root_id,
-            base_model_id=setup.base_model,
-            duration_ms=duration_ms,
-            input_tokens=usage.get("prompt_tokens"),
-            output_tokens=usage.get("completion_tokens"),
-            status_code=200,
-            error_message=None,
-            started_at=started,
+        _add_usage(setup.usage, usage)
+        await write_hop(
+            setup.trace,
+            HopStat(
+                id=uuid.uuid4(),
+                agent_id=setup.agent_id,
+                model_id=setup.base_model,
+                started_at=started,
+                duration_ms=duration_ms,
+                input_tokens=usage.get("prompt_tokens"),
+                output_tokens=usage.get("completion_tokens"),
+            ),
         )
         assistant_msg = _extract_message(response) or {}
         return _HopOutcome(
@@ -1028,14 +1186,32 @@ class AgentExecutor:
             finish_reason=_finish_reason(response),
         )
 
+    def _caller_calls(self, setup: _LoopSetup, outcome: _HopOutcome) -> list[dict[str, Any]]:
+        """Las tool_calls del hop que son funciones del cliente, con su nombre original."""
+        calls = [
+            tc
+            for tc in outcome.tool_calls
+            if isinstance(tc, dict) and (tc.get("function") or {}).get("name") in setup.caller_names
+        ]
+        return _rename_tool_calls(calls, setup.caller_names)
+
     def _classify_terminal(self, setup: _LoopSetup, outcome: _HopOutcome, hop: int) -> str:
         """Decide qué hacer tras un hop: terminar o ejecutar herramientas.
 
-        Devuelve ``"no_tools"``, ``"hop_limit"``, ``"approval"`` o ``"execute"``.
-        El mismo árbol de decisión que tenían ``run`` y ``run_stream``.
+        Devuelve ``"no_tools"``, ``"caller"`` (hay funciones del cliente: se le
+        devuelven para que las ejecute él), ``"hop_limit"``, ``"approval"`` o
+        ``"execute"``.
         """
         if not outcome.tool_calls:
             return "no_tools"
+        if self._caller_calls(setup, outcome):
+            if len(self._caller_calls(setup, outcome)) < len(outcome.tool_calls):
+                logger.info(
+                    "agent_executor_mixed_tool_calls_dropped",
+                    agent_id=str(setup.agent_id),
+                    dropped=len(outcome.tool_calls) - len(self._caller_calls(setup, outcome)),
+                )
+            return "caller"
         if hop >= setup.max_tool_hops:
             return "hop_limit"
         if setup.require_approval == REQUIRE_APPROVAL_ALWAYS:
@@ -1071,6 +1247,25 @@ class AgentExecutor:
             )
             for tc in outcome.tool_calls
         ]
+
+    def _final_response(
+        self, setup: _LoopSetup, response: dict[str, Any], *, message=None, finish=None
+    ) -> dict[str, Any]:
+        """La respuesta que ve el cliente: modelo del agente y uso sumado de todos los hops."""
+        out = dict(response)
+        out.setdefault("id", f"chatcmpl-agent-{uuid.uuid4().hex[:24]}")
+        out.setdefault("object", "chat.completion")
+        out.setdefault("created", int(time.time()))
+        out["model"] = setup.public_model
+        choices = [dict(c) for c in (out.get("choices") or [{"index": 0}])]
+        if message is not None:
+            choices[0]["message"] = message
+        if finish is not None:
+            choices[0]["finish_reason"] = finish
+        out["choices"] = choices
+        if setup.usage:
+            out["usage"] = dict(setup.usage)
+        return out
 
     # ── Public API: non-streaming ────────────────────────────
 
@@ -1123,16 +1318,27 @@ class AgentExecutor:
                 loop_messages = [*loop_messages, outcome.assistant_msg]
 
                 terminal = self._classify_terminal(setup, outcome, hop)
-                if terminal == "hop_limit":
-                    # Hop budget exhausted — return whatever the LLM said with a hint.
-                    response.setdefault("choices", [{}])
-                    if response["choices"]:
-                        response["choices"][0]["finish_reason"] = "tool_hop_limit"
+                if terminal == "caller":
+                    message = {
+                        **outcome.assistant_msg,
+                        "tool_calls": self._caller_calls(setup, outcome),
+                    }
+                    return AgentExecutorResult(
+                        openai_response=self._final_response(
+                            setup, response, message=message, finish="tool_calls"
+                        ),
+                        hops_used=hop,
+                        tool_calls=records,
+                    )
                 if terminal != "execute":
                     # no_tools, hop_limit and approval all stop here with the
                     # current response and collected records.
                     return AgentExecutorResult(
-                        openai_response=response,
+                        openai_response=self._final_response(
+                            setup,
+                            response,
+                            finish="tool_hop_limit" if terminal == "hop_limit" else None,
+                        ),
                         hops_used=hop,
                         tool_calls=records,
                     )
@@ -1152,11 +1358,7 @@ class AgentExecutor:
                 for tool_msg, record in results:
                     loop_messages.append(tool_msg)
                     records.append(record)
-                await _persist_tool_call_stats(
-                    agent_id=setup.agent_id,
-                    request_stat_id=setup.root_id,
-                    records=[r for _, r in results],
-                )
+                await write_tools(setup.trace, _tool_stats(setup.agent_id, [r for _, r in results]))
 
         # Should not reach here — the loop returns inside the body.
         return AgentExecutorResult(
@@ -1181,29 +1383,27 @@ class AgentExecutor:
         emit_ocabra_events: bool = True,
         _agent_chain: tuple[uuid.UUID, ...] | None = None,
     ) -> AsyncIterator[bytes]:
-        """Stream the tool-loop as OpenAI SSE chunks plus ``ocabra.tool_result``.
+        """Stream the tool-loop as OpenAI SSE chunks.
 
-        ``emit_ocabra_events`` gates the non-standard ``event: ocabra.tool_*``
-        frames: strict OpenAI clients parse every ``data:`` as a chat chunk and
-        choke on them, so callers default this off for plain clients and set it
-        (via ``X-Ocabra-Stream-Events: true``) only for oCabra-aware consumers
-        like the Playground. The standard chat chunks (assistant content +
-        tool_calls) and ``: keepalive`` comments are emitted either way.
+        Every hop is streamed from the worker: text and reasoning deltas reach
+        the client as they are generated, in every hop (not only the last),
+        while the ``tool_calls`` fragments are reassembled by index
+        (:class:`ChatStreamAccumulator`). Then:
 
-        The strategy is intentionally conservative:
+        * Agent tools (MCP, subagents) run server-side. Plain OpenAI clients
+          never see them: if they did, a client with its own tools would try
+          to run ``github_search`` itself. With ``emit_ocabra_events`` (header
+          ``X-Ocabra-Stream-Events: true``, the Playground) the hop's
+          ``tool_calls`` are replayed in a delta and progress travels as
+          ``event: ocabra.tool_started`` / ``ocabra.tool_result`` frames.
+        * Caller tools (the request's ``tools``) end the stream with their
+          ``tool_calls`` under the client's own names and
+          ``finish_reason: "tool_calls"``, like any OpenAI model.
+        * ``: keepalive`` comments while tools run keep proxies from cutting
+          the connection.
 
-        1. We run the LLM in **non-streaming** mode for any hop that may
-           produce tool_calls (because tool_calls are notoriously hard to
-           reassemble from delta chunks reliably across vLLM/Ollama).
-        2. After resolving the tools we emit one ``data: {...}`` chunk
-           replaying the assistant content + tool_calls of that hop, plus a
-           custom ``event: ocabra.tool_result`` after each tool execution.
-        3. The **final** hop (no tool_calls) is forwarded as a true SSE stream
-           so the client gets real token-by-token deltas.
-
-        Clients that don't recognise ``event: ocabra.tool_result`` will simply
-        ignore those frames; the standard ``data:`` chunks remain valid
-        OpenAI-compat output.
+        An error from the backend mid-run ends the stream with an in-band
+        ``{"error": ...}`` chunk, as ``/v1/chat/completions`` does.
         """
         setup = await self._prepare_loop(
             agent,
@@ -1215,124 +1415,107 @@ class AgentExecutor:
             agent_chain_prefix=_agent_chain,
         )
         loop_messages = setup.loop_messages
-        base_model = setup.base_model
-
         request_id = f"chatcmpl-agent-{uuid.uuid4().hex[:24]}"
         created_ts = int(time.time())
 
+        def chunk(delta: dict[str, Any], finish: str | None = None, **extra: Any) -> bytes:
+            payload = {
+                "id": request_id,
+                "object": "chat.completion.chunk",
+                "created": created_ts,
+                "model": setup.public_model,
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+                **extra,
+            }
+            return _sse_chunk(payload)
+
+        def finish_chunk(reason: str) -> bytes:
+            return chunk({}, reason, usage=dict(setup.usage) or None)
+
+        role_sent = False
         # Hold the worker busy for the whole streaming run (LLM hops + tool
         # execution + keepalives) so the idle eviction watchdog cannot
         # desalojate the model between hops. See
         # ProfileWorkerInvoker.acquire_run_lease.
         async with worker.acquire_run_lease():
             for hop in range(agent.max_tool_hops + 1):
-                body = self._build_hop_body(setup, loop_messages)
+                body = self._build_hop_body(setup, loop_messages, stream=True)
                 t_hop_start = time.monotonic()
                 started = datetime.now(UTC)
-                response = await worker.forward(body)
+                streamed = ChatStreamAccumulator()
+                try:
+                    async for raw in worker.forward_stream(body):
+                        for delta in streamed.feed(raw):
+                            if not role_sent:
+                                delta = {"role": "assistant", **delta}
+                                role_sent = True
+                            yield chunk(delta)
+                except AgentHopError as exc:
+                    yield _sse_chunk(
+                        {"error": {"message": str(exc), "type": "server_error", "code": exc.code}}
+                    )
+                    yield b"data: [DONE]\n\n"
+                    return
+                except HTTPException as exc:
+                    detail = exc.detail
+                    if isinstance(detail, dict) and isinstance(detail.get("error"), dict):
+                        error = detail["error"]
+                    else:
+                        error = {"message": str(detail), "type": "server_error"}
+                    yield _sse_chunk({"error": error})
+                    yield b"data: [DONE]\n\n"
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("agent_executor_stream_error", error=str(exc))
+                    yield _sse_chunk(
+                        {"error": {"message": f"agent hop failed: {exc}", "type": "server_error"}}
+                    )
+                    yield b"data: [DONE]\n\n"
+                    return
                 outcome = await self._record_hop(
-                    setup, response, started=started, t_hop_start=t_hop_start
+                    setup, streamed.response(), started=started, t_hop_start=t_hop_start
                 )
                 tool_calls = outcome.tool_calls
-                content_text = outcome.content_text
-                usage = outcome.usage
-
                 loop_messages = [*loop_messages, outcome.assistant_msg]
 
                 terminal = self._classify_terminal(setup, outcome, hop)
                 if terminal == "no_tools":
-                    # Final hop: emit the content as a single delta chunk + final.
-                    yield _sse_chunk(
-                        {
-                            "id": request_id,
-                            "object": "chat.completion.chunk",
-                            "created": created_ts,
-                            "model": base_model,
-                            "choices": [
-                                {
-                                    "index": 0,
-                                    "delta": {"role": "assistant", "content": content_text},
-                                    "finish_reason": None,
-                                }
-                            ],
-                        }
-                    )
-                    yield _sse_chunk(
-                        {
-                            "id": request_id,
-                            "object": "chat.completion.chunk",
-                            "created": created_ts,
-                            "model": base_model,
-                            "choices": [
-                                {
-                                    "index": 0,
-                                    "delta": {},
-                                    "finish_reason": _finish_reason(response) or "stop",
-                                }
-                            ],
-                            "usage": usage or None,
-                        }
-                    )
+                    yield finish_chunk(outcome.finish_reason or "stop")
+                    yield b"data: [DONE]\n\n"
+                    return
+
+                if terminal == "caller":
+                    calls = self._caller_calls(setup, outcome)
+                    delta = {"tool_calls": [{**tc, "index": i} for i, tc in enumerate(calls)]}
+                    if not role_sent:
+                        delta = {"role": "assistant", **delta}
+                    yield chunk(delta)
+                    yield finish_chunk("tool_calls")
                     yield b"data: [DONE]\n\n"
                     return
 
                 if terminal == "hop_limit":
-                    yield _sse_chunk(
-                        {
-                            "id": request_id,
-                            "object": "chat.completion.chunk",
-                            "created": created_ts,
-                            "model": base_model,
-                            "choices": [
-                                {
-                                    "index": 0,
-                                    "delta": {"role": "assistant", "content": content_text},
-                                    "finish_reason": "tool_hop_limit",
-                                }
-                            ],
-                        }
-                    )
+                    yield finish_chunk("tool_hop_limit")
                     yield b"data: [DONE]\n\n"
                     return
-
-                # Replay the assistant turn (with tool_calls) so client UIs can
-                # render them inline.
-                yield _sse_chunk(
-                    {
-                        "id": request_id,
-                        "object": "chat.completion.chunk",
-                        "created": created_ts,
-                        "model": base_model,
-                        "choices": [
-                            {
-                                "index": 0,
-                                "delta": {
-                                    "role": "assistant",
-                                    "content": content_text,
-                                    "tool_calls": tool_calls,
-                                },
-                                "finish_reason": None,
-                            }
-                        ],
-                    }
-                )
 
                 if terminal == "approval":
-                    yield _sse_chunk(
-                        {
-                            "id": request_id,
-                            "object": "chat.completion.chunk",
-                            "created": created_ts,
-                            "model": base_model,
-                            "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
-                        }
-                    )
+                    # The client approves and sends the tool results back: it
+                    # needs the calls, so they go out even to plain clients.
+                    delta = {"tool_calls": [{**tc, "index": i} for i, tc in enumerate(tool_calls)]}
+                    if not role_sent:
+                        delta = {"role": "assistant", **delta}
+                    yield chunk(delta)
+                    yield finish_chunk("tool_calls")
                     yield b"data: [DONE]\n\n"
                     return
 
-                # Tell the client which tools are about to run so the UI can show
-                # "in progress" cards before the (possibly long) execution finishes.
                 if emit_ocabra_events:
+                    # The Playground renders the calls inline and shows "in
+                    # progress" cards before the (possibly long) execution ends.
+                    yield chunk(
+                        {"tool_calls": [{**tc, "index": i} for i, tc in enumerate(tool_calls)]}
+                    )
                     for tc in tool_calls:
                         fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
                         yield _sse_event(
@@ -1356,17 +1539,9 @@ class AgentExecutor:
                 )
                 # Subagent calls and slow MCP tools can keep gather() blocked for
                 # tens of seconds while the SSE stream emits nothing, which makes
-                # proxies and browsers drop the connection ("network error" in the
-                # playground). Emit an SSE comment as a keepalive every
-                # _KEEPALIVE_INTERVAL_S seconds while the gather is still running.
-                # Lines starting with `:` are SSE comments — the OpenAI parser
-                # ignores them, but they reset the proxy/browser inactivity timer.
-                # ``asyncio.gather`` already returns a ``_GatheringFuture``;
-                # wrap it through ``ensure_future`` (which accepts both coroutines
-                # and futures) so we can drive it from ``wait_for`` below.
-                gather_task = asyncio.ensure_future(
-                    asyncio.gather(*tasks, return_exceptions=False)
-                )
+                # proxies and browsers drop the connection. Emit an SSE comment
+                # every _KEEPALIVE_INTERVAL_S seconds while the gather runs.
+                gather_task = asyncio.ensure_future(asyncio.gather(*tasks, return_exceptions=False))
                 try:
                     while not gather_task.done():
                         try:
@@ -1377,24 +1552,21 @@ class AgentExecutor:
                         except TimeoutError:
                             yield b": keepalive\n\n"
                 finally:
-                    # The shield above keeps the tools alive across keepalive
-                    # ticks, but it also kept them alive after the client went
-                    # away (task cancelled / generator closed) — BUG-39. Cancel
-                    # them and give their ``async with`` blocks (MCP sessions,
-                    # stdio subprocesses, subagents) a moment to unwind.
+                    # The shield keeps the tools alive across keepalive ticks,
+                    # but also after the client went away (BUG-39): cancel them
+                    # and give their cleanup (MCP sessions, subagents) a moment.
                     if not gather_task.done():
                         await _cancel_and_drain(gather_task)
                 results = gather_task.result()
                 for tool_msg, record in results:
                     loop_messages.append(tool_msg)
-                    tc_id = tool_msg.get("tool_call_id") or ""
                     if not emit_ocabra_events:
                         continue
                     yield _sse_event(
                         "ocabra.tool_result",
                         {
                             "hop": hop,
-                            "tool_call_id": tc_id,
+                            "tool_call_id": tool_msg.get("tool_call_id") or "",
                             "alias": record.alias,
                             "tool_name": record.tool_name,
                             "status": record.status,
@@ -1415,11 +1587,7 @@ class AgentExecutor:
                             ],
                         },
                     )
-                await _persist_tool_call_stats(
-                    agent_id=setup.agent_id,
-                    request_stat_id=setup.root_id,
-                    records=[r for _, r in results],
-                )
+                await write_tools(setup.trace, _tool_stats(setup.agent_id, [r for _, r in results]))
 
         # If we exit the loop normally, the response is already terminated
         # inside the body.  This is just defensive.
@@ -1432,18 +1600,3 @@ def _sse_chunk(payload: dict[str, Any]) -> bytes:
 
 def _sse_event(event_name: str, payload: dict[str, Any]) -> bytes:
     return (f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n").encode()
-
-
-# ── Helper: scope context for stats ─────────────────────────────
-
-
-@contextlib.contextmanager
-def agent_request_scope(*, agent_id: uuid.UUID, root_request_id: uuid.UUID | None):
-    """Set the contextvars consumed by ``stats.collector`` for this request."""
-    tok_a = current_agent_id.set(agent_id)
-    tok_r = current_root_request_id.set(root_request_id)
-    try:
-        yield
-    finally:
-        current_agent_id.reset(tok_a)
-        current_root_request_id.reset(tok_r)

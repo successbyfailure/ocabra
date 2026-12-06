@@ -17,12 +17,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import httpx
 import structlog
-from fastapi import HTTPException, Request
+from fastapi import Request
 
 from ocabra.agents.executor import (
     REQUIRE_APPROVAL_NEVER,
@@ -31,10 +31,14 @@ from ocabra.agents.executor import (
     WorkerInvoker,
 )
 from ocabra.agents.resolver import AgentSpec, resolve_agent
+from ocabra.core.inference.admission import (
+    fairness_kv_budget,
+    fairness_slots,
+    fairness_user_key,
+)
 from ocabra.core.inference.errors import _openai_error, raise_upstream_http_error
-from ocabra.core.inference.loading import _do_ensure_loaded
-from ocabra.core.inference.resolution import resolve_profile
-from ocabra.core.model_manager_helpers import compute_worker_key
+from ocabra.core.inference.reasoning import to_backend_body
+from ocabra.core.inference.resolution import merge_profile_defaults, resolve_profile
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -47,67 +51,106 @@ logger = structlog.get_logger(__name__)
 
 
 class ProfileWorkerInvoker(WorkerInvoker):
-    """Invoker that forwards each hop to the agent's resolved base model.
+    """Invoker that runs each hop the way ``/v1/chat/completions`` runs a request.
 
-    Two safety nets distinguish this from a raw ``WorkerPool.forward_*`` call:
+    Every hop is a chat request of its own and goes through the same steps
+    (:mod:`ocabra.core.inference.pipeline`), which the agent hops skipped up to
+    0.179:
 
-    * Each hop runs ``_do_ensure_loaded`` first so that an idle eviction or a
-      transient backend restart in the middle of an agent loop is recovered
-      before the next hop instead of surfacing as ``KeyError("No worker
-      found")``. This mirrors the behaviour of the non-agent chat endpoint.
-    * :meth:`acquire_run_lease` returns an async context manager that keeps the
-      model marked as in-flight for the whole agent run (including tool
-      execution windows), preventing the idle watchdog from desalojating it
-      between hops while the agent is still actively working.
+    * ``resolve_profile`` with the hop body: access check, router choice,
+      runtime preset for the context the hop needs (it grows hop by hop) and
+      loading the worker if it was evicted. The worker is ``state.model_id``,
+      the preset's own key; ``compute_worker_key(base, load_overrides)`` used
+      to point at a worker that did not exist for models with presets.
+    * ``merge_profile_defaults``: the profile's ``request_defaults`` (sampling,
+      enforced keys) below the agent's own defaults and the request body.
+    * ``to_backend_body``: backend model id, ``reasoning_effort`` translation
+      to each template, thinking controls.
+    * Fair-share admission by user (``user_key``, slots, KV budget), so a long
+      agent run takes turns with everyone else instead of jumping the queue.
+
+    :meth:`acquire_run_lease` keeps the model marked in flight for the whole
+    run (including tool execution windows), so the idle watchdog cannot evict
+    it between hops.
     """
 
     def __init__(
         self,
         *,
         worker_pool,
+        model_ref: str,
         worker_key: str,
-        backend_model_id: str,
         vision_capable: bool,
         model_manager,
+        profile_registry=None,
+        router_resolver=None,
         user=None,
+        is_batch: bool = False,
     ) -> None:
         self._user = user
         self._worker_pool = worker_pool
+        self._model_ref = model_ref
         self._worker_key = worker_key
-        self._backend_model_id = backend_model_id
         self._vision_capable = vision_capable
         self._model_manager = model_manager
+        self._profile_registry = profile_registry
+        self._router_resolver = router_resolver
+        self._is_batch = is_batch
 
     @property
     def vision_capable(self) -> bool:
         return self._vision_capable
 
-    async def _ensure_worker_loaded(self) -> None:
-        """Re-load the worker if it was evicted between hops.
+    @property
+    def worker_key(self) -> str:
+        return self._worker_key
 
-        Only the first call inside a hop pays the auto-load cost; once loaded,
-        ``_do_ensure_loaded`` is a fast no-op that just touches
-        ``last_request_at``.
-        """
-        await _do_ensure_loaded(self._model_manager, self._worker_key)
+    async def _prepare_hop(self, body: dict[str, Any]) -> tuple[str, dict[str, Any], dict]:
+        """``(worker_key, backend_body, admission_kwargs)`` for one hop."""
+        hop_state = SimpleNamespace()
+        profile, state = await resolve_profile(
+            self._model_ref,
+            self._model_manager,
+            self._profile_registry,
+            user=self._user,
+            request_body=body,
+            router_resolver=self._router_resolver,
+            request_state=hop_state,
+        )
+        merged = merge_profile_defaults(profile, body)
+        backend_body = to_backend_body(state, merged)
+        admission: dict[str, Any] = {}
+        if self._user is not None:
+            kv_capacity, kv_tokens = fairness_kv_budget(
+                state,
+                required_tokens=getattr(hop_state, "runtime_required_tokens", None),
+                effective_context=getattr(hop_state, "runtime_effective_context", None),
+                reservation_tokens=getattr(hop_state, "runtime_kv_reservation_tokens", None),
+            )
+            admission = {
+                "user_key": fairness_user_key(self._user),
+                "slots": fairness_slots(state),
+                "is_batch": self._is_batch,
+            }
+            if kv_capacity is not None:
+                admission["kv_capacity_tokens"] = kv_capacity
+                admission["kv_tokens"] = kv_tokens
+        return state.model_id, backend_body, admission
 
     async def forward(self, body: dict[str, Any]) -> dict[str, Any]:
-        await self._ensure_worker_loaded()
-        # Always rewrite the model field to the backend's expected id.
-        local_body = {**body, "model": self._backend_model_id}
+        worker_key, backend_body, admission = await self._prepare_hop({**body, "stream": False})
         try:
             return await self._worker_pool.forward_request(
-                self._worker_key, "/v1/chat/completions", local_body
+                worker_key, "/v1/chat/completions", backend_body, **admission
             )
         except httpx.HTTPStatusError as exc:
             raise_upstream_http_error(exc)
             raise
 
     async def forward_stream(self, body: dict[str, Any]) -> AsyncIterator[bytes]:
-        await self._ensure_worker_loaded()
-        local_body = {**body, "model": self._backend_model_id}
+        worker_key, backend_body, admission = await self._prepare_hop({**body, "stream": True})
         async for chunk in self._worker_pool.forward_stream(
-            self._worker_key, "/v1/chat/completions", local_body
+            worker_key, "/v1/chat/completions", backend_body, **admission
         ):
             yield chunk
 
@@ -143,60 +186,42 @@ async def build_invoker_for_agent(
     profile_registry: ProfileRegistry,
     user: UserContext,
     worker_pool,
+    router_resolver=None,
+    is_batch: bool = False,
 ) -> ProfileWorkerInvoker:
     """Resolve the agent's base model/profile and wrap it in a worker invoker.
 
-    Raises an HTTP error compatible with the OpenAI endpoint if the model is
-    not loadable.
+    The first resolution happens here so that a missing or forbidden model
+    fails before the run starts (404 compatible with the OpenAI endpoint) and
+    the run lease has a worker to hold; each hop resolves again with its own
+    body (see :class:`ProfileWorkerInvoker`).
     """
-    if agent.profile_id:
-        profile, state = await resolve_profile(
-            agent.profile_id,
-            model_manager,
-            profile_registry,
-            user=user,
+    model_ref = agent.profile_id or agent.base_model_id
+    if not model_ref:
+        raise _openai_error(
+            f"Agent '{agent.slug}' has no base model configured.",
+            "invalid_request_error",
+            param="model",
+            code="agent_misconfigured",
+            status_code=500,
         )
-        worker_key = compute_worker_key(profile.base_model_id, profile.load_overrides)
-        backend_model_id = state.backend_model_id
-        vision_capable = bool(getattr(state.capabilities, "vision", False))
-        return ProfileWorkerInvoker(
-            worker_pool=worker_pool,
-            worker_key=worker_key,
-            backend_model_id=backend_model_id,
-            vision_capable=vision_capable,
-            model_manager=model_manager,
-            user=user,
-        )
-    if agent.base_model_id:
-        # Treat it like a profile id: many deployments use base_model_id as the
-        # canonical id and the profile registry resolves it via the legacy
-        # fallback.  When that fails we surface the underlying 404.
-        try:
-            profile, state = await resolve_profile(
-                agent.base_model_id,
-                model_manager,
-                profile_registry,
-                user=user,
-            )
-        except HTTPException:
-            raise
-        worker_key = compute_worker_key(profile.base_model_id, profile.load_overrides)
-        backend_model_id = state.backend_model_id
-        vision_capable = bool(getattr(state.capabilities, "vision", False))
-        return ProfileWorkerInvoker(
-            worker_pool=worker_pool,
-            worker_key=worker_key,
-            backend_model_id=backend_model_id,
-            vision_capable=vision_capable,
-            model_manager=model_manager,
-            user=user,
-        )
-    raise _openai_error(
-        f"Agent '{agent.slug}' has no base model configured.",
-        "invalid_request_error",
-        param="model",
-        code="agent_misconfigured",
-        status_code=500,
+    _profile, state = await resolve_profile(
+        model_ref,
+        model_manager,
+        profile_registry,
+        user=user,
+        router_resolver=router_resolver,
+    )
+    return ProfileWorkerInvoker(
+        worker_pool=worker_pool,
+        model_ref=model_ref,
+        worker_key=state.model_id,
+        vision_capable=bool(getattr(state.capabilities, "vision", False)),
+        model_manager=model_manager,
+        profile_registry=profile_registry,
+        router_resolver=router_resolver,
+        user=user,
+        is_batch=is_batch,
     )
 
 
@@ -226,8 +251,17 @@ def build_subagent_runner(
     profile_registry: ProfileRegistry,
     user: UserContext,
     worker_pool,
+    router_resolver=None,
+    is_batch: bool = False,
 ):
-    """Return a closure that resolves and runs child agents on demand."""
+    """Return a closure that resolves and runs child agents on demand.
+
+    A child runs unattended inside its parent's tool call, so it only runs if
+    its own ``require_approval`` is ``never``: a child configured to ask before
+    using its tools refuses the delegation (``PermissionError``, which the
+    parent's model receives as the tool's error) instead of having that
+    setting silently overridden, as happened up to 0.179.
+    """
 
     async def _run_subagent(
         child_slug: str,
@@ -246,13 +280,20 @@ def build_subagent_runner(
             raise ValueError(f"subagent_not_found:{child_slug}")
         if child.id in agent_chain:
             raise ValueError(f"subagent_cycle:{child_slug}")
-        child = replace(child, require_approval="never")
+        if child.require_approval != REQUIRE_APPROVAL_NEVER:
+            raise PermissionError(
+                f"Subagent '{child_slug}' requires human approval before using its tools, "
+                "so it cannot run unattended as a delegate. Do the task another way or "
+                "ask the user to invoke that agent directly."
+            )
         invoker = await build_invoker_for_agent(
             child,
             model_manager=model_manager,
             profile_registry=profile_registry,
             user=user,
             worker_pool=worker_pool,
+            router_resolver=router_resolver,
+            is_batch=is_batch,
         )
         messages = [{"role": "user", "content": str(args.get("task") or "").strip()}]
         context = str(args.get("context") or "").strip()

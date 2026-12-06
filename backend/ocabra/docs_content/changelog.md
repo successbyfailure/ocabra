@@ -16,6 +16,56 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.180.0 — 2026-12-06
+
+- **Agentes en Realtime.** `GET /v1/realtime?model=agent/<slug>` abre una
+  sesión de voz con un agente: cada turno corre su bucle de herramientas (MCP y
+  subagentes) en el servidor y lo que se oye es la respuesta final. Las
+  funciones de la sesión (`tools` de `session.update` o `response.create`) se
+  siguen devolviendo como `function_call` para que las ejecute el cliente. Hace
+  falta acceso al agente y a su modelo base. Los agentes con
+  `require_approval: always` no se ofrecen en el Playground de voz.
+- **Las funciones del cliente se le devuelven.** Con `model: "agent/<slug>"`,
+  las `tools` de la petición llegaban al modelo, pero si las llamaba el agente
+  respondía «Unknown tool» y seguía. Ahora la respuesta termina con
+  `finish_reason: "tool_calls"` y las llamadas con **el nombre que mandaste**.
+  Las devuelves con mensajes `role: "tool"` en la siguiente petición, como con
+  cualquier modelo.
+  **Acción:** si tu cliente manda `tools` a un agente, trata
+  `finish_reason: "tool_calls"` igual que con un modelo normal.
+- **Streaming real en todos los pasos del agente.** Antes, en
+  `stream: true`, el texto de cada paso llegaba de golpe al terminar ese paso;
+  ahora llega token a token, también en los pasos intermedios. `/api/chat`
+  (Ollama) con un agente ahora también va token a token; antes mandaba una
+  sola línea al final.
+- **Las herramientas internas del agente ya no salen en el stream estándar.**
+  Antes se reenviaban como `tool_calls` dentro del stream, y un cliente con sus
+  propias herramientas podía intentar ejecutarlas él. Ahora solo se ven con la
+  cabecera `X-Ocabra-Stream-Events: true` (la usa el Playground), junto con
+  los eventos `ocabra.tool_started` y `ocabra.tool_result`.
+  **Acción:** si leías esas `tool_calls` del stream para mostrar el progreso,
+  manda esa cabecera.
+- **Cada paso del agente se sirve como una petición normal de chat.** Antes
+  los pasos se saltaban varias cosas:
+  - el preset de contexto, así que en modelos con presets apuntaban a un worker
+    que no existía y podían fallar o cargar otra copia;
+  - los `request_defaults` del perfil;
+  - la traducción de `reasoning_effort` a cada plantilla;
+  - el reparto por turnos entre usuarios.
+
+  Ahora pasan por todo ello.
+- **En las respuestas de un agente, `model` es `agent/<slug>`** (antes, el
+  modelo base) y `usage` suma todos los pasos (antes, solo el último).
+- **Un error del backend a mitad de un agente en streaming** termina el stream
+  con un trozo `{"error": {...}}` y `[DONE]`, como en `/v1/chat/completions`,
+  en vez de cortar la conexión.
+- **Subagentes:** un subagente configurado con `require_approval: always` ya
+  no se ejecuta saltándose esa aprobación. La delegación falla y el agente
+  padre recibe el motivo como resultado de la herramienta.
+- **Estadísticas de agentes:** la petición raíz ahora guarda el agente que la
+  atendió, y cada paso y cada herramienta quedan enlazados a ella. Antes no
+  quedaba ningún enlace.
+
 ## 0.179.1 — 2026-12-06
 
 - **Entrenamientos:** con `reasoning_share`, una fuente cuyos ejemplos traen

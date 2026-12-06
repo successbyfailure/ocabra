@@ -24,7 +24,7 @@ import re
 import time
 import uuid
 import wave
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -324,6 +324,9 @@ class RealtimeSession:
         llm_load_policy: str | None = None,
         profile_registry: Any | None = None,
         router_resolver: Any | None = None,
+        agent_model: str | None = None,
+        agent_stream: Callable[[list[dict[str, Any]], dict[str, Any]], AsyncIterator[bytes]]
+        | None = None,
     ) -> None:
         from ocabra.config import settings
 
@@ -382,6 +385,12 @@ class RealtimeSession:
         # (not here: that resolution is async and ``__init__`` can't await it).
         self._profile_registry = profile_registry
         self._router_resolver = router_resolver
+        # ``model=agent/<slug>``: the LLM turn runs the agent's tool loop
+        # (``AgentExecutor.run_stream``) instead of a bare chat call. The
+        # session still loads/holds the agent's base model (``model_id``);
+        # ``agent_model`` is the name the client asked for.
+        self.agent_model = agent_model
+        self._agent_stream = agent_stream
         self.stt_model_id: str | None = (
             model_id if transcription_only else (settings.realtime_default_stt_model or None)
         )
@@ -2507,11 +2516,19 @@ class RealtimeSession:
             if tools:
                 raw_body["tools"] = _realtime_tools_to_chat_format(tools)
                 raw_body["tool_choice"] = gen.get("tool_choice") or "auto"
-            body = to_backend_body(state, raw_body)
+            if self._agent_stream is not None:
+                # Agent tools (MCP, subagents) run server-side inside the
+                # loop; only the session's own functions come back as
+                # tool_calls. Each hop goes through the normal pipeline.
+                source = self._agent_stream(messages, raw_body)
+            else:
+                source = self._worker_pool.forward_stream(
+                    self.llm_worker_key,
+                    "/v1/chat/completions",
+                    to_backend_body(state, raw_body),
+                )
 
-            async for chunk in self._worker_pool.forward_stream(
-                self.llm_worker_key, "/v1/chat/completions", body
-            ):
+            async for chunk in source:
                 if self._cancel_event.is_set():
                     status_code = 499
                     error_message = "Realtime response cancelled"
@@ -2529,6 +2546,11 @@ class RealtimeSession:
                         data = json.loads(data_str)
                     except json.JSONDecodeError:
                         continue
+                    if isinstance(data, dict) and data.get("error"):
+                        err = data["error"]
+                        raise RuntimeError(
+                            str(err.get("message") if isinstance(err, dict) else err)
+                        )
                     choices = data.get("choices", [])
                     if not choices:
                         continue
@@ -2765,7 +2787,7 @@ class RealtimeSession:
                 transcription["prompt"] = self._stt_prompt
         return {
             "id": self._session_id,
-            "model": self.llm_model_id,
+            "model": self.agent_model or self.llm_model_id,
             "modalities": self.modalities,
             "instructions": self.instructions,
             "voice": self.voice,

@@ -144,13 +144,7 @@ def _assistant_response(*, content: str = "", tool_calls=None, finish="stop"):
 
 @pytest.fixture(autouse=True)
 def _no_db_writes():
-    with (
-        patch("ocabra.agents.executor._persist_hop_request_stat", new=AsyncMock(return_value=None)),
-        patch(
-            "ocabra.agents.executor._persist_tool_call_stats",
-            new=AsyncMock(return_value=None),
-        ),
-    ):
+    with patch("ocabra.agents.trace._insert", new=AsyncMock(return_value=None)):
         yield
 
 
@@ -464,10 +458,16 @@ async def test_subagent_tool_invokes_runner():
         ]
     )
     registry = FakeRegistry()
-    runner = AsyncMock(return_value=AgentExecutorResult(openai_response=_assistant_response(content="child result"), hops_used=0))
+    runner = AsyncMock(
+        return_value=AgentExecutorResult(
+            openai_response=_assistant_response(content="child result"), hops_used=0
+        )
+    )
     executor = AgentExecutor(registry, subagent_runner=runner)
 
-    result = await executor.run(agent, [{"role": "user", "content": "delegar"}], {}, _user(), worker)
+    result = await executor.run(
+        agent, [{"role": "user", "content": "delegar"}], {}, _user(), worker
+    )
 
     assert result.tool_calls[0].alias == "agent"
     assert result.tool_calls[0].tool_name == "child-bot"
@@ -654,9 +654,7 @@ async def test_subagent_output_trimmed_with_marker():
             openai_response=_assistant_response(content=huge), hops_used=0
         )
     )
-    executor = AgentExecutor(
-        FakeRegistry(), subagent_runner=runner, subagent_result_max_bytes=2048
-    )
+    executor = AgentExecutor(FakeRegistry(), subagent_runner=runner, subagent_result_max_bytes=2048)
     await executor.run(agent, [{"role": "user", "content": "x"}], {}, _user(), worker)
     tool_msg = worker.calls[1]["messages"][-1]
     content = tool_msg["content"]

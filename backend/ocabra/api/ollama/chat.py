@@ -18,7 +18,7 @@ from ocabra.agents.chat_glue import (
     extract_per_request_headers,
     parse_allowed_tools_header,
 )
-from ocabra.agents.executor import AgentExecutor
+from ocabra.agents.executor import AgentExecutor, AgentHopError, ChatStreamAccumulator
 from ocabra.agents.mcp_registry import get_registry as get_mcp_registry
 from ocabra.agents.resolver import is_agent_model, resolve_agent
 from ocabra.api._deps_auth import UserContext
@@ -711,12 +711,14 @@ async def _dispatch_agent_ollama(
 
     model_manager = get_model_manager(request)
     profile_registry = get_profile_registry(request)
+    router_resolver = getattr(request.app.state, "router_resolver", None)
     invoker = await build_invoker_for_agent(
         agent,
         model_manager=model_manager,
         profile_registry=profile_registry,
         user=user,
         worker_pool=request.app.state.worker_pool,
+        router_resolver=router_resolver,
     )
 
     executor = AgentExecutor(registry)
@@ -726,14 +728,15 @@ async def _dispatch_agent_ollama(
         profile_registry=profile_registry,
         user=user,
         worker_pool=request.app.state.worker_pool,
+        router_resolver=router_resolver,
     )
     raw_messages = body.get("messages") or []
     messages = _ollama_messages_to_openai(raw_messages)
 
-    # See the OpenAI dispatcher for the rationale behind the contextvar set.
-    from ocabra.agents.executor import current_agent_id  # local import to avoid cycle
+    # See the OpenAI dispatcher: root stat id shared with the middleware.
+    from ocabra.agents.trace import start_trace
 
-    current_agent_id.set(agent.id)
+    start_trace(request, agent.id)
 
     request_options: dict = {}
     options = body.get("options") or {}
@@ -761,22 +764,39 @@ async def _dispatch_agent_ollama(
     if stream:
 
         async def _gen():
-            # Build the final response synchronously then emit a single done line.
-            # The OpenAI streaming variant offers token-by-token deltas; for
-            # Ollama we keep parity with the legacy implementation that drains
-            # to a single chunk on tool-loops.
-            result = await executor.run(
-                agent,
-                messages,
-                request_options,
-                user,
-                invoker,
-                per_request_headers=per_request_headers,
-                per_request_allowed_tools=per_request_allowed,
-                caller_tools=caller_tools,
-                require_approval_override=require_approval_override,
-            )
-            translated = _openai_response_to_ollama(result.openai_response, ollama_model)
+            # Token by token, like the OpenAI variant: the executor's SSE is
+            # parsed back (text deltas become NDJSON lines) and the last line
+            # carries the caller tool_calls, finish reason and usage.
+            acc = ChatStreamAccumulator()
+            try:
+                async for raw in executor.run_stream(
+                    agent,
+                    messages,
+                    request_options,
+                    user,
+                    invoker,
+                    per_request_headers=per_request_headers,
+                    per_request_allowed_tools=per_request_allowed,
+                    caller_tools=caller_tools,
+                    require_approval_override=require_approval_override,
+                    emit_ocabra_events=False,
+                ):
+                    for delta in acc.feed(raw):
+                        text = delta.get("content")
+                        if text:
+                            line = {
+                                "model": ollama_model,
+                                "created_at": now_iso_z(),
+                                "message": {"role": "assistant", "content": text},
+                                "done": False,
+                            }
+                            yield (json.dumps(line) + "\n").encode("utf-8")
+            except AgentHopError as exc:
+                yield (json.dumps({"error": str(exc)}) + "\n").encode("utf-8")
+                return
+            final = acc.response()
+            final["choices"][0]["message"]["content"] = ""
+            translated = _openai_response_to_ollama(final, ollama_model)
             yield (json.dumps(translated) + "\n").encode("utf-8")
 
         return StreamingResponse(

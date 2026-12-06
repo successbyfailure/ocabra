@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 import structlog
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 
+from ocabra.agents.resolver import is_agent_model
 from ocabra.api._deps_auth import UserContext
 from ocabra.core.realtime_session import RealtimeSession
 from ocabra.stats.collector import record_realtime_request
@@ -216,10 +217,84 @@ async def resolve_realtime_llm_runtime_plan(
     return base_model_id, None, None, None
 
 
+async def build_realtime_agent(websocket: WebSocket, model: str, user: UserContext):
+    """Prepare ``model=agent/<slug>`` for a Realtime session.
+
+    Returns ``(base_model_ref, agent_stream)`` or ``None`` when the agent does
+    not exist, the caller's groups don't grant it, or its base model is not
+    available to them (same answer in all three cases, so nothing about a
+    hidden agent is confirmed). ``agent_stream(messages, chat_body)`` runs one
+    turn of the agent's tool loop and yields OpenAI SSE bytes: agent tools run
+    server-side, the session's own functions (``chat_body["tools"]``) come
+    back as ``tool_calls`` for the client to execute.
+    """
+    from fastapi import HTTPException
+
+    from ocabra.agents.chat_glue import (
+        build_invoker_for_agent,
+        build_subagent_runner,
+        extract_per_request_headers,
+    )
+    from ocabra.agents.executor import AgentExecutor
+    from ocabra.agents.mcp_registry import get_registry as get_mcp_registry
+    from ocabra.agents.resolver import resolve_agent
+    from ocabra.database import AsyncSessionLocal
+
+    app_state = websocket.app.state
+    async with AsyncSessionLocal() as db:
+        agent = await resolve_agent(model, db, user=user)
+    registry = getattr(app_state, "mcp_registry", None) or get_mcp_registry()
+    if agent is None or registry is None:
+        logger.info("realtime_agent_unavailable", model=model, user_id=user.user_id)
+        return None
+    router_resolver = getattr(app_state, "router_resolver", None)
+    try:
+        invoker = await build_invoker_for_agent(
+            agent,
+            model_manager=app_state.model_manager,
+            profile_registry=app_state.profile_registry,
+            user=user,
+            worker_pool=app_state.worker_pool,
+            router_resolver=router_resolver,
+        )
+    except HTTPException as exc:
+        logger.info("realtime_agent_base_model_unavailable", model=model, status=exc.status_code)
+        return None
+    executor = AgentExecutor(registry)
+    executor._subagent_runner = build_subagent_runner(  # noqa: SLF001
+        executor,
+        model_manager=app_state.model_manager,
+        profile_registry=app_state.profile_registry,
+        user=user,
+        worker_pool=app_state.worker_pool,
+        router_resolver=router_resolver,
+    )
+    per_request_headers = extract_per_request_headers(websocket)
+
+    async def agent_stream(messages: list[dict], chat_body: dict):
+        options = {
+            k: v for k, v in chat_body.items() if k not in ("messages", "tools", "stream", "model")
+        }
+        caller_tools = chat_body.get("tools") or None
+        async for piece in executor.run_stream(
+            agent,
+            messages,
+            options,
+            user,
+            invoker,
+            per_request_headers=per_request_headers,
+            caller_tools=caller_tools,
+            emit_ocabra_events=False,
+        ):
+            yield piece
+
+    return (agent.profile_id or agent.base_model_id), agent_stream
+
+
 @router.websocket("/realtime")
 async def realtime_ws(
     websocket: WebSocket,
-    model: str = Query(..., description="Model ID: the LLM for the session, or the Whisper STT model when intent=transcription"),
+    model: str = Query(..., description="Model ID: the LLM for the session (a model, a router or an agent as agent/<slug>), or the Whisper STT model when intent=transcription"),
     intent: str = Query(default="", description="Set to 'transcription' for a transcription-only session (audio -> transcript events, no LLM/TTS)."),
     conversation_id: str = Query(default="", description="Resume the speaker namespace of a prior transcription session (reconnections) — stable speaker ids across sessions of the same audio."),
     num_speakers: int = Query(default=0, description="Expected distinct speakers; caps the diarization namespace to avoid id drift in long sessions (0 = unbounded)."),
@@ -272,15 +347,38 @@ async def realtime_ws(
     profile_registry = websocket.app.state.profile_registry
     router_resolver = getattr(websocket.app.state, "router_resolver", None)
 
+    transcription_only = intent.strip().lower() == "transcription"
+    agent_model: str | None = None
+    agent_stream = None
+    llm_model = model
+    if not transcription_only and is_agent_model(model):
+        agent_setup = await build_realtime_agent(websocket, model, user)
+        if agent_setup is None:
+            await websocket.send_json(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "invalid_request_error",
+                        "code": "model_not_found",
+                        "message": f"Model '{model}' does not resolve to a loadable model",
+                        "param": "model",
+                    },
+                }
+            )
+            await websocket.close(code=1008, reason="Model not resolvable")
+            return
+        agent_model = model
+        llm_model, agent_stream = agent_setup
+
     # Resolve profile_id → canonical model_id (same as REST endpoints)
     resolved_model_id = await resolve_realtime_model_id(
-        model,
+        llm_model,
         profile_registry=profile_registry,
         model_manager=model_manager,
         router_resolver=router_resolver,
     )
     if resolved_model_id is not None and not await user_may_use_realtime_model(
-        user, model, resolved_model_id, profile_registry=profile_registry
+        user, llm_model, resolved_model_id, profile_registry=profile_registry
     ):
         # Same answer as an unknown model, so the name of a model outside the
         # caller's groups is not confirmed.
@@ -330,7 +428,7 @@ async def realtime_ws(
         worker_pool=worker_pool,
         model_manager=model_manager,
         user=user,
-        transcription_only=(intent.strip().lower() == "transcription"),
+        transcription_only=transcription_only,
         request_recorder=_record_realtime,
         llm_worker_key=llm_worker_key,
         llm_load_overrides=llm_load_overrides,
@@ -338,6 +436,8 @@ async def realtime_ws(
         llm_load_policy=llm_load_policy,
         profile_registry=profile_registry,
         router_resolver=router_resolver,
+        agent_model=agent_model,
+        agent_stream=agent_stream,
     )
     # Bloque 20 — wire the SessionRegistry so the scheduler and router know
     # this session is holding its workers. Missing registry means the app

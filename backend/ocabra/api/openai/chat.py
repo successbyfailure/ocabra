@@ -1034,12 +1034,16 @@ async def _dispatch_agent(
 
     model_manager = get_model_manager(request)
     profile_registry = get_profile_registry(request)
+    router_resolver = getattr(request.app.state, "router_resolver", None)
+    is_batch = is_batch_origin_request(request)
     invoker = await build_invoker_for_agent(
         agent,
         model_manager=model_manager,
         profile_registry=profile_registry,
         user=user,
         worker_pool=request.app.state.worker_pool,
+        router_resolver=router_resolver,
+        is_batch=is_batch,
     )
 
     executor = AgentExecutor(registry)
@@ -1049,17 +1053,18 @@ async def _dispatch_agent(
         profile_registry=profile_registry,
         user=user,
         worker_pool=request.app.state.worker_pool,
+        router_resolver=router_resolver,
+        is_batch=is_batch,
     )
     messages = body.get("messages") or []
     if not isinstance(messages, list):
         raise HTTPException(status_code=400, detail="messages must be an array")
 
-    # Stamp the root request_stat with the agent id (consumed by the stats
-    # middleware via contextvars).  Setting here means the middleware's
-    # ``asyncio.create_task(_record_stat...)`` captures the live value.
-    from ocabra.agents.executor import current_agent_id  # local import to avoid cycle
+    # Root request_stat id + agent id, shared with the stats middleware (via
+    # request.state) and the executor (via contextvar): the hops point at it.
+    from ocabra.agents.trace import start_trace
 
-    current_agent_id.set(agent.id)
+    start_trace(request, agent.id)
 
     request_options = {
         k: v for k, v in body.items() if k not in ("model", "messages", "stream", "tools")

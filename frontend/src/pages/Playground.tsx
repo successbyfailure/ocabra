@@ -398,7 +398,7 @@ export function Playground({ active = true }: { active?: boolean }) {
         )}
         {visited.has("realtime") && (
           <div className={cn(pane("realtime"), "overflow-y-auto")}>
-            <RealtimeInterface models={models} />
+            <RealtimeInterface models={realModels} agents={agents} />
           </div>
         )}
       </div>

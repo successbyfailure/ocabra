@@ -1486,6 +1486,7 @@ async def _record_stat(
     ``output_audio``: the generated audio (body, content type) of a TTS or
     music request, whose length goes into ``work_size_meta.audio_seconds``.
     """
+    agent_trace = None
     try:
         if output_audio is not None:
             seconds = await _audio_duration_s(*output_audio)
@@ -1624,13 +1625,12 @@ async def _record_stat(
         # Pull agent context from the executor's contextvars (only set during
         # an agent invocation).  This stamps the *root* request_stat row with
         # the agent_id so the stats endpoints can filter by agent.
-        agent_id_ctx: _uuid.UUID | None = None
-        try:
-            from ocabra.agents.executor import current_agent_id
-
-            agent_id_ctx = current_agent_id.get()
-        except Exception:
-            agent_id_ctx = None
+        # The agent handler hangs an ``AgentRunTrace`` on ``request.state``
+        # (shared with this middleware, which runs in another context): the
+        # root row takes its id, so the hops already waiting in the trace can
+        # point at it once it is written.
+        agent_trace = getattr(request.state, "agent_trace", None)
+        agent_id_ctx: _uuid.UUID | None = getattr(agent_trace, "agent_id", None)
 
         # Feed en vivo del dashboard: la petición terminada, unos segundos.
         # Nunca con IP ni user agent: lo ve cualquier usuario.
@@ -1685,6 +1685,10 @@ async def _record_stat(
             pass
 
         if privacy.zero_data():
+            if agent_trace is not None:
+                from ocabra.agents.trace import flush_after_root
+
+                await flush_after_root(agent_trace, root_written=False)
             # Nothing about this request is stored (core/privacy.py): only
             # its metrics, in memory, for the last 10 (stats/recent_memory.py).
             try:
@@ -1729,6 +1733,7 @@ async def _record_stat(
 
         async with AsyncSessionLocal() as session:
             stat = RequestStat(
+                **({"id": agent_trace.root_id} if agent_trace is not None else {}),
                 model_id=stat_model_id,
                 requested_model=requested_model,
                 backend_type=backend_type,
@@ -1777,8 +1782,16 @@ async def _record_stat(
             )
             session.add(stat)
             await session.commit()
+        if agent_trace is not None:
+            from ocabra.agents.trace import flush_after_root
+
+            await flush_after_root(agent_trace, root_written=True)
     except Exception as exc:
         logger.warning("stats_write_failed", error=str(exc))
+        if agent_trace is not None and not agent_trace.flushed:
+            from ocabra.agents.trace import flush_after_root
+
+            await flush_after_root(agent_trace, root_written=False)
 
 
 def record_admission_rejection(conn: Any, rejected: admission.AdmissionRejection) -> None:

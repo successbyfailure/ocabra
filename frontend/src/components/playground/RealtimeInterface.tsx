@@ -4,9 +4,13 @@ import { toast } from "sonner"
 import { api } from "@/api/client"
 import { getRemoteNode } from "@/lib/remoteNode"
 import type { ModelState, ServerConfig } from "@/types"
+import type { Agent } from "@/types/agents"
 
 interface RealtimeInterfaceProps {
   models: ModelState[]
+  // Agentes que puede usar el usuario: la sesión corre su bucle de
+  // herramientas (MCP, subagentes) en el servidor con model=agent/<slug>.
+  agents?: Agent[]
 }
 
 type ConnState = "idle" | "connecting" | "connected" | "error"
@@ -82,7 +86,7 @@ function getRealtimeUrl(modelId: string): string {
   return `${proto}://${window.location.host}/v1/realtime?${params.toString()}`
 }
 
-export function RealtimeInterface({ models }: RealtimeInterfaceProps) {
+export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProps) {
   const chatModels = useMemo(
     () =>
       models
@@ -123,10 +127,24 @@ export function RealtimeInterface({ models }: RealtimeInterfaceProps) {
   const pendingAssistantRef = useRef<{ text: string; id: string } | null>(null)
   const pttTimerRef = useRef<number | null>(null)
 
-  const selectedModel = useMemo(
-    () => chatModels.find((m) => m.modelId === selectedModelId) ?? null,
-    [chatModels, selectedModelId],
+  // Los que piden aprobación antes de usar herramientas no sirven en voz: la
+  // sesión no tiene dónde aprobar, así que no se ofrecen.
+  const voiceAgents = useMemo(
+    () =>
+      agents
+        .filter((a) => a.requireApproval !== "always")
+        .sort((a, b) => a.displayName.localeCompare(b.displayName)),
+    [agents],
   )
+  const selectedAgent = useMemo(
+    () => voiceAgents.find((a) => `agent/${a.slug}` === selectedModelId) ?? null,
+    [voiceAgents, selectedModelId],
+  )
+  // Con un agente, las capacidades (audio nativo) son las de su modelo base.
+  const selectedModel = useMemo(() => {
+    const id = selectedAgent ? selectedAgent.profileId ?? selectedAgent.baseModelId : selectedModelId
+    return models.find((m) => m.modelId === id) ?? null
+  }, [models, selectedAgent, selectedModelId])
   const audioNative = Boolean(selectedModel?.capabilities.audioInput)
 
   useEffect(() => {
@@ -567,12 +585,23 @@ export function RealtimeInterface({ models }: RealtimeInterfaceProps) {
               disabled={conn === "connected" || conn === "connecting"}
             >
               <option value="">— Selecciona un modelo —</option>
-              {chatModels.map((m) => (
-                <option key={m.modelId} value={m.modelId}>
-                  {m.displayName} {m.capabilities.audioInput ? "• audio nativo" : ""}{" "}
-                  {m.status === "loaded" ? "• loaded" : ""}
-                </option>
-              ))}
+              <optgroup label="Modelos">
+                {chatModels.map((m) => (
+                  <option key={m.modelId} value={m.modelId}>
+                    {m.displayName} {m.capabilities.audioInput ? "• audio nativo" : ""}{" "}
+                    {m.status === "loaded" ? "• loaded" : ""}
+                  </option>
+                ))}
+              </optgroup>
+              {voiceAgents.length > 0 && (
+                <optgroup label="Agentes">
+                  {voiceAgents.map((a) => (
+                    <option key={a.id} value={`agent/${a.slug}`}>
+                      {a.displayName} • agente
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </label>
 

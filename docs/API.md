@@ -508,7 +508,11 @@ Las rutas `my*` devuelven solo lo del propio usuario; las agregadas por usuario,
 
 ## Agentes y MCP
 
-Un agente se usa como modelo `agent/<slug>` en `/v1/chat/completions`.
+Un agente se usa como modelo `agent/<slug>` en `/v1/chat/completions`, `/api/chat` y `/v1/realtime`.
+
+- Sus herramientas (MCP y subagentes) se ejecutan en el servidor, y cada paso se sirve como una petición de chat normal: preset, defaults del perfil y turnos.
+- Las `tools` de la petición se devuelven al cliente con su nombre y `finish_reason: "tool_calls"`.
+- En streaming, las herramientas internas solo se ven con `X-Ocabra-Stream-Events: true` (eventos `ocabra.tool_*`).
 
 | Método | Ruta | Qué hace | Acceso |
 |---|---|---|---|
