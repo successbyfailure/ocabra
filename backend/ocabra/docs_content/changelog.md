@@ -16,6 +16,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.179.1 — 2026-12-06
+
+- **Entrenamientos:** con `reasoning_share`, una fuente cuyos ejemplos traen
+  todos razonamiento llenaba solo la parte con razonamiento y la categoría se
+  quedaba corta. Ahora el hueco se rellena con más ejemplos que razonan.
+
 ## 0.179.0 — 2026-12-06
 
 - **Entrenamientos:** en una receta, cada fuente puede fijar su propia

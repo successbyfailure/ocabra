@@ -915,14 +915,29 @@ def select(
                 sid: min(caps[sid] - reasoning_alloc[sid], len(split[sid][1])) for sid in caps
             }
             plain_alloc = allocate(quota - got_r, n_caps, weights)
+            # Y al revés: si faltan ejemplos sin razonamiento (fuentes que lo
+            # traen siempre), el hueco se rellena con más de los que razonan.
+            missing = quota - got_r - sum(plain_alloc.values())
+            extra_caps = {
+                sid: min(
+                    caps[sid] - reasoning_alloc[sid] - plain_alloc[sid],
+                    len(split[sid][0]) - reasoning_alloc[sid],
+                )
+                for sid in caps
+            }
+            extra_alloc = (
+                allocate(missing, extra_caps, weights) if missing > 0 else dict.fromkeys(caps, 0)
+            )
             alloc = {}
             for sid in caps:
                 with_r, without = split[sid]
-                if reasoning_alloc[sid]:
-                    chosen.extend(rng.sample(with_r, reasoning_alloc[sid]))
+                n_r = reasoning_alloc[sid] + extra_alloc[sid]
+                if n_r:
+                    chosen.extend(rng.sample(with_r, n_r))
                 if plain_alloc[sid]:
                     chosen.extend(rng.sample(without, plain_alloc[sid]))
-                alloc[sid] = reasoning_alloc[sid] + plain_alloc[sid]
+                alloc[sid] = n_r + plain_alloc[sid]
+                reasoning_alloc[sid] = n_r
         got = sum(alloc.values())
         report[category] = {
             "quota": quota,

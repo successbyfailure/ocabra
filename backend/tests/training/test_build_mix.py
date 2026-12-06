@@ -1088,3 +1088,11 @@ def test_source_can_force_category_and_raise_token_cap():
         st,
     )
     assert not pool or st["too_long"] == 1
+
+
+def test_select_fills_with_reasoning_when_a_source_always_reasons():
+    pools = {"a": {"agent": [_ex("a", True) for _ in range(50)]}}
+    chosen, report = bm.select(pools, [{"id": "a"}], {"agent": 40}, random.Random(1), 0.75)
+    assert len(chosen) == 40 and report["agent"]["shortfall"] == 0
+    assert report["agent"]["reasoning_selected"] == 40
+    assert len({id(e) for e in chosen}) == 40
