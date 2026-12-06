@@ -5,15 +5,15 @@
   "seed": 3407,
   "eval_fraction": 0.02,
   "categories": {
-    "parallel": 1900,
-    "single": 1350,
-    "multi_step": 1200,
-    "multi_turn": 800,
-    "agent": 1900,
-    "ask_missing": 430,
-    "cannot": 220,
-    "no_call": 220,
-    "no_tools": 80
+    "agent": 507,
+    "ask_missing": 248,
+    "cannot": 202,
+    "multi_step": 284,
+    "multi_turn": 368,
+    "no_call": 186,
+    "no_tools": 96,
+    "parallel": 688,
+    "single": 304
   },
   "normalize": {
     "drop_tool_call_preamble": false,
@@ -43,6 +43,7 @@
   ],
   "notes": [
     "Generado con backend/training/self_distill.py contra dos nodos en la nube con gemma4:12b (llamacpp_mks, mismo muestreo que en producción): 8.000 prompts del dataset v4 (11942898).",
+    "Selección (~/ocabra-train-analysis/distill/select_v5.py): todas las correcciones (587: razonamiento guiado o referencia) + 3 aciertos de la base por corrección y categoría (mínimo 150; 500 en agent, las conversaciones largas que anclan el comportamiento de agente). Con los 8.000 tal cual, el 92 % serían aciertos de la base y el LoRA apenas cambiaría.",
     "Cada ejemplo lleva «thinking» (modo en que se generó) y «distill» (self / rationalized / reference). La base razonaba en ~la mitad de los turnos con razonamiento activado y con trazas cortas (mediana ~85 caracteres en la prueba): eso es lo que se conserva.",
     "Antes de construir hay que copiar distilled.jsonl a input/ dentro de la carpeta del dataset (solo esa se monta en el contenedor)."
   ]

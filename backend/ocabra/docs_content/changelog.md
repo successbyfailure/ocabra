@@ -16,6 +16,14 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.181.3 — 2026-12-06
+
+- **Entrenamientos locales y construcción de datasets:** docker-agent podía
+  tomar por el api cualquier contenedor lanzado a mano con la imagen del api,
+  porque esa imagen lleva las etiquetas de compose. Entonces la operación
+  fallaba con «the api has no mount at /data/training». Ahora solo vale el
+  contenedor que creó compose.
+
 ## 0.181.2 — 2026-12-06
 
 - **Benchmarks en un nodo o pod:** al reanudar una medida tras reiniciar el

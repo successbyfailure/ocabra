@@ -45,7 +45,9 @@ def _models_host(monkeypatch):
     from ocabra.config import settings
 
     monkeypatch.setattr(settings, "tensorrt_llm_docker_models_mount_host", "/srv/ai/ocabra/models")
-    monkeypatch.setattr(settings, "tensorrt_llm_docker_hf_cache_mount_host", "/srv/ai/ocabra/hf_cache")
+    monkeypatch.setattr(
+        settings, "tensorrt_llm_docker_hf_cache_mount_host", "/srv/ai/ocabra/hf_cache"
+    )
 
 
 # ── operations: what is allowed ──────────────────────────────────────────────
@@ -561,7 +563,30 @@ async def test_installing_tensorrt_pulls_only_the_image_of_the_settings(monkeypa
 def test_the_tensorrt_install_script_no_longer_needs_the_docker_socket():
     from pathlib import Path
 
-    script = (Path(__file__).resolve().parents[1] / "scripts" / "install_tensorrt_llm.sh").read_text()
+    script = (
+        Path(__file__).resolve().parents[1] / "scripts" / "install_tensorrt_llm.sh"
+    ).read_text()
 
     assert "docker.sock" not in script.split("set -euo pipefail", 1)[1]
     assert "trtllm.pull_image" in script
+
+
+@pytest.mark.asyncio
+async def test_api_container_only_matches_the_compose_one(monkeypatch):
+    """Un ``docker run`` con la imagen del api hereda sus etiquetas de compose:
+    solo vale el contenedor que creó compose (``oneoff=False``)."""
+    calls = []
+
+    async def fake_exec(argv, **kwargs):
+        calls.append(argv)
+        if argv[:2] == ["docker", "inspect"]:
+            labels = {"com.docker.compose.project": "ocabra"}
+            return {"stdout": json.dumps([{"Config": {"Labels": labels}}])}
+        return {"stdout": "a92e269a6367\n"}
+
+    monkeypatch.setenv(ops.AGENT_ENV, "1")
+    monkeypatch.setattr(ops, "_exec", fake_exec)
+    assert await ops._api_container() == "a92e269a6367"
+    ps = next(argv for argv in calls if argv[:2] == ["docker", "ps"])
+    assert "label=com.docker.compose.oneoff=False" in ps
+    assert "label=com.docker.compose.service=api" in ps

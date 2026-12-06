@@ -222,6 +222,13 @@ async def _api_container() -> str | None:
             "docker", "ps", "-q",
             "--filter", f"label=com.docker.compose.project={project}",
             "--filter", "label=com.docker.compose.service=api",
+            # Solo el contenedor que creó compose: la imagen del api también
+            # lleva las etiquetas de proyecto y servicio, así que un
+            # ``docker run`` con ella (06/12: contenedores de autodestilación)
+            # se colaba como «el api» y los entrenamientos fallaban con
+            # «the api has no mount at /data/training». ``oneoff`` solo lo pone
+            # compose en el contenedor.
+            "--filter", "label=com.docker.compose.oneoff=False",
         ]
     )  # fmt: skip
     first = found["stdout"].splitlines()[0].strip() if found["stdout"] else ""
