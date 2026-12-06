@@ -1,5 +1,7 @@
 """Chatterbox multilingüe: elección del modelo por id e idioma que se le pasa."""
 
+import pytest
+
 from workers.chatterbox_worker import _is_multilingual, _language_code
 
 
@@ -17,3 +19,21 @@ def test_language_names_and_codes_map_to_chatterbox_ids():
     assert _language_code("pt_BR") == "pt"
     assert _language_code("Auto") == "en"
     assert _language_code(None) == "en"
+
+
+def test_short_reference_is_repeated_for_turbo(tmp_path):
+    """Turbo exige ≥5 s de referencia: una de 2 s se repite hasta pasarlos."""
+    np = pytest.importorskip("numpy")  # corre en el venv de Chatterbox, no en el de la api
+    sf = pytest.importorskip("soundfile")
+
+    from workers.chatterbox_worker import _repeat_to_min_duration
+
+    short = tmp_path / "short.wav"
+    sf.write(short, np.random.default_rng(0).uniform(-0.3, 0.3, 32000).astype("float32"), 16000)
+    out = _repeat_to_min_duration(str(short), 5.0)
+    assert out != str(short)
+    assert sf.info(out).duration >= 5.0
+
+    long = tmp_path / "long.wav"
+    sf.write(long, np.zeros(16000 * 6, dtype="float32"), 16000)
+    assert _repeat_to_min_duration(str(long), 5.0) == str(long)

@@ -19,6 +19,7 @@ import io
 import logging
 import os
 import sys
+import tempfile
 import wave
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -54,31 +55,14 @@ from _audio_common import (
 # Constants
 # ---------------------------------------------------------------------------
 
+# Idiomas del modelo multilingüe (chatterbox.mtl_tts.SUPPORTED_LANGUAGES, 0.1.7).
+# El inglés y el turbo solo hablan inglés.
 CHATTERBOX_LANGUAGES = [
-    "en",
-    "es",
-    "fr",
-    "de",
-    "it",
-    "pt",
-    "nl",
-    "pl",
-    "ro",
-    "hu",
-    "cs",
-    "el",
-    "sv",
-    "da",
-    "fi",
-    "bg",
-    "hr",
-    "sk",
-    "sl",
-    "lt",
-    "lv",
-    "et",
-    "mt",
-]
+    "ar", "da", "de", "el", "en", "es", "fi", "fr", "he", "hi", "it", "ja",
+    "ko", "ms", "nl", "no", "pl", "pt", "ru", "sv", "sw", "tr", "zh",
+]  # fmt: skip
+# Turbo exige al menos 5 s de referencia (AssertionError si no).
+TURBO_MIN_REFERENCE_S = 5.0
 
 # Default sample rate for Chatterbox output
 _DEFAULT_SAMPLE_RATE = 24000
@@ -299,6 +283,30 @@ def _resolve_voice_ref(
     return None
 
 
+def _repeat_to_min_duration(path: str, min_seconds: float) -> str:
+    """Si la referencia dura menos de *min_seconds*, la repite hasta pasarlos.
+
+    Devuelve la misma ruta si ya es bastante larga, o un WAV temporal (que el
+    llamante borra). Turbo rechaza referencias de menos de 5 s y muchas
+    grabaciones de voz son más cortas; repetirla conserva el timbre.
+    """
+    import numpy as np
+    import soundfile as sf
+
+    audio, sample_rate = sf.read(path, dtype="float32", always_2d=False)
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+    if len(audio) == 0 or len(audio) / sample_rate >= min_seconds:
+        return path
+    copies = int(np.ceil(min_seconds * 1.05 * sample_rate / len(audio)))
+    gap = np.zeros(int(0.15 * sample_rate), dtype=np.float32)
+    tiled = np.concatenate([np.concatenate([audio, gap]) for _ in range(copies)])
+    fd, out = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
+    sf.write(out, tiled, sample_rate)
+    return out
+
+
 def _synthesize(
     rt: ChatterboxRuntime,
     text: str,
@@ -315,15 +323,14 @@ def _synthesize(
     kwargs: dict[str, Any] = {
         "text": text,
     }
-    # Antes se aceptaban y no llegaban al modelo. El turbo no los admite.
+    # Antes se aceptaban y no llegaban al modelo. El turbo solo usa la
+    # temperatura (exaggeration/cfg_weight los ignora con un aviso en el log).
+    controls = (("temperature", temperature),)
     if not rt.is_turbo:
-        for key, value in (
-            ("exaggeration", exaggeration),
-            ("cfg_weight", cfg_weight),
-            ("temperature", temperature),
-        ):
-            if value is not None:
-                kwargs[key] = float(value)
+        controls += (("exaggeration", exaggeration), ("cfg_weight", cfg_weight))
+    for key, value in controls:
+        if value is not None:
+            kwargs[key] = float(value)
     if _is_multilingual(rt.model_id):
         kwargs["language_id"] = _language_code(language)
 
@@ -334,6 +341,12 @@ def _synthesize(
         # Track if we created a temp file that needs cleanup
         if resolved_ref != voice_ref:
             tmp_ref = resolved_ref
+        if rt.is_turbo:
+            padded = _repeat_to_min_duration(resolved_ref, TURBO_MIN_REFERENCE_S)
+            if padded != resolved_ref:
+                if tmp_ref:
+                    os.unlink(tmp_ref)
+                resolved_ref = tmp_ref = padded
         kwargs["audio_prompt_path"] = resolved_ref
 
     try:
@@ -448,7 +461,9 @@ def create_app(model_id: str, gpu_indices: list[int]) -> FastAPI:
                 "voices": ["default"],
                 "model_type": "chatterbox",
                 "speakers": [],
-                "languages": list(CHATTERBOX_LANGUAGES),
+                "languages": list(CHATTERBOX_LANGUAGES)
+                if _is_multilingual(runtime.model_id)
+                else ["en"],
                 "supports_voice_clone": True,
                 # ``SynthesizeRequest.voice`` is never read by this worker
                 # (see ``synthesize``/``_synthesize`` below) — OpenAI voice
