@@ -16,6 +16,14 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.181.1 — 2026-12-06
+
+- **Las herramientas MCP por HTTP de los agentes fallaban desde 0.105.1.**
+  Toda llamada a un servidor MCP con transporte `http` daba
+  `cannot import name 'streamablehttp_client'`, porque la librería `mcp` 2.x
+  cambió ese nombre, y el agente recibía ese error como resultado de la
+  herramienta. Ahora funciona con la librería nueva y con la anterior.
+
 ## 0.181.0 — 2026-12-06
 
 - **Entrenamientos:** autodestilación. `backend/training/self_distill.py` hace

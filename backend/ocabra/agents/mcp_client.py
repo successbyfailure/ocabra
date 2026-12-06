@@ -297,9 +297,25 @@ class HttpMCPClient(_BaseClient):
     @asynccontextmanager
     async def _open_streams(self) -> AsyncIterator[tuple[Any, ...]]:
         _load_mcp()
-        from mcp.client.streamable_http import streamablehttp_client
+        import mcp.client.streamable_http as transport
 
-        async with streamablehttp_client(
+        if hasattr(transport, "streamable_http_client"):
+            # mcp >= 2: the transport takes a ready HTTP client (headers and
+            # timeout go there). ``streamablehttp_client`` no longer exists, and
+            # importing it broke every HTTP MCP tool call (0.180.0).
+            http_client = transport.create_mcp_http_client(
+                headers=dict(self._merger.static or {}),
+                timeout=transport.httpx2.Timeout(self._timeout_s)
+                if hasattr(transport, "httpx2")
+                else None,
+            )
+            async with (
+                http_client,
+                transport.streamable_http_client(self._url, http_client=http_client) as streams,
+            ):
+                yield streams
+            return
+        async with transport.streamablehttp_client(
             self._url,
             headers=self._merger.static,
             timeout=self._timeout_s,

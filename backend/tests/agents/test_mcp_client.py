@@ -179,3 +179,50 @@ async def test_base_client_health_check_failure():
     session.list_tools = AsyncMock(side_effect=RuntimeError("boom"))
     client._session = session
     assert await client.health_check() is False
+
+
+@pytest.mark.asyncio
+async def test_http_client_uses_mcp2_transport_with_headers(monkeypatch):
+    """mcp >= 2 renamed ``streamablehttp_client`` and moved headers/timeout to
+    the HTTP client; importing the old name broke every HTTP tool (0.180.0)."""
+    import contextlib
+    import sys
+    import types
+
+    from ocabra.agents import mcp_client
+
+    seen: dict = {}
+
+    class _HttpClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            seen["closed"] = True
+            return False
+
+    def create_mcp_http_client(headers=None, timeout=None):
+        seen["headers"], seen["timeout"] = headers, timeout
+        return _HttpClient()
+
+    @contextlib.asynccontextmanager
+    async def streamable_http_client(url, *, http_client=None):
+        seen["url"], seen["client"] = url, http_client
+        yield ("read", "write")
+
+    pytest.importorskip("mcp.client")  # the real package first: its __init__ imports the transport
+    fake = types.ModuleType("mcp.client.streamable_http")
+    fake.create_mcp_http_client = create_mcp_http_client
+    fake.streamable_http_client = streamable_http_client
+    monkeypatch.setitem(sys.modules, "mcp.client.streamable_http", fake)
+    monkeypatch.setattr(sys.modules["mcp.client"], "streamable_http", fake, raising=False)
+    monkeypatch.setattr(mcp_client, "_load_mcp", lambda: None)
+
+    client = mcp_client.HttpMCPClient(
+        "https://mcp.example/api", headers={"Authorization": "Bearer x"}, timeout_seconds=12
+    )
+    async with client._open_streams() as streams:
+        assert streams == ("read", "write")
+    assert seen["url"] == "https://mcp.example/api"
+    assert {k.lower(): v for k, v in seen["headers"].items()} == {"authorization": "Bearer x"}
+    assert seen["closed"] is True
