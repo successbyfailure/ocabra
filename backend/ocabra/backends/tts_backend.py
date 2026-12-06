@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -266,9 +267,15 @@ class TTSBackend(BackendInterface):
                 return size_mb
         return 4096
 
-    async def _wait_until_healthy(self, model_id: str, retries: int = 60) -> bool:
-        """Poll /health; return False early if the worker process has exited."""
-        for _ in range(retries):
+    async def _wait_until_healthy(self, model_id: str, timeout_s: float = 300) -> bool:
+        """Poll /health hasta ``timeout_s``; False en cuanto el proceso muere.
+
+        Antes eran 60 intentos (~30 s): Qwen3-TTS 1.7B tarda más en cargar y el
+        worker se mataba sano a mitad de carga («TTS worker failed to start»).
+        Mismo margen que Chatterbox.
+        """
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
             worker = self._workers.get(model_id)
             if worker is None or worker.process.returncode is not None:
                 return False

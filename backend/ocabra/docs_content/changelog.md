@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.183.1 — 2026-12-06
+
+- **TTS, Qwen3-TTS:** el modelo 1.7B no llegaba a cargar («TTS worker failed to
+  start», error 503). El servidor esperaba unos 30 s a que el worker estuviera
+  listo y lo paraba a mitad de carga, aunque estuviera bien. Ahora espera hasta
+  5 minutos, como con Chatterbox.
+
 ## 0.183.0 — 2026-12-06
 
 - **Nuevo: palabras de activación para ESPHome** (`micro_wake_word`), en
