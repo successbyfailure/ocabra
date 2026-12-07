@@ -15,12 +15,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import hashlib
 import io
 import logging
 import os
 import sys
 import tempfile
+import threading
 import wave
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -66,6 +70,49 @@ TURBO_MIN_REFERENCE_S = 5.0
 
 # Default sample rate for Chatterbox output
 _DEFAULT_SAMPLE_RATE = 24000
+# Voces de referencia preparadas que se guardan (LRU).
+VOICE_CACHE_SIZE = 64
+
+
+class VoiceCache:
+    """LRU de lo que el modelo prepara de una voz de referencia.
+
+    Clave: huella SHA-256 del audio (más lo que cambie el resultado). Valor: el
+    objeto que devuelve la preparación (``Conditionals`` en Chatterbox).
+    """
+
+    def __init__(self, max_entries: int = VOICE_CACHE_SIZE) -> None:
+        self.max_entries = max_entries
+        self._items: OrderedDict[Any, Any] = OrderedDict()
+        self._lock = threading.Lock()
+        self.hits = 0
+        self.misses = 0
+
+    def get(self, key: Any) -> Any:
+        with self._lock:
+            value = self._items.get(key)
+            if value is None:
+                self.misses += 1
+                return None
+            self._items.move_to_end(key)
+            self.hits += 1
+            return value
+
+    def put(self, key: Any, value: Any) -> None:
+        with self._lock:
+            self._items[key] = value
+            self._items.move_to_end(key)
+            while len(self._items) > self.max_entries:
+                self._items.popitem(last=False)
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "hits": self.hits,
+                "misses": self.misses,
+                "size": len(self._items),
+                "max_size": self.max_entries,
+            }
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +129,13 @@ class ChatterboxRuntime:
         self.sample_rate: int = _DEFAULT_SAMPLE_RATE
         self.is_turbo: bool = False
         self.error: str | None = None
+        # Voz que trae el modelo al cargarse; se repone en las peticiones sin
+        # referencia (antes heredaban la última voz clonada).
+        self.default_conds: Any = None
+        self.voice_cache = VoiceCache()
+        # ``model.conds`` es estado compartido del modelo: fijarlo y generar
+        # tiene que ir junto (las síntesis corren en hilos con to_thread).
+        self.generate_lock = threading.Lock()
 
 
 runtime = ChatterboxRuntime()
@@ -262,9 +316,7 @@ def _is_voice_ref_path_safe(path: str) -> bool:
     return any(resolved.startswith(prefix) for prefix in _ALLOWED_VOICE_REF_DIRS)
 
 
-def _resolve_voice_ref(
-    voice_ref: str | None, reference_audio: str | None
-) -> str | None:
+def _resolve_voice_ref(voice_ref: str | None, reference_audio: str | None) -> str | None:
     """Resolve voice reference from either a file path or base64 audio.
 
     Only paths within oCabra-controlled directories are accepted.
@@ -307,6 +359,33 @@ def _repeat_to_min_duration(path: str, min_seconds: float) -> str:
     return out
 
 
+def _reference_bytes(
+    voice_ref: str | None, reference_audio: str | None
+) -> tuple[bytes, str | None] | None:
+    """Bytes del audio de referencia y, si viene de un fichero permitido, su ruta.
+
+    Mismas reglas que ``_resolve_voice_ref``: una ruta fuera de los directorios
+    permitidos o inexistente cae a ``reference_audio``.
+    """
+    if voice_ref and _is_voice_ref_path_safe(voice_ref) and os.path.isfile(voice_ref):
+        with open(voice_ref, "rb") as fh:
+            return fh.read(), voice_ref
+    if voice_ref and not _is_voice_ref_path_safe(voice_ref):
+        logging.getLogger(__name__).warning(
+            "voice_ref path rejected (outside allowed dirs): %s", voice_ref
+        )
+    if reference_audio:
+        return base64.b64decode(reference_audio), None
+    return None
+
+
+def _voice_cache_key(rt: ChatterboxRuntime, audio: bytes) -> tuple[str, str]:
+    """Huella de la voz. La exageración no entra: ``generate`` rehace
+    ``conds.t3.emotion_adv`` cuando no coincide con la pedida (y Turbo la ignora),
+    así que lo preparado vale para cualquier exageración."""
+    return rt.model_id, hashlib.sha256(audio).hexdigest()
+
+
 def _synthesize(
     rt: ChatterboxRuntime,
     text: str,
@@ -317,7 +396,12 @@ def _synthesize(
     temperature: float | None = None,
     language: str | None = None,
 ) -> bytes:
-    """Synthesize text using the loaded Chatterbox model."""
+    """Synthesize text using the loaded Chatterbox model.
+
+    Con voz de referencia, lo que se prepara de ella (``Conditionals``) se guarda
+    por huella del audio: las siguientes peticiones con la misma voz se saltan
+    la preparación (~5 s por clip en una 3060).
+    """
     import torch
 
     kwargs: dict[str, Any] = {
@@ -334,29 +418,41 @@ def _synthesize(
     if _is_multilingual(rt.model_id):
         kwargs["language_id"] = _language_code(language)
 
-    # Voice cloning via reference audio (file path or base64)
-    resolved_ref = _resolve_voice_ref(voice_ref, reference_audio)
-    tmp_ref = None
-    if resolved_ref:
-        # Track if we created a temp file that needs cleanup
-        if resolved_ref != voice_ref:
-            tmp_ref = resolved_ref
-        if rt.is_turbo:
-            padded = _repeat_to_min_duration(resolved_ref, TURBO_MIN_REFERENCE_S)
-            if padded != resolved_ref:
-                if tmp_ref:
-                    os.unlink(tmp_ref)
-                resolved_ref = tmp_ref = padded
-        kwargs["audio_prompt_path"] = resolved_ref
+    reference = _reference_bytes(voice_ref, reference_audio)
+    cache_key = _voice_cache_key(rt, reference[0]) if reference else None
+    cached = rt.voice_cache.get(cache_key) if cache_key else None
 
+    tmp_files: list[str] = []
     try:
-        with torch.inference_mode():
-            wav = rt.model.generate(**kwargs)
+        if reference and cached is None:
+            # Voice cloning via reference audio (file path or base64)
+            audio, ref_path = reference
+            if ref_path is None:
+                fd, ref_path = tempfile.mkstemp(suffix=".wav")
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(audio)
+                tmp_files.append(ref_path)
+            if rt.is_turbo:
+                padded = _repeat_to_min_duration(ref_path, TURBO_MIN_REFERENCE_S)
+                if padded != ref_path:
+                    tmp_files.append(padded)
+                    ref_path = padded
+            kwargs["audio_prompt_path"] = ref_path
+
+        with rt.generate_lock:
+            if cached is not None:
+                rt.model.conds = cached
+            elif not reference and rt.default_conds is not None:
+                rt.model.conds = rt.default_conds
+            with torch.inference_mode():
+                wav = rt.model.generate(**kwargs)
+            if cache_key and cached is None:
+                rt.voice_cache.put(cache_key, rt.model.conds)
         return _tensor_to_wav(wav, rt.sample_rate)
     finally:
-        if tmp_ref:
+        for path in tmp_files:
             try:
-                os.unlink(tmp_ref)
+                os.unlink(path)
             except OSError:
                 pass
 
@@ -407,6 +503,7 @@ def create_app(model_id: str, gpu_indices: list[int]) -> FastAPI:
             runtime.model = model
             runtime.sample_rate = sample_rate
             runtime.is_turbo = is_turbo
+            runtime.default_conds = getattr(model, "conds", None)
             runtime.error = None
             log.info(
                 "Chatterbox model loaded: %s (turbo=%s, sr=%d)",
@@ -450,6 +547,7 @@ def create_app(model_id: str, gpu_indices: list[int]) -> FastAPI:
                 "loaded": _is_loaded(),
                 "is_turbo": runtime.is_turbo,
                 "sample_rate": runtime.sample_rate,
+                "voice_cache": runtime.voice_cache.stats(),
                 "error": runtime.error,
             }
         )
