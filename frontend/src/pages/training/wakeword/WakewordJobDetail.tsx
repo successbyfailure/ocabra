@@ -217,6 +217,11 @@ export function WakewordJobDetail({
             {job.startedAt ? ` · ${job.finishedAt ? "duró" : "lleva"} ${elapsed(job.startedAt, job.finishedAt)}` : ""}
             {job.finishedAt ? ` · terminó ${clockTime(Date.parse(job.finishedAt))}` : ""}
           </p>
+          {job.parentId && onOpenJob && (
+            <button type="button" onClick={() => onOpenJob(job.parentId!)} className="text-xs text-primary underline-offset-2 hover:underline">
+              Reentrenado a partir de otro trabajo: ver el anterior
+            </button>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge status={job.status} waiting={active && !!job.progress?.waiting} />
