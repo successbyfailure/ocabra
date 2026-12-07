@@ -83,9 +83,6 @@ export function Training() {
   const tabs: [TrainingTab, string][] = [
     ["jobs", `LoRA · Unsloth (${jobs.length})`],
     ["wakeword", `Palabras de activación · microWakeWord${wakeword.loaded && !wakeword.zeroData ? ` (${wakeword.jobs.length})` : ""}`],
-    // Las recetas y mezclas de ejemplos solo las usan los LoRA; las palabras
-    // de activación tienen sus propios conjuntos de tomas dentro de su pestaña.
-    ["datasets", `Datasets de LoRA (${datasets.length})`],
   ]
 
   return (
@@ -110,7 +107,9 @@ export function Training() {
         </button>
       </div>
 
-      <Tabs.Root value={url.tab} onValueChange={(v) => setUrl({ tab: v as TrainingTab })}>
+      {/* Los datasets son solo de los LoRA: van como subpestaña de «LoRA · Unsloth»
+          (?tab=datasets sigue funcionando y abre esa subpestaña). */}
+      <Tabs.Root value={url.tab === "datasets" ? "jobs" : url.tab} onValueChange={(v) => setUrl({ tab: v as TrainingTab })}>
         <Tabs.List className="mb-3 flex gap-1 border-b border-border">
           {tabs.map(([value, text]) => (
             <Tabs.Trigger key={value} value={value} className="border-b-2 border-transparent px-3 py-1.5 text-sm text-muted-foreground data-[state=active]:border-primary data-[state=active]:text-foreground">
@@ -119,26 +118,44 @@ export function Training() {
           ))}
         </Tabs.List>
 
-        <Tabs.Content value="jobs">
-          <LoraJobsTab
-            jobs={jobs}
-            datasets={datasets}
-            selected={url.job}
-            compare={url.compare}
-            onSelect={(job) => setUrl({ job })}
-            onCompare={(compare) => setUrl({ compare }, true)}
-            onNew={() => setDialog({ initial: null })}
-            onDuplicate={(job) => setDialog({ initial: job })}
-            onChanged={() => void refreshLora()}
-          />
-        </Tabs.Content>
-
-        <Tabs.Content value="datasets" className="space-y-3">
-          <p className="text-xs text-muted-foreground">
-            Mezclas de ejemplos para entrenar los LoRA, construidas a partir de recetas. Las palabras de activación no
-            las usan: sus grabaciones se gestionan dentro de su pestaña.
-          </p>
-          <TrainingDatasets datasets={datasets} onChanged={() => void refreshLora()} />
+        <Tabs.Content value="jobs" className="space-y-3">
+          <div role="tablist" aria-label="LoRA" className="inline-flex rounded-md border border-border p-0.5 text-xs">
+            {([["jobs", `Entrenamientos (${jobs.length})`], ["datasets", `Datasets (${datasets.length})`]] as const).map(([value, text]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={(url.tab === "datasets") === (value === "datasets")}
+                onClick={() => setUrl({ tab: value })}
+                className={`rounded px-3 py-1 ${(url.tab === "datasets") === (value === "datasets") ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+          {url.tab === "datasets" ? (
+            <div className="space-y-3">
+              <p className="text-xs text-muted-foreground">
+                Mezclas de ejemplos con las que se entrenan los LoRA, construidas a partir de recetas. Las palabras de
+                activación no las usan: sus grabaciones se gestionan en su propia pestaña.
+              </p>
+              <TrainingDatasets datasets={datasets} onChanged={() => void refreshLora()} />
+            </div>
+          ) : (
+            <>
+              <LoraJobsTab
+                jobs={jobs}
+                datasets={datasets}
+                selected={url.job}
+                compare={url.compare}
+                onSelect={(job) => setUrl({ job })}
+                onCompare={(compare) => setUrl({ compare }, true)}
+                onNew={() => setDialog({ initial: null })}
+                onDuplicate={(job) => setDialog({ initial: job })}
+                onChanged={() => void refreshLora()}
+              />
+            </>
+          )}
         </Tabs.Content>
 
         <Tabs.Content value="wakeword">
