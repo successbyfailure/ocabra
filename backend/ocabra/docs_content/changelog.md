@@ -16,6 +16,19 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.0 — 2026-12-07
+
+- **Palabras de activación, endpoints nuevos:**
+  - `GET /ocabra/training/wakeword/jobs/{id}/samples/{carpeta}/{nombre}`:
+    escuchar los clips de la evaluación. El informe incluye en
+    `by_source[…].examples` las tomas que peor detecta y las casi palabras que
+    más lo activan.
+  - `PATCH /ocabra/training/wakeword/jobs/{id}` y
+    `PATCH …/sample-sets/{id}` con `{name}` para renombrar.
+- **Palabras de activación, progreso más exacto:** los eventos de progreso de
+  las etapas de generación, clonado, filtro y características incluyen `task`,
+  `tasks` y `task_label` (subtarea en curso de la etapa).
+
 ## 0.185.0 — 2026-12-07
 
 - Sin cambios en la API. Versión de la interfaz de palabras de activación:
