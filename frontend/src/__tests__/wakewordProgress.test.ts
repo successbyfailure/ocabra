@@ -253,3 +253,31 @@ describe("mejorar con tu voz", () => {
     expect(merged.reuse_samples_from).toBe("j1")
   })
 })
+
+describe("recorte de una prueba para añadirla como toma", async () => {
+  const { clampWindow, encodeWav, energyCenter, probabilityPeak } = await import("@/pages/training/wakeword/takeClip")
+
+  it("ventana de 2,5 s que acaba poco después del pico, dentro de la grabación", () => {
+    expect(clampWindow(5, 10)).toEqual([3, 5.5])
+    expect(clampWindow(0.5, 10)).toEqual([0, 2.5])
+    expect(clampWindow(9.9, 10)).toEqual([7.5, 10])
+    expect(clampWindow(1, 2)).toEqual([0, 2])
+  })
+
+  it("pico solo si el modelo reaccionó algo", () => {
+    expect(probabilityPeak({ probabilities: [[1, 0.2], [2, 0.6], [3, 0.1]] })).toBe(2)
+    expect(probabilityPeak({ probabilities: [[1, 0.02], [2, 0.05]] })).toBeNull()
+  })
+
+  it("tramo con más voz y WAV válido", () => {
+    const rate = 1000
+    const samples = new Float32Array(10 * rate)
+    for (let i = 6 * rate; i < 7 * rate; i++) samples[i] = 0.5
+    expect(Math.abs(energyCenter(samples, rate) - 6.5)).toBeLessThan(1)
+    const wav = new DataView(encodeWav(new Float32Array([0, 1, -1]), 16000))
+    expect(String.fromCharCode(wav.getUint8(0), wav.getUint8(1), wav.getUint8(2), wav.getUint8(3))).toBe("RIFF")
+    expect(wav.getUint32(24, true)).toBe(16000)
+    expect(wav.getUint32(40, true)).toBe(6)
+    expect(wav.getInt16(46, true)).toBe(32767)
+  })
+})
