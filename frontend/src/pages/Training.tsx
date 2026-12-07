@@ -81,9 +81,11 @@ export function Training() {
   }, [wakewordBusy, refreshWakeword])
 
   const tabs: [TrainingTab, string][] = [
-    ["jobs", `Entrenamientos (${jobs.length})`],
-    ["datasets", `Datasets (${datasets.length})`],
-    ["wakeword", `Palabras de activación${wakeword.loaded && !wakeword.zeroData ? ` (${wakeword.jobs.length})` : ""}`],
+    ["jobs", `LoRA · Unsloth (${jobs.length})`],
+    ["wakeword", `Palabras de activación · microWakeWord${wakeword.loaded && !wakeword.zeroData ? ` (${wakeword.jobs.length})` : ""}`],
+    // Las recetas y mezclas de ejemplos solo las usan los LoRA; las palabras
+    // de activación tienen sus propios conjuntos de tomas dentro de su pestaña.
+    ["datasets", `Datasets de LoRA (${datasets.length})`],
   ]
 
   return (
@@ -92,8 +94,10 @@ export function Training() {
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-semibold"><GraduationCap size={22} /> Entrenamiento</h1>
           <p className="text-sm text-muted-foreground">
-            LoRA/QLoRA con Unsloth en una GPU de este nodo o en un pod de RunPod; el resultado se sirve como perfil y
-            se mide en Benchmarks. También palabras de activación para ESPHome.
+            <strong className="font-medium text-foreground">LoRA · Unsloth</strong>: ajusta un modelo de lenguaje (en
+            una GPU de este nodo o en un pod de RunPod) con un dataset; el resultado se sirve como perfil y se mide en
+            Benchmarks. <strong className="font-medium text-foreground">Palabras de activación · microWakeWord</strong>:
+            entrena la palabra que despierta a un dispositivo ESPHome, con voces sintéticas y tus grabaciones.
           </p>
         </div>
         <button
@@ -129,7 +133,11 @@ export function Training() {
           />
         </Tabs.Content>
 
-        <Tabs.Content value="datasets">
+        <Tabs.Content value="datasets" className="space-y-3">
+          <p className="text-xs text-muted-foreground">
+            Mezclas de ejemplos para entrenar los LoRA, construidas a partir de recetas. Las palabras de activación no
+            las usan: sus grabaciones se gestionan dentro de su pestaña.
+          </p>
           <TrainingDatasets datasets={datasets} onChanged={() => void refreshLora()} />
         </Tabs.Content>
 

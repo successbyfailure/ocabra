@@ -10,7 +10,7 @@ import { loraCompareRows } from "./loraLogic"
 import { TrainingJobDetail } from "./TrainingJobDetail"
 import { elapsed, jobProgressPct } from "./trainingFormat"
 
-/** Pestaña «Entrenamientos» (LoRA): filtros, lista, detalle o comparación. */
+/** Pestaña «LoRA · Unsloth»: filtros, lista, detalle o comparación. */
 export function LoraJobsTab({
   jobs,
   datasets,
