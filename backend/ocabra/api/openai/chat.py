@@ -63,7 +63,6 @@ from ._deps import (
     get_model_manager,
     get_openai_user,
     get_profile_registry,
-    is_batch_origin_request,
     keepalive_until_done,
     lookup_profile,
     merge_profile_defaults,
@@ -77,6 +76,7 @@ from ._deps import (
     sse_ocabra_event,
     stream_error_details,
     to_backend_body,
+    yields_to_interactive,
 )
 from ._schemas import ChatCompletionRequest, validate_body
 
@@ -515,7 +515,7 @@ async def chat_completions(
     worker_key = state.model_id
     user_key = fairness_user_key(user)
     slots = fairness_slots(state)
-    is_batch = is_batch_origin_request(request)
+    is_batch = yields_to_interactive(request)
     kv_capacity, kv_tokens = fairness_kv_budget(
         state,
         required_tokens=getattr(request.state, "runtime_required_tokens", None),
@@ -1035,7 +1035,7 @@ async def _dispatch_agent(
     model_manager = get_model_manager(request)
     profile_registry = get_profile_registry(request)
     router_resolver = getattr(request.app.state, "router_resolver", None)
-    is_batch = is_batch_origin_request(request)
+    is_batch = yields_to_interactive(request)
     invoker = await build_invoker_for_agent(
         agent,
         model_manager=model_manager,

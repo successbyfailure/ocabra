@@ -38,6 +38,7 @@ import json
 import re
 import secrets
 import shutil
+import time
 import uuid
 import wave
 import zipfile
@@ -84,6 +85,8 @@ SAMPLE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.wav$")
 PROFILE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,200}$")
 # Margen sobre el tope de TensorFlow (contexto CUDA, cuDNN…).
 VRAM_MARGIN_MB = 1024
+# Política ``free_only``: cada cuánto se mira si ya hay VRAM libre.
+GPU_WAIT_POLL_S = 10.0
 
 
 class WakewordError(Exception):
@@ -232,6 +235,15 @@ def is_clone_engine(profile_id: str, backend: str | None, base_model_id: str | N
 # ── Puro: job.json, eventos, nombres ─────────────────────────────────────────
 
 
+def gpu_policy(config: dict[str, Any] | None) -> str:
+    """``config.train.gpu_policy`` del trabajo: ``free_only`` (defecto: espera
+    a que haya VRAM libre sin expulsar) o ``make_room`` (expulsa lo expulsable,
+    el comportamiento de la 0.183)."""
+    train = (config or {}).get("train")
+    policy = train.get("gpu_policy") if isinstance(train, dict) else None
+    return "make_room" if policy == "make_room" else "free_only"
+
+
 def build_job_file(job: WakewordJob) -> dict[str, Any]:
     """``job.json`` que lee ``wakeword_train.py`` (esquema del plan)."""
     config = {
@@ -258,7 +270,11 @@ def apply_event(job: WakewordJob, event: dict[str, Any]) -> None:
             job.progress = {**(job.progress or {}), "total_steps": event["total_steps"]}
     elif kind == "progress":
         fields = {k: v for k, v in event.items() if k != "event"}
-        job.progress = {**(job.progress or {}), **fields}
+        progress = {**(job.progress or {}), **fields}
+        # ``waiting: null`` = se reanudó: la espera deja de mostrarse.
+        if "waiting" in fields and not fields["waiting"]:
+            progress.pop("waiting", None)
+        job.progress = progress
         step = event.get("step")
         curve = dict(job.curve or {})
         for key in CURVE_KEYS:
@@ -459,7 +475,9 @@ class WakewordManager:
         Las peticiones de clonación y STT pasan con sus permisos (grupos) y
         cuentan a su nombre en las estadísticas. Si lo encargó con una clave
         limitada a un grupo, esta hereda el grupo. Caduca en
-        ``JOB_KEY_HOURS`` y se borra al acabar la preparación.
+        ``JOB_KEY_HOURS`` y se borra al acabar la preparación. Es de clase
+        ``background``: sus peticiones esperan (503 ``background_waiting``) en
+        vez de expulsar modelos de producción.
         """
         from datetime import timedelta
 
@@ -482,6 +500,9 @@ class WakewordManager:
                     key_prefix=prefix,
                     expires_at=datetime.now(UTC) + timedelta(hours=JOB_KEY_HOURS),
                     group_id=uuid.UUID(group) if group else None,
+                    # Trabajo de fondo: cede ante el tráfico de los usuarios y no
+                    # expulsa modelos (core/background_requests.py).
+                    request_class="background",
                 )
             )
             await session.commit()
@@ -1173,7 +1194,9 @@ class WakewordManager:
                     return
                 if gm is not None and gpu is not None:
                     need = int(settings.wakeword_tf_memory_mb) + VRAM_MARGIN_MB
-                    if mm is not None:
+                    if gpu_policy(job.config) == "free_only":
+                        await self._wait_for_free_vram(job_id, gm, gpu, need)
+                    elif mm is not None:
                         from ocabra.core.scheduler import InsufficientVRAMError
 
                         try:
@@ -1200,6 +1223,42 @@ class WakewordManager:
             finally:
                 if locked and gm is not None and gpu is not None:
                     await gm.unlock_vram(gpu, lock_key)
+
+    async def _wait_for_free_vram(self, job_id: uuid.UUID, gm: Any, gpu: int, need: int) -> None:
+        """Política ``free_only``: espera, sin expulsar nada, a que la GPU tenga
+        ``need`` MB libres (``get_free_vram`` ya descuenta reservas y margen).
+
+        Mientras espera deja ``progress.waiting = {reason, since}`` (lo muestra
+        la interfaz) y lo borra al seguir. Se cancela con el trabajo: cancelarlo
+        cancela esta tarea y el ``sleep``.
+        """
+        since: float | None = None
+        while True:
+            free = int(await gm.get_free_vram(gpu))
+            if free >= need:
+                if since is not None:
+                    await self._apply_events(
+                        job_id, [{"event": "progress", "waiting": None}], force=True
+                    )
+                return
+            if since is None:
+                since = time.time()
+                reason = (
+                    f"Esperando {need} MB libres en la GPU {gpu} (hay {free}); "
+                    "no se expulsa ningún modelo"
+                )
+                await self._apply_events(
+                    job_id,
+                    [
+                        {
+                            "event": "progress",
+                            "stage": "reserving",
+                            "waiting": {"reason": reason, "since": since},
+                        }
+                    ],
+                    force=True,
+                )
+            await asyncio.sleep(GPU_WAIT_POLL_S)
 
     @staticmethod
     def _failure(folder: Path, code: int | None) -> str:

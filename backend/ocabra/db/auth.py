@@ -6,7 +6,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Text, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Text, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -91,10 +91,23 @@ class ApiKey(Base):
         index=True,
     )
 
+    # «interactive» (default) or «background»: a background key's requests
+    # yield to interactive traffic and never evict models
+    # (core/background_requests.py). Migration 0066.
+    request_class: Mapped[str] = mapped_column(
+        Text, nullable=False, default="interactive", server_default="interactive"
+    )
+
     user: Mapped[User] = relationship("User", back_populates="api_keys")
     group: Mapped[Group | None] = relationship("Group", foreign_keys=[group_id])
 
-    __table_args__ = (Index("ix_api_keys_key_hash", "key_hash"),)
+    __table_args__ = (
+        Index("ix_api_keys_key_hash", "key_hash"),
+        CheckConstraint(
+            "request_class IN ('interactive', 'background')",
+            name="ck_api_keys_request_class",
+        ),
+    )
 
 
 class Group(Base):

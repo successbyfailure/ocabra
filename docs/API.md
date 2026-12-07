@@ -94,6 +94,11 @@ curl -H "Authorization: Bearer sk-…" http://localhost:8484/v1/models
   `{"detail": "…"}`. Las condiciones transitorias (cargando, al límite de
   concurrencia → 429 `model_at_capacity`, circuit breaker, mantenimiento)
   llevan `Retry-After`; las permanentes no.
+- **Claves de fondo.** Una clave con `request_class: "background"` (se elige
+  al crearla o con `PATCH …/keys/{key_id}`) hace trabajo de fondo: cede el
+  turno a las peticiones interactivas, no expulsa modelos cargados y, si el
+  suyo no está cargado, solo lo carga en VRAM libre. Cuando tiene que esperar
+  responde 503 `background_waiting` con `Retry-After`; el cliente reintenta.
 
 ## Sistema y documentación
 
@@ -207,6 +212,7 @@ Formato de Ollama sobre cualquier backend de oCabra, no solo sobre el daemon Oll
 | GET | `/ocabra/auth/keys` | List own API keys | `user` |
 | POST | `/ocabra/auth/keys` | Create API key | `user` |
 | DELETE | `/ocabra/auth/keys/revoked` | Delete own revoked API keys | `user` |
+| PATCH | `/ocabra/auth/keys/{key_id}` | Change the request class (`interactive`/`background`) of an own API key (session only) | `user` |
 | DELETE | `/ocabra/auth/keys/{key_id}` | Revoke API key | `user` |
 | GET | `/ocabra/users` | List all users | `system_admin` |
 | POST | `/ocabra/users` | Create a new user | `system_admin` |
@@ -218,6 +224,7 @@ Formato de Ollama sobre cualquier backend de oCabra, no solo sobre el daemon Oll
 | GET | `/ocabra/api-keys` | List every API key across all users, with owner info | `system_admin` |
 | DELETE | `/ocabra/api-keys/revoked` | Permanently delete every revoked API key across all users | `system_admin` |
 | POST | `/ocabra/api-keys/reassign` | Reassign one or more API keys to a different owner (bulk action) | `system_admin` |
+| PATCH | `/ocabra/users/{user_id}/keys/{key_id}` | Change the request class (`interactive`/`background`) of a user's API key | `system_admin` |
 | DELETE | `/ocabra/users/{user_id}/keys/{key_id}` | Revoke a specific API key belonging to a user | `system_admin` |
 | POST | `/ocabra/users/{user_id}/keys` | Create an API key for a specific user (admin only) | `system_admin` |
 | GET | `/ocabra/groups` | List all groups with member and model counts | `system_admin` |

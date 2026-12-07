@@ -46,6 +46,7 @@ from starlette.datastructures import Headers
 from starlette.requests import HTTPConnection
 
 from ocabra.config import settings
+from ocabra.core.inference.admission import is_batch_origin_request
 from ocabra.core.model_manager_helpers import compute_worker_key
 from ocabra.core.request_telemetry import current_inflight_request_id
 from ocabra.core.runtime_coordinator import _text_size
@@ -405,7 +406,50 @@ async def resolve_inflight_auth_meta(request: Request) -> dict:
         "user_id": ctx.user_id,
         "username": ctx.username,
         "api_key_name": ctx.api_key_name,
+        # «interactive» | «background» (core/background_requests.py).
+        "request_class": getattr(ctx, "request_class", None) or "interactive",
     }
+
+
+def apply_request_class(request: Request, auth_meta: dict) -> Callable[[], None] | None:
+    """Carry a background key's class along the request.
+
+    ``request.state.request_class`` (read by ``yields_to_interactive`` for the
+    fair-share gate) and the ``current_request_class`` contextvar (read by the
+    model loader: no eviction, free-VRAM GPU). The class comes from the API
+    key the request authenticated with, never from a header. Returns what
+    undoes the contextvar (None for interactive requests: nothing is set).
+    """
+    from ocabra.core.background_requests import BACKGROUND, current_request_class
+
+    if auth_meta.get("request_class") != BACKGROUND:
+        return None
+    request.state.request_class = BACKGROUND
+    token = current_request_class.set(BACKGROUND)
+    return lambda: current_request_class.reset(token)
+
+
+async def background_admission(
+    request: Request, mm: Any, model_id: str, *, remote_bound: bool
+) -> JSONResponse | None:
+    """The 503 ``background_waiting`` for a background request that has to
+    wait, or ``None`` to admit it (see ``background_requests.admission_wait``).
+
+    Not applied to a request bound for a federation peer: it loads nothing
+    here and the peer runs its own admission.
+    """
+    if remote_bound:
+        return None
+    from ocabra.core.background_requests import admission_wait
+    from ocabra.core.model_manager_helpers import resolve_worker_slots
+
+    try:
+        state = await mm.get_state(model_id)
+        slots = (resolve_worker_slots(state) if state is not None else None) or 1
+    except Exception:  # noqa: BLE001 - unknown slots: one at a time
+        slots = 1
+    gpu_scheduler = getattr(getattr(request.app, "state", None), "gpu_scheduler", None)
+    return await admission_wait(mm, model_id, slots=slots, gpu_scheduler=gpu_scheduler)
 
 
 def apply_peer_rules(request: Request, auth_meta: dict) -> Callable[[], None] | None:
@@ -750,6 +794,7 @@ class AdmissionMiddleware:
         request_id: str | None = None
         context_token = None
         undo_peer_rules: Callable[[], None] | None = None
+        undo_request_class: Callable[[], None] | None = None
         if mm and model_key:
             if mm.is_in_maintenance(model_key):
                 # Maintenance window: reject new requests fast and clear so
@@ -767,7 +812,33 @@ class AdmissionMiddleware:
                 return
             auth_meta = await resolve_inflight_auth_meta(request)
             undo_peer_rules = apply_peer_rules(request, auth_meta)
+            undo_request_class = apply_request_class(request, auth_meta)
             remote_bound = await request_bound_for_peer(request, mm, model_key)
+            class_kwargs: dict[str, str] = {}
+            if undo_request_class is not None:
+                # Background key: wait for its turn or answer 503
+                # background_waiting. Nothing may be awaited between the
+                # admission's last check and try_begin_request below.
+                waiting = await background_admission(
+                    request, mm, model_key, remote_bound=remote_bound
+                )
+                if waiting is not None:
+                    try:
+                        await self._reject(
+                            request, scope, receive, send,
+                            admission=AdmissionRejection(
+                                model_key, 503, "background_waiting", request_kind, path,
+                                started_at, (time.monotonic() - start) * 1000,
+                            ),
+                            response=waiting,
+                        )  # fmt: skip
+                    finally:
+                        _undo(undo_request_class)
+                        _undo(undo_peer_rules)
+                    return
+                class_kwargs["request_class"] = "background"
+            elif is_batch_origin_request(request):
+                class_kwargs["request_class"] = "batch"
             request_id = mm.try_begin_request(
                 model_key,
                 settings.max_inflight_per_model,
@@ -788,6 +859,7 @@ class AdmissionMiddleware:
                 streaming=payload_streaming(payload, path),
                 max_output_tokens=payload_max_output_tokens(payload),
                 federation_info=state.get("federation_info"),
+                **class_kwargs,
             )
             if request_id is None:
                 # The worker is already at capacity. Reject rather than pile
@@ -808,6 +880,7 @@ class AdmissionMiddleware:
                         response=capacity_response(model_key, effective_cap),
                     )  # fmt: skip
                 finally:
+                    _undo(undo_request_class)
                     _undo(undo_peer_rules)
                 return
             state["inflight_model_id"] = model_key
@@ -838,6 +911,7 @@ class AdmissionMiddleware:
                 mm.end_request(state.get("inflight_model_id") or model_key, request_id)
             if context_token is not None:
                 _undo(lambda: current_inflight_request_id.reset(context_token))
+            _undo(undo_request_class)
             _undo(undo_peer_rules)
 
     async def _reject(

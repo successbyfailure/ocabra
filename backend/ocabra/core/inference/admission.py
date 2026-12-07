@@ -48,6 +48,27 @@ def is_batch_origin_request(request: Request) -> bool:
     return request.headers.get("X-Internal-Request-Origin", "") == "batch"
 
 
+def is_background_request(request: Request) -> bool:
+    """True when the request authenticated with a ``background`` API key.
+
+    ``AdmissionMiddleware`` sets ``request.state.request_class`` from the key
+    (``apply_request_class``), never from a header the client sends.
+    """
+    state = getattr(request, "state", None)
+    return getattr(state, "request_class", None) == "background"
+
+
+def yields_to_interactive(request: Request) -> bool:
+    """Whether the request takes the *batch* class in the fair-share gate:
+    a batch dispatched by the batch processor (or a peer's «me first»
+    request, :func:`is_batch_origin_request`) or a background request
+    (:func:`is_background_request`). Either never takes a free slot while an
+    interactive request is waiting. Stats keep using
+    :func:`is_batch_origin_request`: a background request is not a batch.
+    """
+    return is_batch_origin_request(request) or is_background_request(request)
+
+
 def fairness_user_key(user: UserContext) -> str:
     """Identity key for the per-worker fair-share admission gate
     (``ocabra.core.fair_slot_gate``). Prefers the stable user_id; falls

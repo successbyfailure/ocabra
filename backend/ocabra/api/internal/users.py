@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException
@@ -394,7 +394,8 @@ async def list_user_api_keys(
         user_id: UUID of the target user.
 
     Returns:
-        List of ``{ id, name, key_prefix, expires_at, last_used_at, is_revoked, created_at }``
+        List of ``{ id, name, key_prefix, expires_at, last_used_at, is_revoked,
+        created_at, request_class }``
 
     Raises:
         HTTP 404: If the user does not exist.
@@ -428,6 +429,7 @@ async def list_user_api_keys(
             "last_used_at": k.last_used_at.isoformat() if k.last_used_at else None,
             "is_revoked": k.is_revoked,
             "created_at": k.created_at.isoformat(),
+            "request_class": k.request_class,
         }
         for k in keys
     ]
@@ -444,7 +446,7 @@ async def list_all_api_keys(
 
     Returns:
         List of ``{ id, name, key_prefix, expires_at, last_used_at, is_revoked,
-        created_at, user_id, username }``
+        created_at, user_id, username, request_class }``
     """
     from sqlalchemy import select
 
@@ -470,6 +472,7 @@ async def list_all_api_keys(
             "created_at": k.created_at.isoformat(),
             "user_id": str(k.user_id),
             "username": username,
+            "request_class": k.request_class,
         }
         for k, username in rows
     ]
@@ -568,6 +571,71 @@ async def reassign_api_keys(
     return {"reassigned": reassigned, "skipped": skipped, "failed": failed}
 
 
+@router.patch("/users/{user_id}/keys/{key_id}")
+async def update_user_api_key(
+    user_id: str,
+    key_id: str,
+    body: UpdateUserApiKeyRequest,
+    caller: Annotated[UserContext, Depends(require_role("system_admin"))],
+) -> dict:
+    """Change the request class of a user's API key.
+
+    Requires: system_admin (with a session). A ``background`` key's requests
+    yield to interactive traffic and never evict loaded models (503
+    ``background_waiting`` with ``Retry-After`` when they have to wait).
+
+    Args:
+        user_id: UUID of the key's owner.
+        key_id: UUID of the API key.
+        body: ``{ request_class }`` — ``interactive`` or ``background``.
+
+    Returns:
+        ``{ id, name, key_prefix, request_class }``
+
+    Raises:
+        HTTP 403: If called with an API key.
+        HTTP 404: If the key does not exist or does not belong to the user.
+    """
+    from sqlalchemy import select
+
+    from ocabra.api._deps_auth import require_session
+    from ocabra.database import AsyncSessionLocal
+    from ocabra.db.auth import ApiKey
+
+    require_session(caller)
+    try:
+        parsed_user_id = uuid.UUID(user_id)
+        parsed_key_id = uuid.UUID(key_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Key not found") from exc
+
+    async with AsyncSessionLocal() as session:
+        api_key = (
+            await session.execute(
+                select(ApiKey).where(ApiKey.id == parsed_key_id, ApiKey.user_id == parsed_user_id)
+            )
+        ).scalar_one_or_none()
+        if api_key is None:
+            raise HTTPException(status_code=404, detail="Key not found")
+        api_key.request_class = body.request_class
+        await session.commit()
+        result = {
+            "id": str(api_key.id),
+            "name": api_key.name,
+            "key_prefix": api_key.key_prefix,
+            "request_class": api_key.request_class,
+        }
+
+    logger.info(
+        "user_api_key_updated_by_admin",
+        target_user_id=user_id,
+        key_id=key_id,
+        request_class=body.request_class,
+        by=caller.username,
+    )
+    return result
+
+
 @router.delete("/users/{user_id}/keys/{key_id}", status_code=204)
 async def revoke_user_api_key(
     user_id: str,
@@ -626,6 +694,12 @@ class CreateUserApiKeyRequest(BaseModel):
     expires_in_days: int | None = None
     # Deprecated compatibility input; permissions belong to the target user.
     group_id: str | None = None
+    # «interactive» or «background» (core/background_requests.py).
+    request_class: Literal["interactive", "background"] = "interactive"
+
+
+class UpdateUserApiKeyRequest(BaseModel):
+    request_class: Literal["interactive", "background"]
 
 
 @router.post("/users/{user_id}/keys", status_code=201)
@@ -640,10 +714,11 @@ async def create_user_api_key(
 
     Args:
         user_id: UUID of the target user.
-        body: { name, expires_in_days? }
+        body: { name, expires_in_days?, request_class? } — ``request_class`` is
+            ``interactive`` (default) or ``background``.
 
     Returns:
-        { id, name, key_prefix, key, expires_at, created_at, group_id }
+        { id, name, keyPrefix, key, expiresAt, createdAt, groupId, requestClass }
         The raw key is shown only once.
 
     Raises:
@@ -687,6 +762,7 @@ async def create_user_api_key(
             key_prefix=prefix,
             expires_at=expires_at,
             group_id=None,
+            request_class=body.request_class,
         )
         session.add(api_key)
         await session.commit()
@@ -706,4 +782,5 @@ async def create_user_api_key(
         "expiresAt": api_key.expires_at.isoformat() if api_key.expires_at else None,
         "createdAt": api_key.created_at.isoformat(),
         "groupId": str(api_key.group_id) if api_key.group_id else None,
+        "requestClass": api_key.request_class,
     }

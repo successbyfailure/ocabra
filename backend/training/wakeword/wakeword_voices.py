@@ -21,6 +21,7 @@ import random
 import re
 import shutil
 import subprocess
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -64,18 +65,76 @@ Emit = Callable[..., None]
 # ── Cliente de la API ────────────────────────────────────────────────────────
 
 
+def print_event(event: str, **fields: Any) -> None:
+    """Línea de evento ``@@ {...}`` que lee el gestor (igual que ``wakeword_train.emit``)."""
+    print("@@ " + json.dumps({"event": event, **fields}, ensure_ascii=False), flush=True)
+
+
+def background_waiting_reason(status: int, body: bytes) -> str | None:
+    """El mensaje de un 503 ``background_waiting`` de oCabra, o ``None``.
+
+    La clave temporal del trabajo es de clase «de fondo»: cuando la api no
+    puede atenderla sin molestar al tráfico de los usuarios (o sin expulsar
+    modelos) responde 503 con ``error.code = background_waiting``, arriba o
+    dentro de ``detail``.
+    """
+    if status != 503:
+        return None
+    try:
+        data = json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    detail = data.get("detail")
+    candidates = [data.get("error"), detail.get("error") if isinstance(detail, dict) else None]
+    for error in candidates:
+        if isinstance(error, dict) and error.get("code") == "background_waiting":
+            return str(error.get("message") or "Esperando turno en oCabra")
+    return None
+
+
 class Api:
-    def __init__(self, base: str | None = None, key: str | None = None) -> None:
+    def __init__(
+        self, base: str | None = None, key: str | None = None, emit: Emit | None = None
+    ) -> None:
         self.base = (base or os.environ.get("OCABRA_API_URL", "")).rstrip("/")
         self.key = key or os.environ.get("OCABRA_API_KEY", "")
         if not self.base or not self.key:
             raise RuntimeError("Faltan OCABRA_API_URL/OCABRA_API_KEY para usar la API")
+        self.emit: Emit = emit or print_event
+        # Etapa en curso, para el evento de espera (la fijan generate_clones y
+        # stt_filter).
+        self.stage = "preparing"
+        # Varias hebras comparten el cliente: un solo aviso por periodo de espera.
+        self._wait_lock = threading.Lock()
+        self._waiting_since: float | None = None
+
+    def _waiting(self, reason: str) -> None:
+        with self._wait_lock:
+            if self._waiting_since is not None:
+                return
+            self._waiting_since = time.time()
+            since = self._waiting_since
+        self.emit("progress", stage=self.stage, waiting={"reason": reason, "since": since})
+
+    def _resumed(self) -> None:
+        with self._wait_lock:
+            if self._waiting_since is None:
+                return
+            self._waiting_since = None
+        self.emit("progress", stage=self.stage, waiting=None)
 
     def _send(self, req: urllib.request.Request, timeout: float) -> bytes:
         """Reintenta 429/5xx (respetando Retry-After) y errores de red durante
         hasta ``RETRY_BUDGET_S``: al cambiar de motor la api expulsa uno y
         carga el otro, y eso puede durar minutos (10 clips perdidos el 06/12
-        con un presupuesto de 10 intentos)."""
+        con un presupuesto de 10 intentos).
+
+        Un 503 ``background_waiting`` (la clave es de fondo y la api le pide
+        esperar) se reintenta **sin límite de tiempo**, con su Retry-After, y
+        avisa una vez por espera con ``progress.waiting`` (``waiting: null`` al
+        reanudar)."""
         last: Exception | None = None
         deadline = time.monotonic() + RETRY_BUDGET_S
         attempt = -1
@@ -83,9 +142,21 @@ class Api:
             attempt += 1
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    return resp.read()
+                    data = resp.read()
+                self._resumed()
+                return data
             except urllib.error.HTTPError as exc:
                 last = exc
+                body = exc.read() if exc.code == 503 else b""
+                reason = background_waiting_reason(exc.code, body)
+                if reason is not None:
+                    self._waiting(reason)
+                    # La espera no gasta el presupuesto de reintentos.
+                    retry_after = float(exc.headers.get("Retry-After") or 15)
+                    time.sleep(max(1.0, min(60.0, retry_after)))
+                    deadline = time.monotonic() + RETRY_BUDGET_S
+                    attempt = -1
+                    continue
                 # 500 incluido: llega cuando el modelo se expulsa con la petición
                 # dentro (dos motores turnándose en una GPU pequeña, 06/12).
                 if exc.code not in (429, 500, 502, 503, 504):
@@ -277,6 +348,7 @@ def generate_clones(
     """``per_speaker`` clips por locutor, repartidos entre los motores. Los
     que ya existen no se repiten (la etapa se puede reanudar)."""
     out.mkdir(parents=True, exist_ok=True)
+    api.stage = stage
     # Qwen3-TTS Base clona en modo ICL y exige el texto de la referencia (400
     # «ref_text is required» si falta). Las de MLS van recortadas y sin texto:
     # se transcriben con el STT de oCabra (de paso clona mejor).
@@ -395,6 +467,7 @@ def stt_filter(
     """Aparta (a ``<carpeta>_rechazadas``) los clips generados que el STT de
     oCabra no reconoce. Las grabaciones del usuario no se filtran."""
     keys = key_words(phrases)
+    api.stage = "filtering"
     files = sorted(f for f in folder.glob("*.wav") if f.name.startswith(prefixes))
     rejected_dir = folder.parent / f"{folder.name}_rechazadas"
     stats: dict[str, dict[str, int]] = {}

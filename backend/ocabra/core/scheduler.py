@@ -26,6 +26,42 @@ class GPUScheduler:
     def set_model_manager(self, model_manager) -> None:
         self._model_manager = model_manager
 
+    async def pick_background_gpu(
+        self, vram_needed_mb: int = 0, allowed_gpus: list[int] | None = None
+    ) -> int | None:
+        """GPU for a *background* load (``core/background_requests.py``).
+
+        A background request never evicts anything, so its model may only go
+        where the memory already is: the GPU with the most free VRAM
+        (``get_free_vram``, which subtracts locks and the generic buffer) among
+        those without a service lock (an external service or a training job
+        has reserved them). Interactive loads keep their ``preferred_gpu``;
+        this is only used for background ones.
+
+        Args:
+            vram_needed_mb: Estimated footprint; GPUs with less free are skipped.
+                ``0`` = just the most free one.
+            allowed_gpus: The only GPUs the model may use (``None`` = all).
+
+        Returns:
+            The GPU index, or ``None`` when no unlocked GPU has room.
+        """
+        states = await self._gpu_manager.get_all_states()
+        best: tuple[int, int] | None = None  # (free_mb, -index)
+        for state in states:
+            index = int(state.index)
+            if allowed_gpus is not None and index not in allowed_gpus:
+                continue
+            if self._gpu_manager.has_service_lock(index):
+                continue
+            free = int(await self._gpu_manager.get_free_vram(index))
+            if free < vram_needed_mb:
+                continue
+            # Ties go to the lowest index, so the choice is stable.
+            if best is None or (free, -index) > best:
+                best = (free, -index)
+        return None if best is None else -best[1]
+
     async def find_gpu_for_model(
         self,
         vram_needed_mb: int,

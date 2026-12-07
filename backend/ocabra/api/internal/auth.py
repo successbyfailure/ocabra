@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -34,12 +34,22 @@ class PasswordChangeRequest(BaseModel):
 MAX_KEY_CREATED_KEY_DAYS = 90
 
 
+#: Class of the requests a key makes (``core/background_requests.py``):
+#: ``background`` yields to interactive traffic and never evicts models.
+RequestClass = Literal["interactive", "background"]
+
+
 class CreateApiKeyRequest(BaseModel):
     name: str
     expires_in_days: int | None = None
     # Deprecated input kept so older clients do not fail validation. API keys
     # always inherit the owning user's groups.
     group_id: str | None = None
+    request_class: RequestClass = "interactive"
+
+
+class UpdateApiKeyRequest(BaseModel):
+    request_class: RequestClass
 
 
 # ── Helper ────────────────────────────────────────────────────────────────────
@@ -387,7 +397,8 @@ async def list_api_keys(
     """List the authenticated user's own API keys.
 
     Returns:
-        List of ``{ id, name, key_prefix, expires_at, last_used_at, is_revoked, created_at }``
+        List of ``{ id, name, key_prefix, expires_at, last_used_at, is_revoked,
+        created_at, request_class }``
 
     Raises:
         HTTP 401: If the caller is not authenticated.
@@ -412,6 +423,7 @@ async def list_api_keys(
             "last_used_at": k.last_used_at.isoformat() if k.last_used_at else None,
             "is_revoked": k.is_revoked,
             "created_at": k.created_at.isoformat(),
+            "request_class": k.request_class,
         }
         for k in keys
     ]
@@ -437,10 +449,13 @@ async def create_api_key(
     returned.  It is not stored and cannot be recovered.
 
     Args:
-        body: ``{ name, expires_in_days }`` — ``expires_in_days=null`` means no expiry.
+        body: ``{ name, expires_in_days, request_class }`` — ``expires_in_days=null``
+            means no expiry; ``request_class`` is ``interactive`` (default) or
+            ``background`` (yields to interactive traffic, never evicts models;
+            503 ``background_waiting`` + ``Retry-After`` when it has to wait).
 
     Returns:
-        ``{ id, name, key_prefix, expires_at, key, group_id }``
+        ``{ id, name, key_prefix, expires_at, key, group_id, request_class }``
 
     Raises:
         HTTP 401: If the caller is not authenticated.
@@ -482,6 +497,7 @@ async def create_api_key(
             # API keys inherit the owner's groups. ``group_id`` is retained in
             # the database only for compatibility with historical rows.
             group_id=None,
+            request_class=body.request_class,
         )
         session.add(api_key)
         await session.commit()
@@ -496,6 +512,7 @@ async def create_api_key(
         "expires_at": api_key.expires_at.isoformat() if api_key.expires_at else None,
         "key": raw_key,
         "group_id": str(api_key.group_id) if api_key.group_id else None,
+        "request_class": api_key.request_class,
     }
 
 
@@ -527,6 +544,83 @@ async def purge_own_revoked_api_keys(
         )
         await session.commit()
     return {"deleted": result.rowcount or 0}
+
+
+@router.patch(
+    "/auth/keys/{key_id}",
+    summary="Update API key",
+    description=(
+        "Change the request class of one of the authenticated user's API keys "
+        "(interactive or background). Needs a signed-in session."
+    ),
+    responses={
+        401: {"description": "Not authenticated"},
+        403: {"description": "Called with an API key instead of a session"},
+        404: {"description": "Key not found or does not belong to the caller"},
+    },
+)
+async def update_api_key(
+    key_id: str,
+    body: UpdateApiKeyRequest,
+    user: Annotated[UserContext, Depends(require_role("user"))],
+) -> dict:
+    """Change the ``request_class`` of one of the caller's own API keys.
+
+    A ``background`` key's requests yield to interactive traffic and never
+    evict loaded models (they get 503 ``background_waiting`` with
+    ``Retry-After`` when they have to wait). Needs a session: a key must not
+    be able to reclassify itself.
+
+    Args:
+        key_id: UUID of the API key.
+        body: ``{ request_class }`` — ``interactive`` or ``background``.
+
+    Returns:
+        ``{ id, name, key_prefix, request_class }``
+
+    Raises:
+        HTTP 401: If the caller is not authenticated.
+        HTTP 403: If called with an API key.
+        HTTP 404: If the key does not exist or does not belong to the caller.
+    """
+    import uuid
+
+    from sqlalchemy import select
+
+    from ocabra.api._deps_auth import require_session
+    from ocabra.database import AsyncSessionLocal
+    from ocabra.db.auth import ApiKey
+
+    require_session(user)
+    try:
+        parsed_key_id = uuid.UUID(key_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Key not found") from exc
+
+    async with AsyncSessionLocal() as session:
+        api_key = (
+            await session.execute(
+                select(ApiKey).where(ApiKey.id == parsed_key_id, ApiKey.user_id == user.user_id)
+            )
+        ).scalar_one_or_none()
+        if api_key is None:
+            raise HTTPException(status_code=404, detail="Key not found")
+        api_key.request_class = body.request_class
+        await session.commit()
+        result = {
+            "id": str(api_key.id),
+            "name": api_key.name,
+            "key_prefix": api_key.key_prefix,
+            "request_class": api_key.request_class,
+        }
+
+    logger.info(
+        "auth_api_key_updated",
+        username=user.username,
+        key_id=key_id,
+        request_class=body.request_class,
+    )
+    return result
 
 
 @router.delete(

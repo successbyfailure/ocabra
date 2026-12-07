@@ -327,6 +327,10 @@ class ActiveRequest:
     # The request's federation record (``request.state.federation_info``),
     # shared by reference: once routing decides, the live view shows the node.
     federation_info: dict | None = None
+    # «interactive», «background» (clave de fondo, core/background_requests.py)
+    # o «batch» (lotes y peers «me first»). Solo las interactivas hacen esperar
+    # a las de fondo.
+    request_class: str = "interactive"
     # Primer token visible (contenido o razonamiento) del stream: separa la
     # fase de prefill de la de generacion y es la base del t/s de generacion
     # en vivo. ``None`` mientras no haya llegado o si no hay streaming.
@@ -420,6 +424,9 @@ class ModelManager:
         self._load_started_at: dict[str, float] = {}
         # model_id -> epoch of the last preferred-GPU move (cooldown).
         self._preferred_gpu_move_at: dict[str, float] = {}
+        # model_id -> monotonic time a background load gave up for lack of free
+        # VRAM (core/background_requests.py); see background_load_gave_up.
+        self._background_gave_up_at: dict[str, float] = {}
         # Exact task owning each load, so an administrator can cancel a cold
         # start without guessing which user request triggered the derived
         # runtime. Entries are removed in _load_model's finally block.
@@ -850,6 +857,7 @@ class ModelManager:
         streaming: bool | None = None,
         max_output_tokens: int | None = None,
         federation_info: dict | None = None,
+        request_class: str = "interactive",
     ) -> str | None:
         """Admission control: mark one request in-flight, or return None when the
         model already has ``max_inflight`` requests running (so the caller can
@@ -898,6 +906,7 @@ class ModelManager:
                 streaming=streaming,
                 max_output_tokens=max_output_tokens,
                 federation_info=federation_info,
+                request_class=request_class,
             )
         # Bloque 20 — track start on the estimator so
         # ``in_flight_remaining`` returns useful numbers for the dynamic
@@ -1590,6 +1599,18 @@ class ModelManager:
             self._eviction_wait_for.pop(requesting_model_id, None)
         return not self.is_busy(candidate_id)
 
+    def _background_refuses(self, action: str, model_id: str) -> bool:
+        """True when the current request is a background one
+        (core/background_requests.py): it never evicts, shrinks or reloads
+        another model to make room. Checked at every step that would, as a
+        backstop for paths that do not pass ``allow_pressure_eviction``."""
+        from ocabra.core.background_requests import is_background
+
+        if not is_background():
+            return False
+        logger.info("background_request_no_room_making", action=action, model_id=model_id)
+        return True
+
     async def _evict_for_space(self, gpu_index: int, needed_mb: int) -> int:
         """The VRAM watchdog's eviction: idle warm/on-demand models on
         ``gpu_index`` in the cascade's order (``_get_eviction_candidates``),
@@ -1682,6 +1703,8 @@ class ModelManager:
         4. Unloaded (its PIN reload held off ``suppress_reload_seconds``), then
            the release is waited for from a baseline taken before the unload.
         """
+        if self._background_refuses("evict", candidate_id):
+            return None
         chain_deadline = time.monotonic() + max(0.0, float(settings.eviction_followup_max_chain_s))
         while True:
             if self.is_busy(candidate_id):
@@ -3054,6 +3077,13 @@ class ModelManager:
         peer_rules = current_peer_rules.get()
         if peer_rules is not None and not peer_rules.allow_evict:
             allow_pressure_eviction = False
+        # A background request (core/background_requests.py) never makes room:
+        # its model goes only into VRAM that is already free.
+        from ocabra.core.background_requests import is_background
+
+        background_load = is_background()
+        if background_load:
+            allow_pressure_eviction = False
 
         async with self._acquire_model_load_lock(model_id):
             if state.status == ModelStatus.LOADED:
@@ -3151,12 +3181,15 @@ class ModelManager:
                             vram_needed = placement.vram_needed
                             required_gpu_vram_mb = placement.required_gpu_vram_mb
                             observed_fingerprint = placement.observed_fingerprint
+                            load_gpu = force_gpu if force_gpu is not None else state.preferred_gpu
+                            if background_load and force_gpu is None and gpu_managed:
+                                load_gpu = await self._background_load_gpu(
+                                    vram_needed, placement.base_allowed_gpus, load_gpu
+                                )
                             gpu_indices = await self._admit_gpu_load(
                                 model_id=model_id,
                                 vram_needed=vram_needed,
-                                preferred_gpu=(
-                                    force_gpu if force_gpu is not None else state.preferred_gpu
-                                ),
+                                preferred_gpu=load_gpu,
                                 gpu_managed=gpu_managed,
                                 enforce_vllm_headroom=enforce_vllm_headroom,
                                 vllm_gpu_memory_utilization=vllm_gpu_memory_utilization,
@@ -3253,6 +3286,30 @@ class ModelManager:
                 logger.warning("model_load_gate_timeout", model_id=model_id, error=str(e))
                 raise
             except Exception as e:
+                from ocabra.core.scheduler import InsufficientVRAMError as _NoRoom
+
+                if background_load and isinstance(e, _NoRoom):
+                    # Expected for a background load (it never makes room): put
+                    # the model back as it was, no ERROR and no system alert,
+                    # and let an interactive request waiting on this load try
+                    # its own (``background_load_gave_up``).
+                    await self._rollback_failed_load(
+                        state,
+                        model_id,
+                        backend_to_unload=(
+                            backend
+                            if "backend_loaded" in locals() and backend_loaded
+                            else None
+                        ),
+                        assigned_port=assigned_port if "assigned_port" in locals() else 0,
+                        cleanup_log_event="model_load_cleanup_failed",
+                    )
+                    state.status = status_before_load
+                    state.error_message = error_before_load
+                    self._background_gave_up_at[model_id] = time.monotonic()
+                    await self._publish_event(model_id, "status_changed")
+                    logger.info("background_load_no_room", model_id=model_id, error=str(e))
+                    raise
                 state.status = ModelStatus.ERROR
                 state.error_message = str(e)
                 # Ensure no leaked subprocess/port after partial load failures.
@@ -3644,6 +3701,23 @@ class ModelManager:
             allowed if allowed != all_gpus else None,
             policy != "single",
         )
+
+    async def _background_load_gpu(
+        self, vram_needed: int, allowed_gpus: list[int] | None, fallback: int | None
+    ) -> int | None:
+        """Preferred GPU of a background load: the unlocked GPU with the most
+        free VRAM that holds ``vram_needed`` (``GPUScheduler.pick_background_gpu``);
+        ``fallback`` (the model's own preference) when none does or there is no
+        scheduler, so the no-eviction admission refuses it as usual."""
+        picker = getattr(self._gpu_scheduler, "pick_background_gpu", None)
+        if picker is None:
+            return fallback
+        try:
+            chosen = await picker(int(vram_needed or 0), allowed_gpus)
+        except Exception as exc:  # noqa: BLE001 - the plain path still applies
+            logger.warning("background_gpu_pick_failed", error=str(exc))
+            return fallback
+        return fallback if chosen is None else int(chosen)
 
     async def _admit_gpu_load(
         self,
@@ -4388,6 +4462,14 @@ class ModelManager:
             read, target=target, max_s=_VRAM_RELEASE_MAX_S, poll_s=0.75, initial=current_free_mb
         )
 
+    def background_load_gave_up(self, model_id: str, within_s: float = 10.0) -> bool:
+        """Whether a background load of ``model_id`` gave up for lack of free
+        VRAM in the last ``within_s`` seconds. An interactive request that was
+        waiting on that load then starts its own (which may make room) instead
+        of failing because a background one could not."""
+        at = self._background_gave_up_at.get(model_id)
+        return at is not None and time.monotonic() - at <= within_s
+
     async def load(self, model_id: str, force_gpu: int | None = None) -> "ModelState":
         if model_id not in self._states:
             raise KeyError(f"Model '{model_id}' not configured")
@@ -4575,6 +4657,8 @@ class ModelManager:
         (``_shrink_capacity``): gemma4:26b and ornith were shrunk and grown back
         on every turn of their ping-pong to free 2.7 of the 22 GB needed.
         """
+        if self._background_refuses("shrink", model_id):
+            return 0
         if not settings.llama_cpp_shrink_before_evict or needed_mb <= 0:
             return 0
         if (
@@ -4755,6 +4839,8 @@ class ModelManager:
         Only idle candidates of the usual last-resort list are considered (soft
         pins included, hard pins and realtime sessions never).
         """
+        if self._background_refuses("evict", requesting_id):
+            return False
         if self._gpu_manager is None or not settings.llama_cpp_shrink_before_evict:
             return False
         candidates = [
@@ -5180,6 +5266,8 @@ class ModelManager:
         diarizer's extra fits. Busy models are left alone. Returns True when
         the room was made, so the caller retries the transcription once.
         """
+        if self._background_refuses("evict", model_id):
+            return False
         state = self._states.get(model_id)
         if state is None or self._gpu_manager is None or not state.current_gpu:
             return False
@@ -5283,6 +5371,8 @@ class ModelManager:
         per 1k tokens the preset's probe measured. Halving to make room for a
         1 GB projector left qwen3.8 at 57k when 90k fitted (2026-11-11).
         Returns the MB freed, 0 when there is no measurement to go on."""
+        if self._background_refuses("shrink", model_id):
+            return 0
         state = self._states[model_id]
         runtime = (
             state.extra_config.get("_runtime") if isinstance(state.extra_config, dict) else None
@@ -5405,6 +5495,8 @@ class ModelManager:
     ) -> bool:
         """Pressure-loop variant of ``_try_shrink_for_space``: try the GPU being
         freed (or, with no pool, the candidate's GPU closest to fitting)."""
+        if self._background_refuses("shrink", candidate_id):
+            return False
         if self._gpu_manager is None or not self._can_change_context_live(candidate_id):
             return False
         state = self._states[candidate_id]
@@ -5614,6 +5706,8 @@ class ModelManager:
         image. Only for an idle worker whose shrink was for the projector;
         returns whether it was unloaded.
         """
+        if self._background_refuses("reload", model_id):
+            return False
         state = self._states.get(model_id)
         if state is None or state.status != ModelStatus.LOADED:
             return False

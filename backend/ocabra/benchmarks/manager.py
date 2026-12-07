@@ -45,6 +45,7 @@ from ocabra.benchmarks.providers import (
 from ocabra.benchmarks.screening import SHORT_SUITES, concurrency_limit, screening_decision
 from ocabra.config import APP_VERSION, settings
 from ocabra.core.cloud import timeline as cloud_timeline
+from ocabra.core.traffic_competition import competes_for_resources, model_gpus
 from ocabra.database import AsyncSessionLocal
 from ocabra.db.auth import ApiKey, User, UserRole
 from ocabra.db.benchmarks import (
@@ -249,41 +250,8 @@ def benchmark_model_ids(model_manager, identity: BenchmarkIdentity) -> set[str]:
     }
 
 
-async def model_gpus(model_manager, model_ids: set[str]) -> set[int]:
-    gpus: set[int] = set()
-    for model_id in model_ids:
-        state = await model_manager.get_state(model_id)
-        if state is not None:
-            gpus.update(state.current_gpu or ())
-    return gpus
-
-
-async def competes_with_benchmark(
-    model_manager, request: dict[str, object], bench_models: set[str], bench_gpus: set[int]
-) -> bool:
-    """Si una petición de usuario compite por los recursos del modelo medido.
-
-    Compite si va al mismo modelo, si su modelo comparte GPU con el medido o si
-    no está cargado (cargarlo puede desalojar al medido). Un modelo ya cargado
-    en otra GPU o en CPU no le quita nada: la nota de calidad no cambia.
-    """
-    from ocabra.core.model_ids import strip_worker_suffix
-
-    model_id = str(request.get("modelId") or request.get("model") or "")
-    base = strip_worker_suffix(model_id)
-    if any(strip_worker_suffix(own) == base for own in bench_models):
-        return True
-    state = await model_manager.get_state(model_id)
-    if state is None and base != model_id:
-        state = await model_manager.get_state(base)
-    if state is None:
-        return True
-    if getattr(state.status, "value", state.status) != "loaded":
-        return True
-    gpus = set(state.current_gpu or ())
-    if not gpus:
-        return False  # en CPU
-    return not bench_gpus or bool(gpus & bench_gpus)
+# Regla compartida con la clase de petición «de fondo» (core/traffic_competition.py).
+competes_with_benchmark = competes_for_resources
 
 
 def belongs_to_run(row, node: str | None) -> bool:

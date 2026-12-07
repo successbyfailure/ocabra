@@ -52,6 +52,7 @@ from ocabra.core.inference.admission import (
     fairness_user_key,
     is_batch_origin_request,
     ollama_required_capabilities,
+    yields_to_interactive,
 )
 from ocabra.core.inference.body import (
     ClientGoneError,
@@ -171,6 +172,7 @@ __all__ = [
     "get_openai_user",
     "get_profile_registry",
     "is_batch_origin_request",
+    "yields_to_interactive",
     "keepalive_until_done",
     "lookup_profile",
     "merge_profile_defaults",

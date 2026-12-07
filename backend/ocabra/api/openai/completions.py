@@ -40,7 +40,6 @@ from ._deps import (
     get_model_manager,
     get_openai_user,
     get_profile_registry,
-    is_batch_origin_request,
     keepalive_until_done,
     lookup_profile,
     merge_profile_defaults,
@@ -54,6 +53,7 @@ from ._deps import (
     sse_ocabra_event,
     stream_error_details,
     to_backend_body,
+    yields_to_interactive,
 )
 from ._schemas import CompletionRequest, validate_body
 
@@ -330,7 +330,7 @@ async def completions(
     worker_key = state.model_id
     user_key = fairness_user_key(user)
     slots = fairness_slots(state)
-    is_batch = is_batch_origin_request(request)
+    is_batch = yields_to_interactive(request)
     kv_capacity, kv_tokens = fairness_kv_budget(
         state,
         required_tokens=getattr(request.state, "runtime_required_tokens", None),

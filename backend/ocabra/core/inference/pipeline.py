@@ -219,7 +219,7 @@ def resolve_admission_kwargs(
         fairness_kv_budget,
         fairness_slots,
         fairness_user_key,
-        is_batch_origin_request,
+        yields_to_interactive,
     )
 
     request_state = request.state
@@ -232,7 +232,7 @@ def resolve_admission_kwargs(
     kwargs: dict[str, Any] = {
         "user_key": fairness_user_key(user),
         "slots": fairness_slots(state),
-        "is_batch": is_batch_origin_request(request),
+        "is_batch": yields_to_interactive(request),
     }
     # Telemetría de runtime (tokens/s, cold start…): chat y completions la pasan
     # al worker cuando el middleware la colgó de ``request.state``. Inocua si no

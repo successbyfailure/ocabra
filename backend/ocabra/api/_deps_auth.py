@@ -35,6 +35,7 @@ class UserContext:
         accessible_model_ids: Set of model IDs accessible to the user.
             An empty set means **all models** (applies only to admins).
         is_anonymous: True when the caller has no credentials.
+        request_class: ``"interactive"`` or ``"background"`` (API key only).
         is_admin: Shortcut for ``role == "system_admin"``.
     """
 
@@ -47,6 +48,9 @@ class UserContext:
     key_group_id: str | None = None  # group_id from the API key used for this request
     api_key_name: str | None = None  # name/label of the API key used
     via_api_key: bool = False  # authenticated with an API key (not a session)
+    # «interactive» or «background», from the API key (sessions are always
+    # interactive). See core/background_requests.py.
+    request_class: str = "interactive"
 
     @property
     def is_admin(self) -> bool:
@@ -248,6 +252,7 @@ async def _resolve_api_key(raw_key: str, session) -> UserContext | None:
         key_group_id=key_group_id,
         api_key_name=api_key.name,
         via_api_key=True,
+        request_class=getattr(api_key, "request_class", None) or "interactive",
     )
 
 

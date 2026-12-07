@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ocabra.core.artifacts import config_section_for
+from ocabra.core.background_requests import RETRY_AFTER_NO_VRAM_S, is_background
+from ocabra.core.background_requests import waiting_error as background_waiting_error
 from ocabra.core.inference.errors import _openai_error
 from ocabra.core.model_manager_helpers import strip_diarization_overrides
 from ocabra.core.model_ref import is_llama_cpp_family
@@ -111,6 +113,16 @@ async def _wait_for_service_gpu_and_retry_load(
         return None
     finally:
         model_manager.clear_service_gpu_wait(model_id)
+
+
+def _background_gave_up(model_manager: ModelManager, model_id: str) -> bool:
+    check = getattr(model_manager, "background_load_gave_up", None)
+    if not callable(check):
+        return False
+    try:
+        return check(model_id) is True
+    except Exception:  # noqa: BLE001 - only a hint
+        return False
 
 
 async def _wait_for_unloading_transition(
@@ -592,6 +604,7 @@ async def _do_ensure_loaded(
 async def _do_ensure_loaded_inner(
     model_manager: ModelManager,
     model_id: str,
+    _attempt: int = 0,
 ) -> ModelState:
     from ocabra.core.model_manager import ModelStatus
 
@@ -627,6 +640,14 @@ async def _do_ensure_loaded_inner(
         except Exception as exc:
             from ocabra.core.scheduler import InsufficientVRAMError
 
+            if isinstance(exc, InsufficientVRAMError) and is_background():
+                # A background request never makes room nor waits here for a
+                # service lock: it waits outside (core/background_requests.py).
+                raise background_waiting_error(
+                    f"No free VRAM to load '{model_id}' without evicting other models; "
+                    "background requests wait until there is.",
+                    RETRY_AFTER_NO_VRAM_S,
+                ) from exc
             if isinstance(exc, InsufficientVRAMError):
                 retried_state = await _wait_for_service_gpu_and_retry_load(
                     model_manager, model_id, state
@@ -664,6 +685,17 @@ async def _do_ensure_loaded_inner(
                 return state
             if state is None or state.status != ModelStatus.LOADING:
                 break
+        # The load we waited on was a background one that found no free VRAM
+        # and gave up (it never makes room): an interactive request does not
+        # pay for that, it starts its own load.
+        if (
+            _attempt < 2
+            and state is not None
+            and state.status in (ModelStatus.CONFIGURED, ModelStatus.UNLOADED)
+            and not is_background()
+            and _background_gave_up(model_manager, model_id)
+        ):
+            return await _do_ensure_loaded_inner(model_manager, model_id, _attempt + 1)
         if state and state.status == ModelStatus.LOADING:
             raise _openai_error(
                 f"Model '{model_id}' did not finish loading in time.",
