@@ -9,6 +9,7 @@ import type {
   WakewordPreset,
   WakewordResources,
   WakewordRocPoint,
+  WakewordSourcesConfig,
   WakewordStage,
 } from "@/types/wakeword"
 
@@ -445,4 +446,507 @@ export function sttFilterRows(raw: Record<string, unknown> | null | undefined): 
     const keptShare = total ? r.kept / total : 0
     return { source, ...r, keptShare, warn: total >= 20 && keptShare < 0.4 }
   })
+}
+
+// ── Fases en lenguaje llano y tiempo restante ─────────────────────────────────
+
+/** Entero con separador de miles español siempre («1.050», también con 4 cifras). */
+export function fmtInt(n: number): string {
+  const sign = n < 0 ? "-" : ""
+  return sign + String(Math.round(Math.abs(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ".")
+}
+
+export type PhaseId = "voices" | "prep" | "train" | "check"
+
+export interface PhaseDef {
+  id: PhaseId
+  label: string
+  stages: WakewordStage[]
+  /** Una frase: qué pasa en esta fase. */
+  explain: string
+}
+
+/** Las 8 etapas del entrenador agrupadas en 4 fases que se entienden sin saber de microWakeWord. */
+export const PHASES: PhaseDef[] = [
+  {
+    id: "voices",
+    label: "Voces sintéticas",
+    stages: ["assets", "generating", "clones", "filtering"],
+    explain:
+      "Se generan miles de tomas de la palabra con voces sintéticas y con locutores reales clonados, y se descartan las que no se entienden.",
+  },
+  {
+    id: "prep",
+    label: "Tus muestras y preparación",
+    stages: ["features"],
+    explain:
+      "Se juntan esas voces con tus tomas, el audio de tu casa y los ejemplos negativos, se les añade ruido y eco, y se convierten en lo que la red aprende.",
+  },
+  {
+    id: "train",
+    label: "Entrenamiento",
+    stages: ["training"],
+    explain: "La red aprende a distinguir la palabra de todo lo demás; cada paso es una tanda de ejemplos.",
+  },
+  {
+    id: "check",
+    label: "Comprobación y publicación",
+    stages: ["exporting", "evaluating"],
+    explain:
+      "Se convierte en un modelo pequeño para el ESP32 y se mide con voces que no ha oído nunca y con conversación normal.",
+  },
+]
+
+export function phaseOfStage(stage: string | null | undefined): number {
+  return PHASES.findIndex((p) => (p.stages as string[]).includes(stage ?? ""))
+}
+
+export type PhaseState = "pending" | "running" | "waiting" | "done" | "failed" | "cancelled"
+
+export const PHASE_STATE_LABEL: Record<PhaseState, string> = {
+  pending: "pendiente",
+  running: "en curso",
+  waiting: "esperando GPU",
+  done: "hecha",
+  failed: "fallida",
+  cancelled: "cancelada",
+}
+
+export interface PhaseRow extends PhaseDef {
+  state: PhaseState
+  /** Segundos que llevó (hechas) o que lleva (en curso), o null si no se sabe. */
+  seconds: number | null
+  /** Qué está haciendo ahora, con cifras («Paso 12.000 de 25.000»). Solo la fase en curso. */
+  detail: string | null
+}
+
+const ACTIVE_STATUSES = ["queued", "preparing", "training"]
+
+export function isActiveJob(job: Pick<WakewordJob, "status">): boolean {
+  return ACTIVE_STATUSES.includes(job.status)
+}
+
+/** ``report.stage_seconds`` (duración de las etapas terminadas), o {}. */
+export function stageSeconds(job: Pick<WakewordJob, "report">): Record<string, number> {
+  const raw = job.report?.raw?.stage_seconds
+  if (!raw || typeof raw !== "object") return {}
+  const out: Record<string, number> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "number" && Number.isFinite(v)) out[k] = v
+  }
+  return out
+}
+
+/** Epoch (s o ms) → ms. */
+function toMs(t: unknown): number | null {
+  if (typeof t !== "number" || !Number.isFinite(t) || t <= 0) return null
+  return t > 1e12 ? t : t * 1000
+}
+
+export interface CurrentStage {
+  /** Índice en STAGES de la etapa en curso (-1: aún no empezó). */
+  index: number
+  /** Segundos que lleva la etapa (null si no se sabe: p. ej. entre la preparación y el entrenamiento). */
+  elapsed: number | null
+  /** ``progress`` habla de esta etapa (done/total, step…). */
+  progressMatches: boolean
+}
+
+/**
+ * Etapa en curso de un trabajo activo. Es monótona: la ejecución de entrenar
+ * repasa «assets» y «generating» en segundos tras la preparación, y entre las
+ * dos ejecuciones la etapa anterior ya está cerrada; en ambos casos se muestra
+ * la siguiente a la última terminada.
+ */
+export function currentStage(job: Pick<WakewordJob, "status" | "phase" | "progress" | "report">, now = Date.now()): CurrentStage {
+  if (job.status === "queued") return { index: -1, elapsed: null, progressMatches: false }
+  const seconds = stageSeconds(job)
+  const lastDone = STAGES.reduce((acc, s, i) => (s.id in seconds ? i : acc), -1)
+  const p = job.progress ?? {}
+  const runningId = typeof p.stage_current === "string" && p.stage_current ? p.stage_current : null
+  const runningIdx = runningId ? stageIndex(runningId) : -1
+  const startedMs = toMs(p.stage_started_at)
+  if (runningIdx >= 0 && runningIdx > lastDone) {
+    const elapsed = startedMs != null ? Math.max(0, (now - startedMs) / 1000) : null
+    return { index: runningIdx, elapsed, progressMatches: p.stage === runningId || (runningId === "training" && typeof p.step === "number") }
+  }
+  const phaseIdx = stageIndex(job.phase)
+  if (runningIdx < 0 && phaseIdx > lastDone) {
+    // Sin ``stage_current`` (backend antiguo): la fase del trabajo, sin reloj.
+    return { index: phaseIdx, elapsed: null, progressMatches: p.stage === job.phase }
+  }
+  const next = Math.min(STAGES.length - 1, lastDone + 1)
+  return { index: job.status === "preparing" && lastDone < 0 ? 0 : next, elapsed: null, progressMatches: false }
+}
+
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null)
+
+/** Qué hace ahora la etapa, en palabras y con cifras. */
+export function stageDetail(stage: WakewordStage, progress: WakewordProgress | null | undefined, matches: boolean, report?: WakewordJob["report"]): string {
+  const p = matches ? (progress ?? {}) : {}
+  const done = num(p.done)
+  const total = num(p.total)
+  const counts = done != null && total != null && total > 0 ? `: ${fmtInt(done)} de ${fmtInt(total)}` : ""
+  switch (stage) {
+    case "assets":
+      return "Descargando y comprobando recursos (voces, ruido de fondo, ejemplos negativos)"
+    case "generating": {
+      const src = typeof p.source === "string" ? p.source : ""
+      const what =
+        src === "libritts" ? "Generando con voces LibriTTS (inglés adaptado)"
+          : src === "hold" ? "Generando tomas de prueba con voces reservadas"
+            : src === "adv" ? "Generando casi palabras (frases parecidas que no deben activarlo)"
+              : "Generando tomas con voces sintéticas (Piper)"
+      return what + counts
+    }
+    case "clones":
+      return "Clonando locutores reales" + counts
+    case "filtering":
+      return "Filtrando lo que no se entiende" + counts
+    case "features": {
+      const user = report?.raw?.user_samples as { train?: number; holdout?: number } | undefined
+      const takes = user ? (num(user.train) ?? 0) + (num(user.holdout) ?? 0) : 0
+      return takes > 0
+        ? `Mezclando con tus ${fmtInt(takes)} tomas y el audio de la casa, añadiendo ruido y eco`
+        : "Mezclando con tus tomas y el audio de la casa, añadiendo ruido y eco"
+    }
+    case "training": {
+      const step = num(p.step)
+      const totalSteps = num(p.total_steps)
+      return step != null && totalSteps ? `Paso ${fmtInt(step)} de ${fmtInt(totalSteps)}` : "Arrancando el entrenamiento"
+    }
+    case "exporting":
+      return "Convirtiendo el modelo para el ESP32 y eligiendo el umbral"
+    case "evaluating":
+      return "Midiendo el acierto con voces que no ha oído"
+  }
+}
+
+/** Estado, tiempo y detalle de cada una de las 4 fases. */
+export function phaseRows(job: WakewordJob, now = Date.now()): PhaseRow[] {
+  const seconds = stageSeconds(job)
+  const active = isActiveJob(job)
+  const completed = job.status === "completed"
+  const cur = active ? currentStage(job, now) : null
+  const curPhase = cur && cur.index >= 0 ? phaseOfStage(STAGES[cur.index].id) : -1
+  // Trabajos terminados mal: la fase fallida es la de su etapa (o la siguiente a la última hecha).
+  const lastDone = STAGES.reduce((acc, s, i) => (s.id in seconds ? i : acc), -1)
+  const stoppedIdx = !active && !completed ? (stageIndex(job.phase) >= 0 ? stageIndex(job.phase) : Math.min(STAGES.length - 1, lastDone + 1)) : -1
+  const stoppedPhase = stoppedIdx >= 0 ? phaseOfStage(STAGES[stoppedIdx].id) : -1
+  return PHASES.map((ph, i) => {
+    const finished = ph.stages.filter((s) => s in seconds).reduce((a, s) => a + seconds[s], 0)
+    const anyFinished = ph.stages.some((s) => s in seconds)
+    let state: PhaseState
+    let detail: string | null = null
+    let secs: number | null = anyFinished ? finished : null
+    if (completed) state = "done"
+    else if (active) {
+      if (curPhase < 0) state = "pending"
+      else if (i < curPhase) state = "done"
+      else if (i > curPhase) state = "pending"
+      else {
+        state = job.progress?.waiting ? "waiting" : "running"
+        const stage = STAGES[cur!.index].id
+        detail = stageDetail(stage, job.progress, cur!.progressMatches, job.report)
+        if (cur!.elapsed != null) secs = finished + cur!.elapsed
+      }
+      if (job.status === "queued") detail = i === 0 ? "En cola: empieza cuando acabe el trabajo anterior" : null
+    } else if (stoppedPhase >= 0) {
+      state = i < stoppedPhase ? "done" : i === stoppedPhase ? (job.status === "cancelled" ? "cancelled" : "failed") : "pending"
+    } else state = "pending"
+    return { ...ph, state, seconds: secs, detail }
+  })
+}
+
+// ── Tiempo restante ───────────────────────────────────────────────────────────
+
+const ESTIMATE_ALIASES: Record<string, WakewordStage> = { train: "training", stt_filter: "filtering", piper: "generating", libritts: "generating" }
+
+/** Segundos previstos por etapa (sumando alias). */
+export function estimateByStage(estimate: WakewordEstimate | null): Partial<Record<WakewordStage, number>> {
+  const out: Partial<Record<WakewordStage, number>> = {}
+  for (const s of estimate?.stages ?? []) {
+    const id = (ESTIMATE_ALIASES[s.stage] ?? s.stage) as WakewordStage
+    if (stageIndex(id) < 0) continue
+    out[id] = (out[id] ?? 0) + s.seconds
+  }
+  return out
+}
+
+/** Primera observación de una subtarea (done en un instante) para medir el ritmo entre dos lecturas. */
+export interface ProgressSample {
+  key: string
+  done: number
+  at: number
+}
+
+/** Clave de la subtarea en curso: etapa + fuente/conjunto + total. */
+export function progressKey(progress: WakewordProgress | null | undefined): string | null {
+  if (!progress) return null
+  const done = num(progress.done) ?? num(progress.step)
+  if (done == null) return null
+  return [progress.stage ?? "", progress.source ?? "", progress.set ?? "", progress.total ?? progress.total_steps ?? ""].join("|")
+}
+
+/** Margen mínimo cuando la estimación ya se pasó: «≈ 1 min», nunca 0 ni negativo. */
+export const MIN_REMAINING_S = 60
+
+export interface Eta {
+  /** El trabajo está cediendo la GPU: no hay cuenta atrás. */
+  waiting: { sinceMs: number | null } | null
+  /** Segundos que le quedan a la etapa en curso (null: no se sabe). */
+  current: number | null
+  /** Segundos de las etapas que faltan después (estimación del servidor). */
+  future: number | null
+  /** Total que queda (null: no se sabe). */
+  total: number | null
+  /** Hora prevista de fin (ms), o null. */
+  finishAt: number | null
+  /** El total sale (en parte) de la estimación, no de un ritmo medido: se pinta con «≈». */
+  approx: boolean
+  /** De dónde sale la etapa en curso. */
+  basis: "rate" | "estimate" | null
+}
+
+/**
+ * Tiempo que falta de un trabajo activo.
+ *
+ * - Etapa en curso: por ritmo cuando hay done/total (o step/total_steps) y
+ *   tiempo transcurrido, con un mínimo de muestra; si no, la estimación de la
+ *   etapa menos lo transcurrido (mínimo ``MIN_REMAINING_S``).
+ *   El entrenamiento es un único bucle (el ritmo desde que empezó la etapa es
+ *   bueno); las demás tienen varias subtareas seguidas (Piper → LibriTTS →
+ *   prueba…, clones vistos → reservados → casi palabras) y su done/total es de
+ *   la subtarea: el ritmo se mide entre dos lecturas de la misma subtarea
+ *   (``sample``) y se toma el mayor entre eso y lo que dice la estimación.
+ * - Etapas siguientes: la estimación del servidor (POST estimate).
+ * - Esperando GPU: sin cuenta atrás.
+ */
+export function remainingTime(
+  job: WakewordJob,
+  estimate: WakewordEstimate | null,
+  now = Date.now(),
+  sample: ProgressSample | null = null,
+): Eta | null {
+  if (!isActiveJob(job)) return null
+  const w = job.progress?.waiting
+  if (w && typeof w === "object") {
+    return { waiting: { sinceMs: toMs(w.since) }, current: null, future: null, total: null, finishAt: null, approx: true, basis: null }
+  }
+  const est = estimateByStage(estimate)
+  const hasEstimate = Object.keys(est).length > 0
+  const cur = currentStage(job, now)
+  if (cur.index < 0) {
+    const total = hasEstimate ? STAGES.reduce((a, s) => a + (est[s.id] ?? 0), 0) : null
+    // En cola: no se sabe cuándo empieza, así que no hay hora de fin.
+    return { waiting: null, current: null, future: total, total, finishAt: null, approx: true, basis: total != null ? "estimate" : null }
+  }
+  const stage = STAGES[cur.index].id
+  const p = job.progress ?? {}
+  const stageEst = est[stage]
+  const fromEstimate =
+    stageEst != null ? Math.max(MIN_REMAINING_S, stageEst - (cur.elapsed ?? 0)) : null
+
+  let current: number | null = null
+  let basis: Eta["basis"] = null
+  if (cur.progressMatches) {
+    const isTraining = stage === "training"
+    const done = num(isTraining ? p.step : p.done)
+    const total = num(isTraining ? p.total_steps : p.total)
+    if (done != null && total != null && total > 0) {
+      let rate: number | null = null // segundos por unidad
+      const key = progressKey(p)
+      if (isTraining && cur.elapsed != null && cur.elapsed >= 20 && done >= Math.max(20, total * 0.01)) {
+        rate = cur.elapsed / done
+      } else if (sample && key === sample.key && done - sample.done >= 5 && now - sample.at >= 10_000) {
+        rate = (now - sample.at) / 1000 / (done - sample.done)
+      }
+      if (rate != null) {
+        const sub = rate * Math.max(0, total - done)
+        current = isTraining || fromEstimate == null ? sub : Math.max(sub, fromEstimate)
+        basis = "rate"
+      }
+    }
+  }
+  if (current == null && fromEstimate != null) {
+    current = fromEstimate
+    basis = "estimate"
+  }
+  const after = STAGES.slice(cur.index + 1)
+  const future = hasEstimate ? after.reduce((a, s) => a + (est[s.id] ?? 0), 0) : after.length ? null : 0
+  const total = current != null && future != null ? current + future : null
+  return {
+    waiting: null,
+    current,
+    future,
+    total,
+    finishAt: total != null ? now + total * 1000 : null,
+    approx: basis !== "rate" || (future ?? 0) > 0,
+    basis,
+  }
+}
+
+/** «14:05», «mañana 02:15» o «lun 8 dic 10:00». */
+export function clockTime(ms: number, now = Date.now()): string {
+  const d = new Date(ms)
+  const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const diff = Math.round((day(d) - day(new Date(now))) / 86_400_000)
+  if (diff === 0) return hhmm
+  if (diff === 1) return `mañana ${hhmm}`
+  const days = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"]
+  const months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+  return `${days[d.getDay()]} ${d.getDate()} ${months[d.getMonth()]} ${hhmm}`
+}
+
+/** «Quedan ≈ 1 h 20 min · acabará hacia las 15:40», o el aviso de espera. */
+export function etaText(eta: Eta | null, now = Date.now()): string | null {
+  if (!eta) return null
+  if (eta.waiting) {
+    return `Esperando hueco en la GPU (hay tráfico de usuarios)${eta.waiting.sinceMs != null ? ` desde las ${clockTime(eta.waiting.sinceMs, now)}` : ""}`
+  }
+  if (eta.total == null) return null
+  const t = `${eta.approx ? "≈ " : ""}${formatSeconds(eta.total)}`
+  if (eta.finishAt == null) return `Tardará ${t} cuando empiece`
+  return `Quedan ${t} · acabará hacia las ${clockTime(eta.finishAt, now)}`
+}
+
+// ── Resumen del resultado en lenguaje llano ───────────────────────────────────
+
+function bySource(report: WakewordJob["report"], ...keys: string[]) {
+  return (report?.by_source ?? []).find((r) => keys.includes(r.source)) ?? null
+}
+
+const outOf100 = (fraction: number) => Math.round(fraction * 100)
+
+/** «≈1 vez cada 2 h», «≈3 veces por hora»… para unas falsas activaciones por hora. */
+export function faphPhrase(faph: number): string {
+  if (faph <= 0) return "no se disparó ni una vez por error en las horas de audio medidas"
+  if (faph >= 1) {
+    const n = Math.round(faph * 10) / 10
+    return `se dispara por error ≈${n.toLocaleString("es-ES")} ${n === 1 ? "vez" : "veces"} por hora`
+  }
+  const hours = 1 / faph
+  if (hours > 24) return "se dispara por error menos de una vez al día"
+  return `se dispara por error ≈1 vez cada ${Math.round(hours)} h`
+}
+
+/**
+ * Frases para entender el resultado sin la tabla: acierto con gente que no ha
+ * oído, falsas activaciones con conversación normal y fallos con ruido. Solo
+ * con lo que traiga el informe (lo que falte no se dice).
+ */
+export function resultSummary(report: WakewordJob["report"], cutoff: number | null = null): string[] {
+  if (!report) return []
+  const out: string[] = []
+  const clones = bySource(report, "clones_unseen", "clones")
+  const synth = bySource(report, "synthetic_unseen", "synthetic", "holdout")
+  const people = clones?.recall != null ? clones : synth?.recall != null ? synth : null
+  if (people?.recall != null) {
+    const who = people === clones ? "personas que no ha oído nunca (clones de locutores reales)" : "voces sintéticas que no ha oído nunca"
+    out.push(`Se activa con ${outOf100(people.recall)} de cada 100 ${who}.`)
+  }
+  const user = bySource(report, "user_recordings", "user")
+  if (user?.recall != null) {
+    out.push(`Con vuestras grabaciones reservadas para la prueba acierta ${outOf100(user.recall)} de cada 100${user.count ? ` (${fmtInt(user.count)} tomas)` : ""}.`)
+  }
+  const at = cutoff != null && report.roc.length ? interpolateRoc(report.roc, cutoff) : null
+  const faph = at?.faph ?? report.expected_faph
+  if (faph != null) out.push(`Con conversación normal ${faphPhrase(faph)}.`)
+  const frr = at?.frr ?? report.expected_frr
+  if (frr != null) out.push(`Con ruido de fondo fuerte y eco no responde ${outOf100(frr)} de cada 100 veces que se dice la palabra.`)
+  const near = bySource(report, "near_misses", "adversarial")
+  const nearRate = near?.false_accept ?? null
+  if (nearRate != null) {
+    out.push(
+      nearRate > 0
+        ? `Frases parecidas («casi palabras»): se cuelan ${outOf100(nearRate) || "<1"} de cada 100.`
+        : "Frases parecidas («casi palabras»): no se cuela ninguna.",
+    )
+  }
+  return out
+}
+
+// ── «Mejora el modelo con tu voz» ─────────────────────────────────────────────
+
+/** Frase comparable: sin tildes, minúsculas y solo letras/números separados por un espacio. */
+export function normalizePhrase(text: string | null | undefined): string {
+  return (text ?? "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+}
+
+type SetLike = { id: string; kind: string; language: string | null; phrase: string | null; sampleCount: number }
+
+const sameLanguage = (a: string | null, b: string) => !a || a.split("-")[0] === b.split("-")[0]
+
+/**
+ * Conjunto de tomas positivas para esta palabra: primero uno que ya use el
+ * trabajo, luego el de la misma frase e idioma con más tomas. null si no hay.
+ */
+export function matchPositiveSet<T extends SetLike>(sets: T[], job: Pick<WakewordJob, "wakeWord" | "language" | "config">): T | null {
+  const phrases = new Set([job.wakeWord, ...(job.config.phrases ?? [])].map(normalizePhrase).filter(Boolean))
+  const used = job.config.sources?.user_sets ?? []
+  const candidates = sets.filter((s) => s.kind === "positive" && sameLanguage(s.language, job.language) && phrases.has(normalizePhrase(s.phrase)))
+  const pool = sets.filter((s) => s.kind === "positive" && used.includes(s.id))
+  const ranked = [...pool, ...candidates.filter((s) => !used.includes(s.id)).sort((a, b) => b.sampleCount - a.sampleCount)]
+  return ranked[0] ?? null
+}
+
+/** Audio de la casa: el que ya usa el trabajo o uno del mismo idioma con más clips. */
+export function matchAmbientSet<T extends SetLike>(sets: T[], job: Pick<WakewordJob, "language" | "config">): T | null {
+  const used = job.config.negatives?.ambient_sets ?? []
+  const ambient = sets.filter((s) => s.kind === "ambient")
+  return ambient.find((s) => used.includes(s.id)) ??
+    ambient.filter((s) => sameLanguage(s.language, job.language)).sort((a, b) => b.sampleCount - a.sampleCount)[0] ??
+    null
+}
+
+/** «Oye cabra — mis tomas». */
+export function defaultPositiveSetName(wakeWord: string): string {
+  const w = wakeWord.trim() || "Palabra"
+  return `${w.charAt(0).toUpperCase()}${w.slice(1)} — mis tomas`
+}
+
+/** Tomas de tus grabaciones que usó el trabajo (entrenamiento + prueba), o null si aún no se sabe. */
+export function usedUserTakes(job: Pick<WakewordJob, "report">): number | null {
+  const u = job.report?.raw?.user_samples as { train?: unknown; holdout?: unknown } | undefined
+  if (!u || typeof u !== "object") return null
+  return (num(u.train) ?? 0) + (num(u.holdout) ?? 0)
+}
+
+/**
+ * Tomas nuevas que el trabajo no usó: todas las del conjunto si no estaba en
+ * el trabajo; si estaba, las que haya ahora en sus conjuntos menos las usadas.
+ * null si no se puede saber (el trabajo aún no ha repartido las tomas).
+ */
+export function newTakes(set: SetLike, sets: SetLike[], job: Pick<WakewordJob, "config" | "report">): number | null {
+  const usedSets = job.config.sources?.user_sets ?? []
+  if (!usedSets.includes(set.id)) return set.sampleCount
+  const used = usedUserTakes(job)
+  if (used == null) return null
+  const now = sets.filter((s) => usedSets.includes(s.id)).reduce((a, s) => a + s.sampleCount, 0)
+  return Math.max(0, now - used)
+}
+
+/** Cambios para POST jobs/{id}/iterate: añade el conjunto (y el audio de la casa) y reutiliza las muestras de este trabajo. */
+export function iteratePayload(
+  job: Pick<WakewordJob, "id" | "config">,
+  positiveSetId: string | null,
+  ambientSetId: string | null = null,
+): { config: Partial<WakewordConfig> & { sources?: Partial<WakewordSourcesConfig>; negatives?: Partial<WakewordConfig["negatives"]> } } {
+  const userSets = job.config.sources?.user_sets ?? []
+  const ambientSets = job.config.negatives?.ambient_sets ?? []
+  const config: Record<string, unknown> = { reuse_samples_from: job.id }
+  if (positiveSetId) config.sources = { user_sets: userSets.includes(positiveSetId) ? [...userSets] : [...userSets, positiveSetId] }
+  if (ambientSetId) config.negatives = { ambient_sets: ambientSets.includes(ambientSetId) ? [...ambientSets] : [...ambientSets, ambientSetId] }
+  return { config } as ReturnType<typeof iteratePayload>
+}
+
+/** Config completa del trabajo nuevo (como la mezcla el backend), para pedir la estimación. */
+export function iteratedConfig(job: Pick<WakewordJob, "id" | "config">, payload: ReturnType<typeof iteratePayload>): WakewordConfig {
+  return deepMerge(deepMerge(defaultConfig(), job.config ?? {}), payload.config)
 }
