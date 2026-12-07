@@ -363,6 +363,6 @@ export const wakewordApi = {
       unwrap(r, "suggestions").map(String).map((x) => x.trim()).filter(Boolean),
     ),
   /** Tiempo estimado por etapa con los ritmos medidos en esa GPU. */
-  estimate: (data: { config: WakewordConfig; gpu: number | null }) =>
+  estimate: (data: { config: Partial<WakewordConfig>; gpu: number | null; language?: string }) =>
     request<unknown>("POST", `${BASE_PATH}/estimate`, data).then(normalizeEstimate),
 }
