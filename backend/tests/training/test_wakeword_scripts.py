@@ -213,3 +213,55 @@ def test_evaluate_keeps_the_worst_cases_per_source(tmp_path, monkeypatch):
         "adversarial/adv_0.wav",
     ]
     assert report["near_misses"]["false_accept"] == round(2 / 3, 4)
+
+
+def _events(capsys) -> list[dict]:
+    return [
+        json.loads(line[3:])
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("@@ ")
+    ]
+
+
+def test_progress_carries_the_stage_subtask(capsys):
+    wt.phase("clones")
+    begin = wt.stage_tasks("clones", wt.clone_tasks({"adversarial_per_speaker": 6}, ["cabra"]))
+    begin(wt.TASK_CLONES_HOLDOUT)
+    wt.emit("progress", stage="clones", done=50, total=120)
+    # Otra etapa (o un evento que no es de progreso) no lleva la subtarea
+    wt.emit("progress", stage="training", step=10)
+    wt.emit("metric", clones={"seen": 1})
+    wt.phase("filtering")
+    wt.emit("progress", stage="clones", done=1, total=2)
+    events = _events(capsys)
+    start, progress, training, metric, _phase, after = events[1:]
+    assert start == {
+        "event": "progress",
+        "stage": "clones",
+        "done": 0,
+        "total": None,
+        "task": 2,
+        "tasks": 3,
+        "task_label": "Clones de prueba",
+    }
+    assert progress["task"] == 2 and progress["tasks"] == 3 and progress["done"] == 50
+    assert "task" not in training and "task" not in metric
+    assert "task" not in after  # la fase nueva borra la subtarea
+
+
+def test_stage_subtasks_follow_the_config():
+    job = {"piper_samples": 1000, "holdout_samples": 142, "adversarial_samples": 500}
+    assert wt.generating_tasks(job, True, ["cabra"]) == [
+        "Voces Piper",
+        "LibriTTS",
+        "Voces Piper de prueba",
+        "Casi palabras",
+    ]
+    no_piper = {"piper_samples": 0, "holdout_samples": 0, "adversarial_samples": 0}
+    assert wt.generating_tasks(no_piper, True, ["cabra"]) == ["LibriTTS"]
+    assert wt.generating_tasks(job, False, []) == ["Voces Piper", "Voces Piper de prueba"]
+    assert wt.clone_tasks({"adversarial_per_speaker": 0}, ["cabra"]) == [
+        "Clones para entrenar",
+        "Clones de prueba",
+    ]
+    assert wt.feature_tasks(False, True, True, False) == ["Casi palabras", "Habla real"]

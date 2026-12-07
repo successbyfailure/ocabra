@@ -106,6 +106,27 @@ def test_eventos_fase_progreso_curva_informe_y_error():
     assert len(job.error) == 4000
 
 
+def test_la_subtarea_no_pasa_a_la_etapa_siguiente():
+    job = WakewordJob(status="preparing", progress=None, curve=None, report=None)
+    wm.apply_event(job, {"event": "phase", "phase": "clones"})
+    wm.apply_event(
+        job,
+        {
+            "event": "progress",
+            "stage": "clones",
+            "done": 50,
+            "total": 120,
+            "task": 2,
+            "tasks": 3,
+            "task_label": "Clones de prueba",
+        },
+    )
+    assert job.progress["task"] == 2 and job.progress["task_label"] == "Clones de prueba"
+    wm.apply_event(job, {"event": "phase", "phase": "filtering"})
+    assert "task" not in job.progress and "tasks" not in job.progress
+    assert "task_label" not in job.progress and job.progress["done"] == 50
+
+
 def test_mezcla_profunda_para_iterar():
     base = {"sources": {"piper": {"count": 3000, "enabled": True}}, "target_faph": 0.5}
     merged = wm.deep_merge(base, {"sources": {"piper": {"count": 6000}}, "target_faph": 0.3})

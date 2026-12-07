@@ -52,6 +52,7 @@ import unicodedata
 import urllib.request
 import wave
 import zipfile
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -104,13 +105,83 @@ log = logging.getLogger("wakeword")
 # ── Eventos ──────────────────────────────────────────────────────────────────
 
 
+# Subtarea en curso de la etapa (``task``/``tasks``/``task_label``): se añade a
+# cada ``progress`` de esa etapa para que la UI calcule la fracción exacta de la
+# etapa, ``((task - 1) + done / total) / tasks``, y no solo la del trozo actual.
+_TASK: dict[str, Any] = {}
+
+# Subtareas de cada etapa (en orden). Textos para la UI, en castellano llano.
+TASK_PIPER = "Voces Piper"
+TASK_LIBRITTS = "LibriTTS"
+TASK_PIPER_HOLDOUT = "Voces Piper de prueba"
+TASK_PIPER_ADVERSARIAL = "Casi palabras"
+TASK_CLONES_SEEN = "Clones para entrenar"
+TASK_CLONES_HOLDOUT = "Clones de prueba"
+TASK_CLONES_ADVERSARIAL = "Casi palabras clonadas"
+TASK_FILTER = {"seen": "Muestras de entrenamiento", "holdout": "Muestras de prueba"}
+TASK_FEATURES_POSITIVE = "Positivas"
+TASK_FEATURES_ADVERSARIAL = "Casi palabras"
+TASK_FEATURES_SPEECH = "Habla real"
+TASK_FEATURES_AMBIENT = "Audio de tu casa"
+
+
 def emit(event: str, **fields: Any) -> None:
+    if event == "progress" and _TASK and fields.get("stage") == _TASK["stage"]:
+        fields = {**fields, **{k: v for k, v in _TASK.items() if k != "stage"}}
     print("@@ " + json.dumps({"event": event, **fields}, ensure_ascii=False), flush=True)
 
 
 def phase(name: str, **fields: Any) -> None:
+    _TASK.clear()
     emit("phase", phase=name, **fields)
     log.info("== %s", name)
+
+
+def stage_tasks(stage: str, labels: list[str]) -> Callable[..., None]:
+    """Las subtareas previstas de una etapa; devuelve ``begin(label, total)``,
+    que marca la subtarea en curso y emite su arranque (``done=0``: el
+    ``progress`` del trabajo se mezcla, y sin esto quedaría el ``done`` de la
+    subtarea anterior)."""
+
+    def begin(label: str, total: int | None = None) -> None:
+        _TASK.clear()
+        _TASK.update(stage=stage, task=labels.index(label) + 1, tasks=len(labels), task_label=label)
+        emit("progress", stage=stage, done=0, total=total)
+
+    return begin
+
+
+def generating_tasks(job: dict, has_generator: bool, adversarial: list[str]) -> list[str]:
+    """Subtareas de ``generating`` según la configuración (solo las activas)."""
+    tasks = []
+    if job["piper_samples"]:
+        tasks.append(TASK_PIPER)
+    if has_generator:
+        tasks.append(TASK_LIBRITTS)
+    if job["holdout_samples"]:
+        tasks.append(TASK_PIPER_HOLDOUT)
+    if adversarial and job["adversarial_samples"] and job["piper_samples"]:
+        tasks.append(TASK_PIPER_ADVERSARIAL)
+    return tasks
+
+
+def clone_tasks(job: dict, adversarial: list[str]) -> list[str]:
+    """Subtareas de ``clones``: entrenar, prueba y, si hay, casi palabras."""
+    tasks = [TASK_CLONES_SEEN, TASK_CLONES_HOLDOUT]
+    if adversarial and job["adversarial_per_speaker"]:
+        tasks.append(TASK_CLONES_ADVERSARIAL)
+    return tasks
+
+
+def feature_tasks(positive: bool, adversarial: bool, speech: bool, ambient: bool) -> list[str]:
+    """Subtareas de ``features`` que faltan por hacer (lo ya hecho no cuenta)."""
+    pairs = (
+        (positive, TASK_FEATURES_POSITIVE),
+        (adversarial, TASK_FEATURES_ADVERSARIAL),
+        (speech, TASK_FEATURES_SPEECH),
+        (ambient, TASK_FEATURES_AMBIENT),
+    )
+    return [label for wanted, label in pairs if wanted]
 
 
 # ── Utilidades ───────────────────────────────────────────────────────────────
@@ -404,6 +475,8 @@ def generate_piper(
             voice.synthesize_wav(texts[i % len(texts)], wav_file=wav, syn_config=config)
         if i % 200 == 0:
             emit("progress", stage="generating", source=prefix, done=i, total=count)
+    if count:
+        emit("progress", stage="generating", source=prefix, done=count, total=count)
 
 
 def generate_libritts(
@@ -538,13 +611,27 @@ def positive_features(
             features / name / "wakeword_mmap",
             spec.spectrogram_generator(split=split, repeat=repeat),
         )
-        emit("progress", stage="features", set=f"positive/{name}", count=counts[name])
+        emit(
+            "progress",
+            stage="features",
+            set=f"positive/{name}",
+            count=counts[name],
+            done=len(counts),
+            total=3,
+        )
     unseen = Clips(input_directory=str(holdout_dir), file_pattern="*.wav")
     spec = SpectrogramGeneration(clips=unseen, augmenter=aug, slide_frames=1, step_ms=10)
     counts["testing"] = write_mmap(
         features / "testing" / "wakeword_mmap", spec.spectrogram_generator()
     )
-    emit("progress", stage="features", set="positive/testing", count=counts["testing"])
+    emit(
+        "progress",
+        stage="features",
+        set="positive/testing",
+        count=counts["testing"],
+        done=3,
+        total=3,
+    )
     return counts
 
 
@@ -786,18 +873,26 @@ def main() -> int:
     phoneme_texts = [phonemes(language, p) for p in phrases]
     generator_texts = sorted({anglicize(t, accent) for t in phoneme_texts for accent in ("A", "B")})
     emit("metric", phonemes=phoneme_texts, generator_phonemes=generator_texts)
+    words = [w for p in phrases for w in re.findall(r"\w+", p) if len(w) > 2]
+    adversarial = sorted(set(words + list(job["adversarial_phrases"])) - set(phrases))
+    gen_tasks = [] if already else generating_tasks(job, generator is not None, adversarial)
+    begin = stage_tasks("generating", gen_tasks)
     if not already:
+        # Las llamadas con 0 muestras se mantienen: crean la carpeta, que
+        # leen las etapas siguientes.
+        if TASK_PIPER in gen_tasks:
+            begin(TASK_PIPER, job["piper_samples"])
         generate_piper(phrases, train_voices, job["piper_samples"], samples / "seen", "piper")
         if generator is not None:
+            begin(TASK_LIBRITTS, job["generator_samples"])
             generate_libritts(
                 generator_texts, generator, job["generator_samples"], samples / "seen"
             )
-        generate_piper(
-            phrases, holdout_voices, job["holdout_samples"], samples / "holdout", "hold"
-        )
-    words = [w for p in phrases for w in re.findall(r"\w+", p) if len(w) > 2]
-    adversarial = sorted(set(words + list(job["adversarial_phrases"])) - set(phrases))
-    if adversarial and job["adversarial_samples"] and not already and job["piper_samples"]:
+        if TASK_PIPER_HOLDOUT in gen_tasks:
+            begin(TASK_PIPER_HOLDOUT, job["holdout_samples"])
+        generate_piper(phrases, holdout_voices, job["holdout_samples"], samples / "holdout", "hold")
+    if TASK_PIPER_ADVERSARIAL in gen_tasks:
+        begin(TASK_PIPER_ADVERSARIAL, job["adversarial_samples"])
         generate_piper(
             adversarial, voices, job["adversarial_samples"], samples / "adversarial", "adv"
         )
@@ -805,22 +900,27 @@ def main() -> int:
     if not already:
         from wakeword_voices import Api, generate_clones, place_user_samples, split_speakers
 
-        api = Api() if (clones or job["stt_filter"]) else None
+        api = Api(emit=emit) if (clones or job["stt_filter"]) else None
         if clones and api is not None:
             phase("clones")
+            begin = stage_tasks("clones", clone_tasks(job, adversarial))
             train_refs, holdout_refs = split_speakers(
                 refs, float(clones.get("holdout_share", 0.15))
             )
             engines = list(clones["engines"])
             per = int(clones.get("per_speaker", 20))
+            begin(TASK_CLONES_SEEN)
             counts = {
                 "seen": generate_clones(api, CACHE, train_refs, engines, phrases, per,
                                         language, samples / "seen", "", emit, "clones"),
-                "holdout": generate_clones(api, CACHE, holdout_refs, engines, phrases,
-                                           max(3, per // 4), language, samples / "holdout",
-                                           "", emit, "clones"),
             }  # fmt: skip
+            begin(TASK_CLONES_HOLDOUT)
+            counts["holdout"] = generate_clones(
+                api, CACHE, holdout_refs, engines, phrases, max(3, per // 4), language,
+                samples / "holdout", "", emit, "clones",
+            )  # fmt: skip
             if adversarial and job["adversarial_per_speaker"]:
+                begin(TASK_CLONES_ADVERSARIAL)
                 counts["adversarial"] = generate_clones(
                     api, CACHE, train_refs, engines[:1], adversarial,
                     job["adversarial_per_speaker"], language, samples / "adversarial",
@@ -838,10 +938,14 @@ def main() -> int:
 
             phase("filtering")
             generated = ("piper_", "gen_", "hold_", "qw-", "cb-")
-            filtered = {
-                split: stt_filter(api, samples / split, phrases, language, generated, emit)
-                for split in ("seen", "holdout")
-            }
+            splits = ("seen", "holdout")
+            begin = stage_tasks("filtering", [TASK_FILTER[split] for split in splits])
+            filtered = {}
+            for split in splits:
+                begin(TASK_FILTER[split])
+                filtered[split] = stt_filter(
+                    api, samples / split, phrases, language, generated, emit
+                )
             emit("metric", stt_filter=filtered)
         mark_done(samples)
     elif (samples / REPLACE_USER).exists():
@@ -861,7 +965,22 @@ def main() -> int:
     features = work / "features"
     aug = augmenter(rirs, backgrounds)
     feature_list = []
+    use_adversarial = bool(adversarial and job["adversarial_samples"])
+    real = features / f"speech_{language}"
+    home = features / "ambient_user"
+    ambient_files = sorted((samples / "ambient").glob("*/*.wav"))
+    ambient_cut = len(ambient_files) * 7 // 10 if len(ambient_files) > 1 else 0
+    begin = stage_tasks(
+        "features",
+        feature_tasks(
+            not is_done(features / "positive"),
+            use_adversarial and not is_done(features / "adversarial"),
+            bool(speech) and not is_done(real),
+            bool(ambient_files) and not is_done(home),
+        ),
+    )
     if not is_done(features / "positive"):
+        begin(TASK_FEATURES_POSITIVE, 3)
         counts = positive_features(
             samples / "seen", samples / "holdout", aug, features / "positive"
         )
@@ -877,11 +996,13 @@ def main() -> int:
             "type": "mmap",
         }
     )
-    if adversarial and job["adversarial_samples"]:
+    if use_adversarial:
         if not is_done(features / "adversarial"):
+            begin(TASK_FEATURES_ADVERSARIAL, 1)
             n = negative_features_from_audio(
                 samples / "adversarial", aug, features / "adversarial" / "training" / "adv_mmap"
             )
+            emit("progress", stage="features", set="adversarial", done=1, total=1)
             emit("metric", adversarial_features=n)
             mark_done(features / "adversarial")
         feature_list.append(
@@ -895,13 +1016,14 @@ def main() -> int:
             }
         )
     if speech:
-        real = features / f"speech_{language}"
         if not is_done(real):
+            begin(TASK_FEATURES_SPEECH, 2)
             n_train = negative_features_from_audio(
                 speech["dev"],
                 augmenter(rirs, backgrounds, None),
                 real / "training" / f"mls_{language}_dev_mmap",
             )
+            emit("progress", stage="features", set=f"speech/{language}", done=1, total=2)
             # Sin aumentado: es la medida de falsas activaciones con habla real.
             n_val = negative_features_from_audio(
                 speech["test"], None, real / "validation_ambient" / f"mls_{language}_test_mmap"
@@ -909,6 +1031,7 @@ def main() -> int:
             shutil.copytree(
                 real / "validation_ambient", real / "testing_ambient", dirs_exist_ok=True
             )
+            emit("progress", stage="features", set=f"speech/{language}", done=2, total=2)
             emit("metric", real_speech_features={"training": n_train, "ambient": n_val})
             mark_done(real)
         feature_list.append(
@@ -921,14 +1044,13 @@ def main() -> int:
                 "type": "mmap",
             }
         )
-    ambient_files = sorted((samples / "ambient").glob("*/*.wav"))
     if ambient_files:
         # Audio de la casa del usuario: lo que más se parece a donde va a
         # escuchar. Una parte entrena como negativo y el resto mide las
         # falsas activaciones (si solo hay un fichero, solo mide).
-        home = features / "ambient_user"
         if not is_done(home):
-            cut = len(ambient_files) * 7 // 10 if len(ambient_files) > 1 else 0
+            cut = ambient_cut
+            begin(TASK_FEATURES_AMBIENT, 2 if cut else 1)
             for split, files in (("train", ambient_files[:cut]), ("test", ambient_files[cut:])):
                 staging = work / "samples" / f"_ambient_{split}"
                 staging.mkdir(parents=True, exist_ok=True)
@@ -940,10 +1062,13 @@ def main() -> int:
                 negative_features_from_audio(
                     work / "samples" / "_ambient_train", None, home / "training" / "home_mmap"
                 )
+                emit("progress", stage="features", set="ambient", done=1, total=2)
             negative_features_from_audio(
                 work / "samples" / "_ambient_test", None,
                 home / "validation_ambient" / "home_mmap",
             )  # fmt: skip
+            emit("progress", stage="features", set="ambient", done=2 if cut else 1,
+                 total=2 if cut else 1)  # fmt: skip
             shutil.copytree(
                 home / "validation_ambient", home / "testing_ambient", dirs_exist_ok=True
             )

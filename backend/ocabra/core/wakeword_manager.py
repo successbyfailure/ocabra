@@ -275,6 +275,11 @@ def apply_event(job: WakewordJob, event: dict[str, Any]) -> None:
     kind = event.get("event")
     if kind == "phase":
         job.phase = str(event.get("phase") or "") or job.phase
+        # La subtarea es de la etapa anterior: que no se arrastre a la nueva.
+        if job.progress and "task" in job.progress:
+            job.progress = {
+                k: v for k, v in job.progress.items() if k not in ("task", "tasks", "task_label")
+            }
         if event.get("total_steps"):
             job.progress = {**(job.progress or {}), "total_steps": event["total_steps"]}
     elif kind == "progress":
