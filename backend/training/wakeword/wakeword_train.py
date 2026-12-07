@@ -344,6 +344,27 @@ def anglicize(ipa: str, accent: str) -> str:
     return text + "."
 
 
+def _quiet_onnxruntime() -> None:
+    """Piper crea sus sesiones de onnxruntime sin fijar hilos y onnxruntime
+    intenta atarlos a CPUs que el contenedor no tiene: cientos de líneas
+    «[E:onnxruntime] pthread_setaffinity_np failed» que parecen errores y no lo
+    son (06/12). Con el número de hilos explícito no lo intenta."""
+    import onnxruntime as ort
+
+    if getattr(ort, "_ocabra_quiet", False):
+        return
+    original = ort.SessionOptions
+
+    def options() -> Any:
+        opts = original()
+        opts.intra_op_num_threads = max(1, (os.cpu_count() or 2) // 2)
+        opts.inter_op_num_threads = 1
+        return opts
+
+    ort.SessionOptions = options  # type: ignore[assignment]
+    ort._ocabra_quiet = True  # type: ignore[attr-defined]
+
+
 def generate_piper(
     texts: list[str], voices: list[Path], count: int, folder: Path, prefix: str
 ) -> None:
@@ -351,6 +372,7 @@ def generate_piper(
     from piper import PiperVoice, SynthesisConfig
 
     folder.mkdir(parents=True, exist_ok=True)
+    _quiet_onnxruntime()
     loaded = [PiperVoice.load(str(v)) for v in voices]
     rng = random.Random(f"{prefix}{count}")
     for i in range(count):
