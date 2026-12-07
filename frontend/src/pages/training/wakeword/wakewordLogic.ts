@@ -384,9 +384,9 @@ export function wakewordCompareRows(jobs: WakewordJob[]): [string, string[]][] {
     ["Palabra", jobs.map((j) => `«${j.wakeWord}»`)],
     ["Pasos", jobs.map((j) => (j.config.train?.steps ? j.config.train.steps.toLocaleString() : "—"))],
     ["Umbral servido", jobs.map((j) => manifestCutoff(j.report)?.toFixed(2) ?? "—")],
-    ["FA/h esperadas", jobs.map((j) => (j.report?.expected_faph != null ? j.report.expected_faph.toFixed(2) : "—"))],
-    ["Rechazos esperados", jobs.map((j) => fmtPct(j.report?.expected_frr))],
-    ["Meta FA/h", jobs.map((j) => (j.config.target_faph != null ? String(j.config.target_faph) : "—"))],
+    ["Falsas activaciones por hora", jobs.map((j) => (j.report?.expected_faph != null ? j.report.expected_faph.toFixed(2) : "—"))],
+    ["Rechazos (con ruido y eco)", jobs.map((j) => fmtPct(j.report?.expected_frr))],
+    ["Meta de falsas activaciones por hora", jobs.map((j) => (j.config.target_faph != null ? String(j.config.target_faph) : "—"))],
   ]
   // Una fila por fuente (unión de las de todos los trabajos, con la etiqueta común).
   const labels: string[] = []

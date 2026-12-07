@@ -317,7 +317,7 @@ describe("palabras de activación: funciones nuevas", () => {
     const b = normalizeJob({ id: "b", wake_word: "x", report: { probability_cutoff: 0.95, served_cutoff: 0.92, expected_faph: 0.2, by_source: { user_recordings: { recall: 0.9 } } } })
     const rows = Object.fromEntries(wakewordCompareRows([a, b]))
     expect(rows["Umbral servido"]).toEqual(["0.90", "0.92"])
-    expect(rows["FA/h esperadas"]).toEqual(["0.40", "0.20"])
+    expect(rows["Falsas activaciones por hora"]).toEqual(["0.40", "0.20"])
     expect(rows["Acierto · Tus grabaciones"]).toHaveLength(2)
     expect(rows["Casi palabras que se cuelan"][1]).toBe("—")
   })

@@ -18,7 +18,7 @@ export const KNOWN_SERIES: Record<string, { name: string; color: string; axis: "
   loss: { name: "loss", color: "#60a5fa", axis: "left" },
   eval_loss: { name: "loss (eval)", color: "#f59e0b", axis: "left" },
   recall: { name: "acierto", color: "#34d399", axis: "right" },
-  ambient_faph: { name: "FA/h", color: "#f87171", axis: "right" },
+  ambient_faph: { name: "falsas activaciones/h", color: "#f87171", axis: "right" },
 }
 
 const EXTRA = ["#a78bfa", "#2dd4bf", "#fb923c"]

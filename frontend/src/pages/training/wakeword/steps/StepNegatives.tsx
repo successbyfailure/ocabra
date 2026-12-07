@@ -14,7 +14,7 @@ export function StepNegatives({ state, setConfig, resources }: StepProps) {
           </Toggle>
           <Toggle checked={cfg.negatives.speech_language} onChange={(speech_language) => setConfig((c) => ({ ...c, negatives: { ...c.negatives, speech_language } }))}>
             <span className="font-medium">Habla en {languageLabel(state.language).toLowerCase()}</span>
-            <span className="block text-xs text-muted-foreground">Frases reales del idioma que no deben activarlo; también sirven para medir FA/h.</span>
+            <span className="block text-xs text-muted-foreground">Frases reales del idioma que no deben activarlo; también sirven para medir las falsas activaciones por hora.</span>
           </Toggle>
           <p className="text-xs text-muted-foreground">
             Audio de la casa seleccionado: {cfg.negatives.ambient_sets.length} conjunto{cfg.negatives.ambient_sets.length === 1 ? "" : "s"} ·

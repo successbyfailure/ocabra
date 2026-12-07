@@ -14,7 +14,7 @@ import { ConfirmAction } from "../common/ConfirmAction"
 import { clearDraft } from "../common/draft"
 import { WIZARD_STEPS } from "./wakewordLogic"
 import { languageLabel } from "./wakewordFormat"
-import { STAGES, stageIndex, stageProgressPct, wakewordCompareRows } from "./wakewordLogic"
+import { PHASES, STAGES, phaseOfStage, stageIndex, stageProgressPct, wakewordCompareRows } from "./wakewordLogic"
 
 /** El api responde 403 ``zero_data_mode`` en nodos que no guardan nada. */
 export function isZeroDataError(e: unknown): boolean {
@@ -181,7 +181,7 @@ export function WakewordTab({
                     title: `«${job.wakeWord}»`,
                     status: job.status,
                     waiting: isActive(job.status) && !!job.progress?.waiting,
-                    subtitle: `${languageLabel(job.language)}${job.name ? ` · ${job.name}` : ""}${isActive(job.status) && stage >= 0 ? ` · ${STAGES[stage].label}` : ""}`,
+                    subtitle: `${languageLabel(job.language)}${job.name ? ` · ${job.name}` : ""}${isActive(job.status) && stage >= 0 ? ` · ${PHASES[phaseOfStage(STAGES[stage].id)]?.label ?? STAGES[stage].label}` : ""}`,
                     meta: job.createdAt ? new Date(job.createdAt).toLocaleDateString() : "",
                     progress: overallProgress(job),
                   }}

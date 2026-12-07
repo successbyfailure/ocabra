@@ -154,7 +154,7 @@ export function StepVoices({ state, setSources, resources, userSamples }: StepPr
           <span className="text-muted-foreground">
             {" "}(Piper {estimate.piper.toLocaleString()} · LibriTTS {estimate.libritts.toLocaleString()} · clones{" "}
             {estimate.clones.toLocaleString()} · tuyas {estimate.user.toLocaleString()})
-            {cfg.stt_filter ? "; el filtro STT descartará las ininteligibles (~25 % de Piper/LibriTTS)" : ""}
+            {cfg.stt_filter ? "; el filtro de inteligibilidad (reconocedor de voz) descartará las que no se entienden (~25 % de Piper/LibriTTS)" : ""}
           </span>
         </p>
       </div>

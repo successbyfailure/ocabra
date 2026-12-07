@@ -211,7 +211,7 @@ export function StepTrain(props: StepProps & { userSamples: number; baseJob: Wak
             <dt className="text-muted-foreground">Entrenamiento</dt>
             <dd>
               {PRESETS.find((p) => p.id === cfg.train.preset)?.label} ({(PRESETS.find((p) => p.id === cfg.train.preset)?.steps ?? 0).toLocaleString()} pasos) ·
-              meta {cfg.target_faph}/h · filtro STT {cfg.stt_filter ? "sí" : "no"}
+              meta {cfg.target_faph} falsas activaciones por hora · filtro de inteligibilidad {cfg.stt_filter ? "sí" : "no"}
             </dd>
             <dt className="text-muted-foreground">Total</dt>
             <dd>
