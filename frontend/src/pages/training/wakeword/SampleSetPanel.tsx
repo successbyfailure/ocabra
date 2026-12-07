@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { Lightbulb, Loader2, Plus, Trash2, Upload, Users } from "lucide-react"
+import { Loader2, Plus, Trash2, Upload, Users } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { ConfirmDialog } from "@/components/common/ConfirmDialog"
 import type { WakewordSampleFile, WakewordSampleKind, WakewordSampleSet } from "@/types/wakeword"
+import { ConfirmAction } from "../common/ConfirmAction"
+import { GuidedRecorder } from "./GuidedRecorder"
 import { SampleRecorder } from "./SampleRecorder"
 
 const ACCEPT = ".wav,.mp3,.ogg,.webm,.zip,audio/*,application/zip"
@@ -163,7 +165,7 @@ export function SampleSetPanel({
         <div className="space-y-3 rounded-lg border border-border p-3">
           <div className="flex flex-wrap items-end gap-3">
             <div>
-              <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor={`spk-${kind}`}>Quién graba</label>
+              <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor={`spk-${kind}`}>{kind === "positive" ? "Quién graba" : "Dónde o quién (opcional)"}</label>
               <input id={`spk-${kind}`} className={input} value={speaker} onChange={(e) => setSpeaker(e.target.value)} placeholder="Nombre (opcional)" />
             </div>
             {kind === "positive" && (
@@ -173,16 +175,10 @@ export function SampleSetPanel({
             )}
           </div>
 
-          <SampleRecorder
-            mode={kind === "positive" ? "take" : "long"}
-            disabled={uploading}
-            onRecorded={(blob, filename) => upload([blob], filename)}
-          />
-          {kind === "positive" && (
-            <p className="flex items-start justify-center gap-1.5 text-center text-xs text-muted-foreground">
-              <Lightbulb size={13} className="mt-0.5 shrink-0 text-amber-300" />
-              Muévete por la habitación, cambia de distancia y de tono (normal, bajito, con prisa…) entre toma y toma.
-            </p>
+          {kind === "positive" ? (
+            <GuidedRecorder speaker={speaker} files={files} disabled={uploading} upload={(blob, filename) => upload([blob], filename)} />
+          ) : (
+            <SampleRecorder mode="long" disabled={uploading} onRecorded={(blob, filename) => upload([blob], filename)} />
           )}
 
           <label
@@ -232,9 +228,16 @@ export function SampleSetPanel({
                   <span className="flex-1 truncate font-mono text-muted-foreground">{f.name}</span>
                   {f.speaker && <span className="text-muted-foreground">{f.speaker}</span>}
                   {f.seconds != null && <span className="text-muted-foreground">{f.seconds.toFixed(1)} s</span>}
-                  <button type="button" onClick={() => void removeFile(f.name)} className="rounded p-1 text-muted-foreground hover:bg-muted" aria-label={`Borrar ${f.name}`}>
+                  <ConfirmAction
+                    ariaLabel={`Borrar ${f.name}`}
+                    title="Borrar la toma"
+                    description={`Se borra «${f.name}» del servidor. No se puede deshacer.`}
+                    confirmLabel="Borrar"
+                    onConfirm={() => removeFile(f.name)}
+                    className="rounded p-1 text-muted-foreground hover:bg-muted"
+                  >
                     <Trash2 size={12} />
-                  </button>
+                  </ConfirmAction>
                 </div>
               ))}
             </div>

@@ -88,3 +88,14 @@ export function countTakes(takes: { speaker: string; prompt: string }[]): Record
   }
   return out
 }
+
+/** Nombre de fichero de una toma guiada: lleva la indicación para poder contarla después. */
+export function guidedFilename(promptId: string, ext: string, now = Date.now()): string {
+  return `toma-${promptId}-${now}.${ext}`
+}
+
+/** Indicación de una toma a partir de su nombre (``toma-lejos-123.webm`` → «lejos»), o null. */
+export function promptFromFilename(name: string): string | null {
+  const m = name.match(/^toma-([a-z]+)-\d+/)
+  return m && GUIDED_PROMPTS.some((p) => p.id === m[1]) ? m[1] : null
+}

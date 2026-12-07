@@ -9,7 +9,10 @@ import { EMPTY_FILTER, JobFilters, JobRow, filterJobs, type JobFilterState } fro
 import { isActive } from "../common/StatusBadge"
 import { MAX_COMPARE, toggleCompare } from "../common/urlState"
 import { WakewordJobDetail } from "./WakewordJobDetail"
-import { WakewordWizard } from "./WakewordWizard"
+import { WIZARD_DRAFT_KEY, WakewordWizard, readWizardDraft } from "./WakewordWizard"
+import { ConfirmAction } from "../common/ConfirmAction"
+import { clearDraft } from "../common/draft"
+import { WIZARD_STEPS } from "./wakewordLogic"
 import { languageLabel } from "./wakewordFormat"
 import { STAGES, stageIndex, stageProgressPct, wakewordCompareRows } from "./wakewordLogic"
 
@@ -52,6 +55,11 @@ export function WakewordTab({
 }) {
   const [filter, setFilter] = useState<JobFilterState>(EMPTY_FILTER)
   const [compareMode, setCompareMode] = useState(compare.length > 0)
+  const [draft, setDraft] = useState(() => readWizardDraft())
+  // Al volver del asistente puede haber (o no) un borrador nuevo.
+  useEffect(() => {
+    if (!wizard) setDraft(readWizardDraft())
+  }, [wizard])
 
   const kinds = useMemo(
     () => [...new Set(jobs.map((j) => j.language))].sort().map((code) => ({ value: code, label: languageLabel(code) })),
@@ -127,6 +135,30 @@ export function WakewordTab({
           </button>
         </div>
       </div>
+      {draft && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/40 bg-primary/5 px-3 py-2 text-sm" data-testid="ww-draft">
+          <span>
+            Tienes un borrador sin lanzar{draft.state.wakeWord ? ` de «${draft.state.wakeWord}»` : ""}
+            {draft.base !== "new" ? " (mejora de otro trabajo)" : ""} en el paso «{WIZARD_STEPS[draft.step] ?? ""}».
+          </span>
+          <span className="flex gap-2">
+            <button type="button" onClick={() => onWizard(draft.base)} className="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground">
+              Continuar
+            </button>
+            <ConfirmAction
+              title="Descartar el borrador"
+              description="Se pierde la configuración del asistente que no llegaste a lanzar. Tus grabaciones subidas no se borran."
+              confirmLabel="Descartar"
+              onConfirm={() => {
+                clearDraft(WIZARD_DRAFT_KEY)
+                setDraft(null)
+              }}
+            >
+              Descartar
+            </ConfirmAction>
+          </span>
+        </div>
+      )}
       {jobs.length === 0 ? (
         <EmptyState
           icon={<AudioLines size={18} />}
