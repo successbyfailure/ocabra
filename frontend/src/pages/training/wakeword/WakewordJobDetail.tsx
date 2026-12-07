@@ -25,6 +25,7 @@ import {
   stageIndex,
   stageProgressPct,
   waitingNotice,
+  sttFilterRows,
 } from "./wakewordLogic"
 
 export { sourceLabel }
@@ -90,6 +91,7 @@ export function WakewordJobDetail({
   }, [summary.id, summary.status])
 
   const report = job.report
+  const sttRows = useMemo(() => sttFilterRows(report?.raw), [report])
   const roc = useMemo(() => report?.roc ?? [], [report])
   const [lo, hi] = cutoffRange(roc)
   const served = manifestCutoff(report)
@@ -279,6 +281,43 @@ export function WakewordJobDetail({
             ))}
           </tbody>
         </table>
+      )}
+
+      {sttRows.length > 0 && (
+        <details className="rounded-md border border-border p-3 text-xs">
+          <summary className="cursor-pointer text-muted-foreground">
+            Filtro de inteligibilidad (STT): qué muestras se entendieron
+            {sttRows.some((r) => r.warn) && <span className="ml-2 text-amber-300">· una fuente perdió la mayoría</span>}
+          </summary>
+          <table className="mt-2 w-full">
+            <thead className="text-left text-muted-foreground">
+              <tr>
+                <th className="py-1">Fuente</th>
+                <th className="py-1">Aceptadas</th>
+                <th className="py-1">Descartadas</th>
+                <th className="py-1">Aceptado</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sttRows.map((r) => (
+                <tr key={r.source} className="border-t border-border">
+                  <td className="py-1">{r.label}</td>
+                  <td className="py-1">{r.kept}</td>
+                  <td className="py-1">{r.rejected}</td>
+                  <td className={`py-1 ${r.warn ? "text-amber-300" : ""}`}>{pct(r.keptShare, 0)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {sttRows.some((r) => r.warn) && (
+            <p className="mt-2 flex items-start gap-1.5 text-amber-300">
+              <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+              Esa fuente no sabe pronunciar bien la palabra (el STT oía otra cosa): se descartaron esas muestras para
+              no enseñar al modelo una palabra equivocada. Si son la mayoría, desactívala o añade una variante escrita
+              como se pronuncia.
+            </p>
+          )}
+        </details>
       )}
 
       {job.status === "completed" && (

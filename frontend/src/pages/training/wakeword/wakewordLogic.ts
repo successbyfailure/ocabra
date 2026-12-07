@@ -402,3 +402,47 @@ export function wakewordCompareRows(jobs: WakewordJob[]): [string, string[]][] {
   }
   return rows
 }
+
+export interface SttFilterRow {
+  source: string
+  label: string
+  kept: number
+  rejected: number
+  /** Fracción aceptada (0–1). */
+  keptShare: number
+  /** La mayoría no se entendió: esa fuente no sabe decir la palabra. */
+  warn: boolean
+}
+
+const STT_SOURCES: Record<string, { key: string; label: string }> = {
+  piper: { key: "piper", label: "Voces Piper" },
+  hold: { key: "piper", label: "Voces Piper" },
+  gen: { key: "gen", label: "LibriTTS (inglés adaptado)" },
+  qw: { key: "qw", label: "Locutores clonados (Qwen3-TTS)" },
+  cb: { key: "cb", label: "Locutores clonados (Chatterbox)" },
+}
+
+/** Lo que aceptó y descartó el filtro STT por fuente (entrenamiento + prueba).
+ *  Avisa cuando una fuente pierde la mayoría: p. ej. Piper no sabe decir
+ *  «glados» y suena a «helados» (07/12). */
+export function sttFilterRows(raw: Record<string, unknown> | null | undefined): SttFilterRow[] {
+  const filter = raw && typeof raw.stt_filter === "object" ? (raw.stt_filter as Record<string, unknown>) : null
+  if (!filter) return []
+  const acc = new Map<string, { label: string; kept: number; rejected: number }>()
+  for (const split of Object.values(filter)) {
+    if (!split || typeof split !== "object") continue
+    for (const [source, value] of Object.entries(split as Record<string, unknown>)) {
+      const v = (value ?? {}) as { kept?: number; rejected?: number }
+      const meta = STT_SOURCES[source] ?? { key: source, label: source }
+      const row = acc.get(meta.key) ?? { label: meta.label, kept: 0, rejected: 0 }
+      row.kept += Number(v.kept) || 0
+      row.rejected += Number(v.rejected) || 0
+      acc.set(meta.key, row)
+    }
+  }
+  return [...acc.entries()].map(([source, r]) => {
+    const total = r.kept + r.rejected
+    const keptShare = total ? r.kept / total : 0
+    return { source, ...r, keptShare, warn: total >= 20 && keptShare < 0.4 }
+  })
+}

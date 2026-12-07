@@ -332,3 +332,21 @@ describe("palabras de activación: funciones nuevas", () => {
     expect(mergeSuggestions(["oye cobra"], ["Oye Cobra", "hoy cabra", "oye cabra", " "], "oye cabra")).toEqual(["oye cobra", "hoy cabra"])
   })
 })
+
+describe("filtro STT por fuente", () => {
+  it("suma entrenamiento y prueba y avisa si una fuente pierde la mayoría", async () => {
+    const { sttFilterRows } = await import("@/pages/training/wakeword/wakewordLogic")
+    const rows = sttFilterRows({
+      stt_filter: {
+        seen: { piper: { kept: 635, rejected: 2365 }, qw: { kept: 979, rejected: 331 } },
+        holdout: { hold: { kept: 0, rejected: 400 }, qw: { kept: 54, rejected: 18 } },
+      },
+    })
+    const piper = rows.find((r) => r.source === "piper")!
+    expect(piper.kept).toBe(635)
+    expect(piper.rejected).toBe(2765)
+    expect(piper.warn).toBe(true)
+    expect(rows.find((r) => r.source === "qw")!.warn).toBe(false)
+    expect(sttFilterRows(null)).toEqual([])
+  })
+})
