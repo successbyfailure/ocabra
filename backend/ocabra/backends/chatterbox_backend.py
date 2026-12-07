@@ -65,8 +65,12 @@ CHATTERBOX_LANGUAGES = [
     "mt",
 ]
 
+# Multilingüe: pico medido 3,5 GB en la 3060 (07/12); antes caía en los 8 GB
+# genéricos y una petición «de fondo» no cabía en la VRAM libre.
 KNOWN_VRAM_MB: dict[str, int] = {
     "chatterbox-turbo": 4096,
+    "multilingual": 4608,
+    "mtl": 4608,
 }
 
 FORMAT_CONTENT_TYPES: dict[str, str] = {

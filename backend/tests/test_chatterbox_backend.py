@@ -86,9 +86,9 @@ async def test_chatterbox_vram_turbo():
 @pytest.mark.asyncio
 async def test_chatterbox_vram_full():
     backend = ChatterboxBackend()
-    # A generic "chatterbox" model without "turbo" should return 8192
-    vram = await backend.get_vram_estimate_mb("ResembleAI/chatterbox-multilingual")
-    assert vram == 8192
+    # El inglés sin «turbo» sigue en 8192; el multilingüe, medido (3,5 GB), 4608.
+    assert await backend.get_vram_estimate_mb("ResembleAI/chatterbox") == 8192
+    assert await backend.get_vram_estimate_mb("ResembleAI/chatterbox-multilingual") == 4608
 
 
 # ── Voice mapping ────────────────────────────────────────────────

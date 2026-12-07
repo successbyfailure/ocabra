@@ -54,8 +54,10 @@ VOICE_MAPPINGS: dict[str, dict[str, str]] = {
     },
 }
 
+# Qwen3-TTS 1.7B Base: pico medido 4,3 GB en la 3060 clonando en lotes de 4
+# (07/12); antes 8 GB, y una petición «de fondo» no cabía en la VRAM libre.
 KNOWN_VRAM_MB = {
-    "qwen3-tts": 8192,
+    "qwen3-tts": 5120,
     "kokoro-82m": 1024,
     "kokoro": 1024,
     "bark": 6144,

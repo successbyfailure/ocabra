@@ -47,7 +47,7 @@ async def test_tts_capabilities_and_vram_lookup():
     assert caps.tts is True
 
     vram = await backend.get_vram_estimate_mb("Qwen/Qwen3-TTS")
-    assert vram == 8192
+    assert vram == 5120  # pico medido 4,3 GB (1.7B Base, 07/12)
 
 
 def test_tts_voice_mapping_has_all_openai_voices_for_each_family():

@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.1 — 2026-12-07
+
+- **TTS:** las estimaciones de VRAM de Qwen3-TTS 1.7B (8 → 5 GB) y Chatterbox
+  multilingüe (8 → 4,5 GB) se ajustan a lo medido. Antes reservaban casi el
+  doble de lo que ocupan, así que expulsaban otros modelos sin necesidad y
+  las peticiones de fondo podían esperar indefinidamente aunque hubiera sitio.
+
 ## 0.186.0 — 2026-12-07
 
 - **Palabras de activación, endpoints nuevos:**

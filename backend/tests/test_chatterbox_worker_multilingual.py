@@ -37,3 +37,18 @@ def test_short_reference_is_repeated_for_turbo(tmp_path):
     long = tmp_path / "long.wav"
     sf.write(long, np.zeros(16000 * 6, dtype="float32"), 16000)
     assert _repeat_to_min_duration(str(long), 5.0) == str(long)
+
+
+def test_vram_estimates_match_measured_usage():
+    """Estimaciones medidas el 07/12: con 8 GB las peticiones de fondo no
+    cabían en la VRAM libre de la 3060."""
+    import asyncio
+
+    from ocabra.backends.chatterbox_backend import ChatterboxBackend
+    from ocabra.backends.tts_backend import TTSBackend
+
+    cb = ChatterboxBackend.__new__(ChatterboxBackend)
+    tts = TTSBackend.__new__(TTSBackend)
+    assert asyncio.run(cb.get_vram_estimate_mb("ResembleAI/chatterbox-multilingual")) == 4608
+    assert asyncio.run(cb.get_vram_estimate_mb("ResembleAI/chatterbox-turbo")) == 4096
+    assert asyncio.run(tts.get_vram_estimate_mb("Qwen/Qwen3-TTS-12Hz-1.7B-Base")) == 5120
