@@ -482,12 +482,83 @@ def test_begin_request_keeps_the_background_class_of_the_key():
         return "r1"
 
     mm.try_begin_request = fake_try
-    bg = SimpleNamespace(user_id="u", username="x", api_key_name="k", request_class="background",
-                         is_anonymous=False)
+    bg = SimpleNamespace(
+        user_id="u", username="x", api_key_name="k", request_class="background", is_anonymous=False
+    )
     mm.begin_request("whisper/x", user=bg)
     assert seen["request_class"] == "background"
-    mm.begin_request("whisper/x", user=SimpleNamespace(user_id="u", username="x", api_key_name=None,
-                                                       request_class="interactive", is_anonymous=False))
+    mm.begin_request(
+        "whisper/x",
+        user=SimpleNamespace(
+            user_id="u",
+            username="x",
+            api_key_name=None,
+            request_class="interactive",
+            is_anonymous=False,
+        ),
+    )
     assert seen["request_class"] == "interactive"
     mm.begin_request("whisper/x", user=None)
     assert seen["request_class"] == "interactive"
+
+
+# ── Desalojo de los modelos que solo usa el tráfico de fondo ─────────────────
+
+
+def _room_mm(fits_after: int):
+    """ModelManager cuyo planificador da hueco tras ``fits_after`` descargas."""
+    from ocabra.core.model_manager import ModelState, ModelStatus
+
+    mm = _make_mm()
+    unloaded: list[str] = []
+
+    async def fake_unload(model_id, reason="manual"):
+        unloaded.append(model_id)
+        mm._states[model_id].status = ModelStatus.UNLOADED
+
+    async def picker(vram, allowed):
+        return 0 if len(unloaded) >= fits_after else None
+
+    mm.unload = fake_unload
+    mm._gpu_scheduler = SimpleNamespace(pick_background_gpu=picker)
+    target = ModelState(model_id="mock/qwen-tts", display_name="q", backend_type="mock")
+    mm._states[target.model_id] = target
+    return mm, target, unloaded
+
+
+@pytest.mark.asyncio
+async def test_la_carga_de_fondo_quita_el_motor_que_solo_usaba_ella():
+    from datetime import UTC, datetime, timedelta
+
+    mm, target, unloaded = _room_mm(fits_after=1)
+    old = datetime.now(UTC) - timedelta(minutes=2)
+    _add_loaded_model(mm, "mock/chatterbox", last_request_at=old)
+    _add_loaded_model(mm, "mock/otro-de-fondo", last_request_at=datetime.now(UTC))
+    _add_loaded_model(mm, "mock/whisper", last_request_at=old - timedelta(hours=1))
+    mm._background_only.update({"mock/chatterbox", "mock/otro-de-fondo"})
+    assert await mm._make_room_for_background(target) == ["mock/chatterbox"]
+    # whisper no lo cargó una petición de fondo: ni se mira
+    assert unloaded == ["mock/chatterbox"]
+
+
+@pytest.mark.asyncio
+async def test_nunca_quita_uno_que_ha_tocado_un_usuario_o_que_esta_en_uso():
+    mm, target, unloaded = _room_mm(fits_after=99)
+    _add_loaded_model(mm, "mock/chatterbox")
+    _add_loaded_model(mm, "mock/ocupado", in_flight=1)
+    mm._background_only.update({"mock/chatterbox", "mock/ocupado"})
+    # Una petición interactiva sobre chatterbox lo saca del conjunto para siempre
+    request_id = mm.try_begin_request("mock/chatterbox", 0, request_class="interactive")
+    mm.end_request("mock/chatterbox", request_id)
+    assert await mm._make_room_for_background(target) == []
+    assert unloaded == []
+
+
+@pytest.mark.asyncio
+async def test_una_peticion_de_fondo_no_lo_saca_del_conjunto():
+    mm, _target, _unloaded = _room_mm(fits_after=0)
+    _add_loaded_model(mm, "mock/chatterbox")
+    mm._background_only.add("mock/chatterbox")
+    request_id = mm.try_begin_request("mock/chatterbox", 0, request_class="background")
+    mm.end_request("mock/chatterbox", request_id)
+    assert "mock/chatterbox" in mm._background_only

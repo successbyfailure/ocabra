@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.4 — 2026-12-07
+
+- **Claves de fondo:** una petición de fondo que necesita cargar un modelo ya
+  puede descargar los modelos ociosos que solo había usado el tráfico de fondo.
+  Antes esperaba a que se descargaran solos por inactividad (unos 5 minutos
+  cada vez que un entrenamiento de palabras de activación cambiaba de motor de
+  voz). Sigue sin tocar ningún modelo que haya usado una petición interactiva
+  o de lotes, ni uno con peticiones en curso.
+
 ## 0.186.3 — 2026-12-07
 
 - **Claves de fondo:** las transcripciones (y las demás peticiones multipart:

@@ -18,7 +18,11 @@ espere a que molestar al tráfico de los usuarios. Contrato en
   hacer hueco a whisper) se saltan mientras el ``ContextVar``
   :data:`current_request_class` vale ``background``. Si el modelo no está
   cargado, se carga en la GPU con más VRAM libre sin lock de servicio
-  (``GPUScheduler.pick_background_gpu``), nunca haciendo hueco.
+  (``GPUScheduler.pick_background_gpu``), nunca haciendo hueco. Única
+  excepción: puede descargar los modelos ociosos que solo ha usado el tráfico
+  de fondo (los cargó una petición de fondo y nadie más los ha tocado), p. ej.
+  el motor de voz anterior de un trabajo de palabras de activación
+  (``ModelManager._make_room_for_background``).
 * **Si no puede, espera fuera.** Responde 503 ``background_waiting`` con
   ``Retry-After``; el cliente reintenta (el entrenador de palabras de
   activación lo hace sin límite de tiempo).

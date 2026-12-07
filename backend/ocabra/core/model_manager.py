@@ -446,6 +446,12 @@ class ModelManager:
         # In-flight request tracking
         self._in_flight: dict[str, int] = {}
         self._in_flight_lock = Lock()
+        # Models a background load brought in and that no other class of
+        # request has used since: a later background load may unload them
+        # when idle (``_make_room_for_background``). Anything else touching
+        # them (an interactive request, a batch, an interactive load) takes
+        # them out for good.
+        self._background_only: set[str] = set()
         # Models an eviction has claimed (see ``claim_for_eviction``): taken
         # under ``_in_flight_lock`` only when nothing is in flight, so requests
         # admitted afterwards wait for the unload instead of reaching a worker
@@ -897,6 +903,9 @@ class ModelManager:
             current = self._in_flight.get(model_id, 0)
             if effective_max > 0 and current >= effective_max:
                 return None
+            if request_class != "background":
+                self._background_only.discard(model_id)
+                self._background_only.discard(self._canonical_runtime_model_id(model_id))
             request_id = str(uuid.uuid4())
             self._in_flight[model_id] = current + 1
             # Capture the asyncio task owning this request so a later
@@ -3112,6 +3121,8 @@ class ModelManager:
         background_load = is_background()
         if background_load:
             allow_pressure_eviction = False
+            if force_gpu is None and state.status != ModelStatus.LOADED:
+                await self._make_room_for_background(state)
 
         async with self._acquire_model_load_lock(model_id):
             if state.status == ModelStatus.LOADED:
@@ -3265,6 +3276,10 @@ class ModelManager:
                     gpu_indices=actual_gpu_indices,
                 )
 
+                if background_load:
+                    self._background_only.add(model_id)
+                else:
+                    self._background_only.discard(model_id)
                 await self._publish_event(model_id, "status_changed")
                 self._notify_event_listeners("load", state)
                 logger.info(
@@ -3729,6 +3744,58 @@ class ModelManager:
             allowed if allowed != all_gpus else None,
             policy != "single",
         )
+
+    async def _make_room_for_background(self, state: "ModelState") -> list[str]:
+        """Unload idle models only background traffic has used, until a
+        background load of ``state`` fits.
+
+        A background load never evicts (``core/background_requests.py``), but
+        that rule is there to protect the users' models, not the job's own:
+        a wake-word job switching TTS engines (07/12) waited ~5 min each time
+        for the previous engine, which only it had used, to idle out. Only
+        models in ``_background_only`` (loaded by a background load and never
+        touched by any other class since), ``LOADED`` and with nothing in
+        flight are candidates, least recently used first. Best effort: any
+        failure leaves the plain no-eviction path to decide.
+        """
+        picker = getattr(self._gpu_scheduler, "pick_background_gpu", None)
+        if picker is None or not self._background_only:
+            return []
+        unloaded: list[str] = []
+        try:
+            backend = await self._worker_pool.get_backend(state.backend_type)
+            vram_needed, _validated = await self._estimate_load_footprint(state, backend)
+            while await picker(int(vram_needed or 0), None) is None:
+                candidates = [
+                    other
+                    for mid in list(self._background_only)
+                    if mid != state.model_id
+                    and (other := self._states.get(mid)) is not None
+                    and other.status == ModelStatus.LOADED
+                    and other.current_gpu
+                    and self.inflight_count(mid) == 0
+                    and self.inflight_count(self._canonical_runtime_model_id(mid)) == 0
+                ]
+                if not candidates:
+                    break
+                oldest = min(
+                    candidates,
+                    key=lambda m: (
+                        m.last_request_at or m.loaded_at or datetime.min.replace(tzinfo=UTC)
+                    ),
+                )
+                self._background_only.discard(oldest.model_id)
+                logger.info(
+                    "background_unload_own_model",
+                    model_id=oldest.model_id,
+                    for_model=state.model_id,
+                    vram_needed_mb=vram_needed,
+                )
+                await self.unload(oldest.model_id, reason="background_make_room")
+                unloaded.append(oldest.model_id)
+        except Exception as exc:  # noqa: BLE001 - the no-eviction path still applies
+            logger.warning("background_make_room_failed", model_id=state.model_id, error=str(exc))
+        return unloaded
 
     async def _background_load_gpu(
         self, vram_needed: int, allowed_gpus: list[int] | None, fallback: int | None
