@@ -226,3 +226,45 @@ qwen3-embedding:4b), con cortes de 1–2 min.
 9. **Guardar el umbral** elegido en el manifiesto servido.
 10. **Log limpio** (sin ruido de onnxruntime; hecho en 27d0f12f).
 
+### Contratos de la segunda tanda (07/12)
+
+**Clase de petición «de fondo»** (A):
+- `api_keys.request_class` = `interactive` (defecto) | `background` (migración 0066).
+  Crear/editar claves acepta el campo; las temporales de palabras de activación
+  nacen `background`.
+- Una petición con clave `background`, en cualquier endpoint (también
+  `/v1/audio/*`): cede el turno a peticiones interactivas del mismo modelo; no
+  expulsa nada cargado (`allow_pressure_eviction=False`); si el modelo no está
+  cargado, solo se carga en VRAM libre, en la GPU con más hueco sin lock de
+  servicio; si no cabe o hay tráfico interactivo compitiendo por ese
+  modelo/GPU, responde **503** `{"error": {"code": "background_waiting",
+  "message": …}}` con `Retry-After`.
+- El entrenador reintenta sin límite de tiempo mientras reciba
+  `background_waiting` y emite `@@ {"event":"progress","stage":…,"waiting":
+  {"reason": "…", "since": <epoch>}}`; el gestor lo guarda en
+  `job.progress.waiting` (se borra al reanudar).
+- Reserva de GPU del entrenamiento: `config.train.gpu_policy` =
+  `free_only` (defecto: espera a que haya VRAM libre sin expulsar; mientras,
+  `progress.waiting`) | `make_room` (comportamiento anterior).
+
+**Caché de voz en workers TTS** (B): Chatterbox y Qwen3-TTS guardan, por huella
+SHA-256 del audio de referencia (+ texto), lo que preparan de la voz (conds /
+voice_clone_prompt). LRU de 64 entradas. Sin cambios de API.
+
+**Funciones nuevas de palabras de activación** (C), todas bajo
+`/ocabra/training/wakeword/`:
+| Método y ruta | Cuerpo / respuesta |
+|---|---|
+| `POST near-misses` | `{phrase, language}` → `{suggestions: [str]}` (LLM de oCabra con las credenciales de quien pregunta; filtra la propia frase y duplicados) |
+| `POST estimate` | `{config, gpu}` → `{stages: [{stage, seconds}], total_seconds, basis}` (ritmos medidos de trabajos anteriores en esa GPU; si no hay, valores por defecto) |
+| `PATCH jobs/{id}/cutoff` | `{probability_cutoff, sliding_window_size?}` → el trabajo; reescribe el manifiesto servido y anota `report.served_cutoff` |
+| `POST jobs/{id}/test` | multipart `file` (≤15 s) → `{probabilities: [[t_s, p]], detections: [t_s], cutoff, window}` (inferencia del `.tflite` en el api) |
+| iterar | `config.reuse_samples_from: <job_id>` (por defecto el padre): reutiliza `samples/` (y `features/` si la configuración de muestras no cambia) |
+- Pods (preparado, sin implementar): función que empaqueta un trabajo (scripts,
+  `job.json`, muestras del usuario) y documento de qué faltaría.
+
+**Interfaz** (D): unificación de Entrenamiento (fases 1–3 de la revisión del
+07/12) + grabación guiada + panel «Probar con tu voz» (`jobs/{id}/test`) +
+sugerencias de casi palabras + estimación + guardar umbral + aviso de espera
+(`progress.waiting`) + selector `request_class` al crear claves.
+
