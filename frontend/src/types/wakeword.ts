@@ -99,6 +99,11 @@ export interface WakewordProgress {
   total?: number
   loss?: number
   pct?: number
+  /** Subtarea en curso de la etapa (desde 1) y cuántas hay; solo generating/clones/filtering/features. */
+  task?: number
+  tasks?: number
+  /** Nombre de la subtarea («Voces Piper», «Clones de prueba»…). */
+  task_label?: string
   /** Esperando hueco en la GPU (tráfico de usuarios o VRAM ocupada); se borra al reanudar. */
   waiting?: { reason?: string; since?: number } | null
   [key: string]: unknown

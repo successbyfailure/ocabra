@@ -235,11 +235,40 @@ export function stageIndex(phase: string | null | undefined): number {
   return STAGES.findIndex((s) => s.id === phase)
 }
 
+/** Etapas con varias subtareas seguidas, de las que el entrenador manda ``task``/``tasks``/``task_label``. */
+const SUBTASK_STAGES = new Set(["generating", "clones", "filtering", "features"])
+
+/** Subtarea en curso de la etapa (``task`` empieza en 1), o null si el evento no la trae (entrenadores antiguos). */
+export function stageTask(progress: Record<string, unknown> | null | undefined): { task: number; tasks: number; label: string | null } | null {
+  if (!progress || !SUBTASK_STAGES.has(String(progress.stage ?? ""))) return null
+  const task = progress.task
+  const tasks = progress.tasks
+  if (typeof task !== "number" || typeof tasks !== "number" || !Number.isFinite(task) || !Number.isFinite(tasks)) return null
+  if (tasks < 1 || task < 1 || task > tasks) return null
+  const label = typeof progress.task_label === "string" && progress.task_label ? progress.task_label : null
+  return { task, tasks, label }
+}
+
+/**
+ * Fracción hecha (0–1) de toda la etapa: ``((task - 1) + done / total) / tasks``.
+ * Null sin subtarea (se usa entonces done/total de la subtarea, como antes).
+ */
+export function stageFraction(progress: Record<string, unknown> | null | undefined): number | null {
+  const t = stageTask(progress)
+  if (!t || !progress) return null
+  const done = progress.done
+  const total = progress.total
+  const within = typeof done === "number" && typeof total === "number" && total > 0 ? Math.max(0, Math.min(1, done / total)) : 0
+  return (t.task - 1 + within) / t.tasks
+}
+
 /** % dentro de la etapa actual (pasos o clips hechos), o null. */
 export function stageProgressPct(progress: Record<string, unknown> | null | undefined): number | null {
   if (!progress) return null
   const pct = progress.pct
   if (typeof pct === "number") return Math.max(0, Math.min(100, Math.round(pct)))
+  const fraction = stageFraction(progress)
+  if (fraction != null) return Math.round(fraction * 100)
   const pairs: [unknown, unknown][] = [[progress.step, progress.total_steps], [progress.done, progress.total]]
   for (const [a, b] of pairs) {
     if (typeof a === "number" && typeof b === "number" && b > 0) return Math.min(100, Math.round((a / b) * 100))
@@ -589,7 +618,9 @@ export function stageDetail(stage: WakewordStage, progress: WakewordProgress | n
   const p = matches ? (progress ?? {}) : {}
   const done = num(p.done)
   const total = num(p.total)
-  const counts = done != null && total != null && total > 0 ? `: ${fmtInt(done)} de ${fmtInt(total)}` : ""
+  const t = stageTask(p)
+  const counts =
+    (t ? taskText(t) : "") + (done != null && total != null && total > 0 ? `: ${fmtInt(done)} de ${fmtInt(total)}` : "")
   switch (stage) {
     case "assets":
       return "Descargando y comprobando recursos (voces, ruido de fondo, ejemplos negativos)"
@@ -609,9 +640,11 @@ export function stageDetail(stage: WakewordStage, progress: WakewordProgress | n
     case "features": {
       const user = report?.raw?.user_samples as { train?: number; holdout?: number } | undefined
       const takes = user ? (num(user.train) ?? 0) + (num(user.holdout) ?? 0) : 0
-      return takes > 0
-        ? `Mezclando con tus ${fmtInt(takes)} tomas y el audio de la casa, añadiendo ruido y eco`
-        : "Mezclando con tus tomas y el audio de la casa, añadiendo ruido y eco"
+      return (
+        (takes > 0
+          ? `Mezclando con tus ${fmtInt(takes)} tomas y el audio de la casa, añadiendo ruido y eco`
+          : "Mezclando con tus tomas y el audio de la casa, añadiendo ruido y eco") + (t ? counts : "")
+      )
     }
     case "training": {
       const step = num(p.step)
@@ -623,6 +656,15 @@ export function stageDetail(stage: WakewordStage, progress: WakewordProgress | n
     case "evaluating":
       return "Midiendo el acierto con voces que no ha oído"
   }
+}
+
+/** « (2 de 3: clones de prueba)» o « (casi palabras)» si la etapa tiene una sola subtarea. */
+function taskText(t: { task: number; tasks: number; label: string | null }): string {
+  // Minúscula inicial salvo siglas o nombres («LibriTTS», «Voces Piper» → «voces Piper»).
+  const first = t.label?.split(/\s/)[0] ?? ""
+  const label = t.label && first.slice(1) === first.slice(1).toLowerCase() ? t.label[0].toLowerCase() + t.label.slice(1) : t.label
+  if (t.tasks === 1) return label ? ` (${label})` : ""
+  return ` (${t.task} de ${t.tasks}${label ? `: ${label}` : ""})`
 }
 
 /** Estado, tiempo y detalle de cada una de las 4 fases. */
@@ -688,7 +730,7 @@ export function progressKey(progress: WakewordProgress | null | undefined): stri
   if (!progress) return null
   const done = num(progress.done) ?? num(progress.step)
   if (done == null) return null
-  return [progress.stage ?? "", progress.source ?? "", progress.set ?? "", progress.total ?? progress.total_steps ?? ""].join("|")
+  return [progress.stage ?? "", progress.task ?? "", progress.source ?? "", progress.set ?? "", progress.total ?? progress.total_steps ?? ""].join("|")
 }
 
 /** Margen mínimo cuando la estimación ya se pasó: «≈ 1 min», nunca 0 ni negativo. */
@@ -722,6 +764,9 @@ export interface Eta {
  *   prueba…, clones vistos → reservados → casi palabras) y su done/total es de
  *   la subtarea: el ritmo se mide entre dos lecturas de la misma subtarea
  *   (``sample``) y se toma el mayor entre eso y lo que dice la estimación.
+ *   Si el entrenador manda la subtarea (``task``/``tasks``), la fracción de la
+ *   etapa es exacta y manda el ritmo medido: lo que falta de la subtarea en
+ *   curso más las que quedan al tiempo medio por subtarea.
  * - Etapas siguientes: la estimación del servidor (POST estimate).
  * - Esperando GPU: sin cuenta atrás.
  */
@@ -752,7 +797,24 @@ export function remainingTime(
 
   let current: number | null = null
   let basis: Eta["basis"] = null
-  if (cur.progressMatches) {
+  const fraction = cur.progressMatches ? stageFraction(p) : null
+  const task = cur.progressMatches ? stageTask(p) : null
+  if (fraction != null && task && cur.elapsed != null && cur.elapsed >= 20 && fraction >= 0.02) {
+    // Con la subtarea de la etapa: lo que falta de la subtarea en curso (por su
+    // ritmo entre lecturas o, si no hay, por el tiempo medio por subtarea) más
+    // las subtareas que quedan al ritmo medio de la etapa.
+    const perTask = cur.elapsed / (fraction * task.tasks)
+    const done = num(p.done)
+    const total = num(p.total)
+    const within = done != null && total != null && total > 0 ? Math.min(1, done / total) : 0
+    let sub = perTask * (1 - within)
+    const key = progressKey(p)
+    if (done != null && total != null && total > 0 && sample && key === sample.key && done - sample.done >= 5 && now - sample.at >= 10_000) {
+      sub = ((now - sample.at) / 1000 / (done - sample.done)) * Math.max(0, total - done)
+    }
+    current = sub + (task.tasks - task.task) * perTask
+    basis = "rate"
+  } else if (cur.progressMatches) {
     const isTraining = stage === "training"
     const done = num(isTraining ? p.step : p.done)
     const total = num(isTraining ? p.total_steps : p.total)
