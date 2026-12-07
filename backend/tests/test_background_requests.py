@@ -464,3 +464,30 @@ def test_migracion_0066():
     assert 'down_revision = "0065"' in source
     assert "request_class IN ('interactive', 'background')" in source
     assert 'drop_column("api_keys", "request_class")' in source
+
+
+def test_begin_request_keeps_the_background_class_of_the_key():
+    """Las peticiones que no admite el middleware (audio multipart, imágenes…)
+    se registran con la clase de su clave: antes una de fondo contaba como
+    interactiva y frenaba a las demás de fondo (07/12)."""
+    from types import SimpleNamespace
+
+    from ocabra.core.model_manager import ModelManager
+
+    mm = ModelManager.__new__(ModelManager)
+    seen = {}
+
+    def fake_try(model_id, max_inflight, **kwargs):
+        seen.update(kwargs)
+        return "r1"
+
+    mm.try_begin_request = fake_try
+    bg = SimpleNamespace(user_id="u", username="x", api_key_name="k", request_class="background",
+                         is_anonymous=False)
+    mm.begin_request("whisper/x", user=bg)
+    assert seen["request_class"] == "background"
+    mm.begin_request("whisper/x", user=SimpleNamespace(user_id="u", username="x", api_key_name=None,
+                                                       request_class="interactive", is_anonymous=False))
+    assert seen["request_class"] == "interactive"
+    mm.begin_request("whisper/x", user=None)
+    assert seen["request_class"] == "interactive"

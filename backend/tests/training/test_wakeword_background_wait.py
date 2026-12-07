@@ -98,3 +98,24 @@ def test_por_defecto_imprime_la_linea_de_evento(capsys):
     line = capsys.readouterr().out.strip()
     assert line.startswith("@@ ")
     assert json.loads(line[3:]) == {"event": "progress", "stage": "filtering", "waiting": None}
+
+
+def test_la_cola_propia_se_reintenta_sin_avisar(monkeypatch):
+    """«Todos los slots ocupados por peticiones de fondo» es la propia cola del
+    trabajo: no debe salir en la UI como tráfico de usuarios (07/12)."""
+    events: list[tuple[str, dict]] = []
+    busy = {"error": {"code": "background_waiting", "type": "server_error",
+                      "message": "Every slot of 'm' is busy with background requests."}}
+    answers = [_http_error(503, busy, "10"), _http_error(503, busy, "10"), b"RIFFok"]
+
+    def urlopen(req, timeout):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return _Resp(answer)
+
+    monkeypatch.setattr(wv.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(wv.time, "sleep", lambda s: None)
+    api = wv.Api("http://api", "sk-x", emit=lambda event, **f: events.append((event, f)))
+    assert api.speech({"model": "m", "input": "x"}) == b"RIFFok"
+    assert events == []

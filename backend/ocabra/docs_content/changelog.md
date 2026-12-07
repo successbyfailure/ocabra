@@ -16,6 +16,14 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.3 — 2026-12-07
+
+- **Claves de fondo:** las transcripciones (y las demás peticiones multipart:
+  imagen, vídeo, realtime…) hechas con una clave de fondo se registraban como
+  interactivas. Por eso otras peticiones de fondo de la misma GPU les cedían el
+  turno y un proceso de fondo podía frenarse a sí mismo. Ahora conservan su
+  clase.
+
 ## 0.186.2 — 2026-12-07
 
 - **Peticiones con imagen que fallaban con «Another model's load is changing

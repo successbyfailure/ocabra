@@ -689,8 +689,18 @@ class ModelManager:
         stats middleware does not admit itself, and without it their rows
         showed up as "anónimo".
         """
+        # La clase de la clave viaja también por aquí: transcripciones
+        # multipart, imágenes, vídeo… no pasan por la admisión del middleware, y
+        # sin esto una petición «de fondo» contaba como interactiva y frenaba a
+        # las demás de fondo (07/12: el filtro STT de un trabajo de palabras de
+        # activación paraba sus propios clones de la misma GPU).
+        request_class = getattr(user, "request_class", None) if user is not None else None
         request_id = self.try_begin_request(
-            model_id, max_inflight=0, source=source, **_request_attribution(user)
+            model_id,
+            max_inflight=0,
+            source=source,
+            request_class=request_class if request_class == "background" else "interactive",
+            **_request_attribution(user),
         )
         assert request_id is not None  # max_inflight<=0 never rejects
         return request_id

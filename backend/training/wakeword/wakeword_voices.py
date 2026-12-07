@@ -70,6 +70,11 @@ def print_event(event: str, **fields: Any) -> None:
     print("@@ " + json.dumps({"event": event, **fields}, ensure_ascii=False), flush=True)
 
 
+def _own_queue(reason: str) -> bool:
+    """¿Espera por la cola de peticiones de fondo (las propias), no por usuarios?"""
+    return "busy with background requests" in reason
+
+
 def background_waiting_reason(status: int, body: bytes) -> str | None:
     """El mensaje de un 503 ``background_waiting`` de oCabra, o ``None``.
 
@@ -150,7 +155,12 @@ class Api:
                 body = exc.read() if exc.code == 503 else b""
                 reason = background_waiting_reason(exc.code, body)
                 if reason is not None:
-                    self._waiting(reason)
+                    # «Todos los slots ocupados por peticiones de fondo» es la
+                    # propia cola del trabajo (varias a la vez contra un worker
+                    # de 1 slot): se reintenta sin avisar. Avisar de esto salía
+                    # en la UI como «hay tráfico de usuarios» (07/12).
+                    if not _own_queue(reason):
+                        self._waiting(reason)
                     # La espera no gasta el presupuesto de reintentos.
                     retry_after = float(exc.headers.get("Retry-After") or 15)
                     time.sleep(max(1.0, min(60.0, retry_after)))
