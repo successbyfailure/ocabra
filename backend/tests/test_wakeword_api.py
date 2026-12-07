@@ -240,7 +240,9 @@ async def test_escucha_previa_usa_las_credenciales_de_quien_pregunta(setup, monk
     assert sent[0][1] == {"model": "qwen3-tts-1.7b-base", "input": "oye cabra", "language": "es"}
     assert used == [{"authorization": "Bearer sk-ocabra-usuario"}]
     with pytest.raises(Exception, match="credenciales"):
-        await manager.preview(phrase="x", language="es", source="clone", engine="qwen3-tts-1.7b-base")
+        await manager.preview(
+            phrase="x", language="es", source="clone", engine="qwen3-tts-1.7b-base"
+        )
 
 
 def test_nodo_zero_data_no_ofrece_palabras_de_activacion(monkeypatch):
@@ -342,8 +344,16 @@ def test_base_publica_usa_public_url_si_no_hay_otra(monkeypatch):
     from ocabra.api.internal.wakeword import public_base
     from ocabra.config import settings
 
-    req = Request({"type": "http", "headers": [(b"host", b"localhost:8484")], "scheme": "http",
-                   "path": "/", "server": ("localhost", 8484), "query_string": b""})
+    req = Request(
+        {
+            "type": "http",
+            "headers": [(b"host", b"localhost:8484")],
+            "scheme": "http",
+            "path": "/",
+            "server": ("localhost", 8484),
+            "query_string": b"",
+        }
+    )
     monkeypatch.setattr(settings, "wakeword_public_base_url", "")
     monkeypatch.setattr(settings, "public_url", "https://ocabra.example.org/")
     assert public_base(req) == "https://ocabra.example.org"
@@ -352,3 +362,74 @@ def test_base_publica_usa_public_url_si_no_hay_otra(monkeypatch):
     monkeypatch.setattr(settings, "wakeword_public_base_url", "")
     monkeypatch.setattr(settings, "public_url", "")
     assert public_base(req) == "http://localhost:8484"
+
+
+def test_escuchar_clips_del_trabajo(setup, monkeypatch):
+    app, manager = setup
+    job = _completed(manager)
+
+    async def fake_get(job_id):
+        if job_id != JOB_ID:
+            raise wm.WakewordError("Trabajo no encontrado", 404)
+        return job
+
+    monkeypatch.setattr(manager, "get_job", fake_get)
+    samples = manager.job_dir(JOB_ID) / "samples"
+    (samples / "holdout").mkdir(parents=True)
+    (samples / "holdout" / "qw-0001.wav").write_bytes(b"RIFFwav")
+    (manager.job_dir(JOB_ID) / "secreto.wav").write_bytes(b"NO")
+    client = TestClient(app)
+    base = f"/ocabra/training/wakeword/jobs/{JOB_ID}/samples"
+    ok = client.get(f"{base}/holdout/qw-0001.wav")
+    assert ok.status_code == 200 and ok.content == b"RIFFwav"
+    assert ok.headers["content-type"] == "audio/wav"
+    assert client.get(f"{base}/holdout/falta.wav").status_code == 404
+    assert client.get(f"{base}/otra/qw-0001.wav").status_code == 422
+    assert client.get(f"{base}/holdout/..%2Fsecreto.wav").status_code in (400, 404)
+    assert client.get(f"{base}/holdout/qw-0001.txt").status_code == 400
+    other = uuid.UUID("87654321-1234-1234-1234-123456789abc")
+    assert (
+        client.get(
+            f"/ocabra/training/wakeword/jobs/{other}/samples/holdout/qw-0001.wav"
+        ).status_code
+        == 404
+    )
+
+
+def test_renombrar_trabajo_y_conjunto(setup, monkeypatch):
+    app, manager = setup
+    job = _completed(manager)
+    got: dict = {}
+
+    async def fake_rename_job(job_id, name):
+        got["job"] = (job_id, name)
+        job.name = name.strip()
+        return job
+
+    async def fake_rename_set(set_id, name):
+        got["set"] = (set_id, name)
+        return WakewordSampleSet(id=set_id, name=name.strip(), kind="positive", speakers=[])
+
+    client = TestClient(app)
+    base = "/ocabra/training/wakeword"
+    # Con el gestor real: solo espacios es un nombre vacío (400) sin tocar la BD
+    blank = client.patch(f"{base}/jobs/{JOB_ID}", json={"name": "   "})
+    assert blank.status_code == 400
+    monkeypatch.setattr(manager, "rename_job", fake_rename_job)
+    monkeypatch.setattr(manager, "rename_sample_set", fake_rename_set)
+    r = client.patch(f"{base}/jobs/{JOB_ID}", json={"name": "  Oye Cabra v2 "})
+    assert r.status_code == 200 and r.json()["name"] == "Oye Cabra v2"
+    assert client.patch(f"{base}/jobs/{JOB_ID}", json={"name": ""}).status_code == 422
+    assert client.patch(f"{base}/jobs/{JOB_ID}", json={"name": "x" * 121}).status_code == 422
+    set_id = uuid.uuid4()
+    r = client.patch(f"{base}/sample-sets/{set_id}", json={"name": "Casa"})
+    assert r.status_code == 200 and r.json()["name"] == "Casa"
+    assert got["set"] == (set_id, "Casa")
+
+
+def test_nombre_limpio():
+    assert wm._clean_name("  hola ") == "hola"
+    with pytest.raises(wm.WakewordError):
+        wm._clean_name(" ")
+    with pytest.raises(wm.WakewordError):
+        wm._clean_name("x" * 121)

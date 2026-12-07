@@ -37,10 +37,18 @@ def test_load_job_maps_the_api_schema(tmp_path):
                 "sources": {
                     "piper": {"enabled": True, "count": 1200, "voices": ["es_ES-davefx-medium"]},
                     "libritts": {"enabled": False},
-                    "clones": {"enabled": True, "engines": ["qwen3-tts-1.7b-base"], "corpora": ["mls"]},
+                    "clones": {
+                        "enabled": True,
+                        "engines": ["qwen3-tts-1.7b-base"],
+                        "corpora": ["mls"],
+                    },
                     "user_holdout_share": 0.25,
                 },
-                "negatives": {"official": False, "speech_language": True, "adversarial_per_speaker": 4},
+                "negatives": {
+                    "official": False,
+                    "speech_language": True,
+                    "adversarial_per_speaker": 4,
+                },
                 "stt_filter": True,
                 "train": {"preset": "a_fondo", "adversarial_weight": 10},
                 "target_faph": 0.25,
@@ -171,3 +179,37 @@ def test_stt_filter_skips_what_already_passed(tmp_path):
     assert stats == {"piper": {"kept": 1, "rejected": 1}}
     assert (folder / ".stt_kept").read_text().split() == ["piper_00000.wav", "piper_00001.wav"]
     assert (tmp_path / "seen_rechazadas" / "piper_00002.wav").exists()
+
+
+def test_evaluate_keeps_the_worst_cases_per_source(tmp_path, monkeypatch):
+    import wakeword_eval as we
+
+    holdout = tmp_path / "holdout"
+    adversarial = tmp_path / "adversarial"
+    holdout.mkdir()
+    adversarial.mkdir()
+    scores = {}
+    for i in range(25):
+        name = f"hold_{i:03d}.wav"
+        (holdout / name).write_bytes(b"")
+        scores[name] = i / 25
+    for i in range(3):
+        name = f"adv_{i}.wav"
+        (adversarial / name).write_bytes(b"")
+        scores[name] = [0.1, 0.9, 0.5][i]
+    monkeypatch.setattr(we, "_fresh_model", lambda tflite: None)
+    monkeypatch.setattr(we, "_score", lambda model, path, window: scores[path.name])
+    report = we.evaluate(tmp_path / "m.tflite", tmp_path, cutoff=0.5)
+    synthetic = report["synthetic_unseen"]["examples"]
+    # Positivas: las 20 que menos puntúan, de peor a mejor
+    assert len(synthetic) == we.MAX_EXAMPLES
+    assert synthetic[0] == {"file": "holdout/hold_000.wav", "score": 0.0}
+    assert [e["score"] for e in synthetic] == sorted(e["score"] for e in synthetic)
+    # Casi palabras: las que más puntúan primero (las que lo activan)
+    near = report["near_misses"]["examples"]
+    assert [e["file"] for e in near] == [
+        "adversarial/adv_1.wav",
+        "adversarial/adv_2.wav",
+        "adversarial/adv_0.wav",
+    ]
+    assert report["near_misses"]["false_accept"] == round(2 / 3, 4)

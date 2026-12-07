@@ -84,6 +84,8 @@ JOB_KEY_HOURS = 12
 API_URL = "http://127.0.0.1:8000"
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_]{0,80}$")
 SAMPLE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.wav$")
+# Carpetas de ``samples/`` de un trabajo que se pueden escuchar desde la UI
+JOB_SAMPLE_FOLDERS = ("seen", "holdout", "adversarial")
 PROFILE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,200}$")
 # Margen sobre el tope de TensorFlow (contexto CUDA, cuDNN…).
 VRAM_MARGIN_MB = 1024
@@ -321,6 +323,13 @@ def safe_sample_name(original: str) -> str:
     return f"{stem or 'toma'}.wav"
 
 
+def _clean_name(name: Any) -> str:
+    clean = str(name or "").strip()
+    if not 1 <= len(clean) <= 120:
+        raise WakewordError("El nombre tiene que tener entre 1 y 120 caracteres")
+    return clean
+
+
 def valid_sample_name(name: str) -> bool:
     return bool(SAMPLE_NAME_RE.match(name)) and ".." not in name
 
@@ -493,7 +502,9 @@ class WakewordManager:
         from ocabra.db.auth import ApiKey
 
         if job.created_by is None:
-            raise WakewordError("El trabajo no tiene dueño: no se puede llamar a la API en su nombre")
+            raise WakewordError(
+                "El trabajo no tiene dueño: no se puede llamar a la API en su nombre"
+            )
         owner = (job.config or {}).get("_owner") or {}
         group = owner.get("key_group_id")
         raw, key_hash, prefix = generate_api_key()
@@ -735,6 +746,18 @@ class WakewordManager:
             row = await session.get(WakewordSampleSet, set_id)
             if row is None:
                 raise WakewordError("Conjunto no encontrado", 404)
+            return row
+
+    async def rename_sample_set(self, set_id: uuid.UUID, name: str) -> WakewordSampleSet:
+        """Cambia el nombre de un conjunto (1–120 caracteres, sin espacios a los lados)."""
+        clean = _clean_name(name)
+        async with AsyncSessionLocal() as session:
+            row = await session.get(WakewordSampleSet, set_id)
+            if row is None:
+                raise WakewordError("Conjunto no encontrado", 404)
+            row.name = clean
+            await session.commit()
+            await session.refresh(row)
             return row
 
     async def delete_sample_set(self, set_id: uuid.UUID) -> None:
@@ -1006,6 +1029,32 @@ class WakewordManager:
             if job is None:
                 raise WakewordError("Trabajo no encontrado", 404)
             return job
+
+    async def rename_job(self, job_id: uuid.UUID, name: str) -> WakewordJob:
+        """Cambia el nombre de un trabajo (1–120 caracteres); vale en cualquier estado."""
+        clean = _clean_name(name)
+        async with AsyncSessionLocal() as session:
+            job = await session.get(WakewordJob, job_id)
+            if job is None:
+                raise WakewordError("Trabajo no encontrado", 404)
+            job.name = clean
+            await session.commit()
+            await session.refresh(job)
+            return job
+
+    async def job_sample(self, job_id: uuid.UUID, folder: str, name: str) -> Path:
+        """Un clip de ``samples/<carpeta>/`` del trabajo (los peores casos de la
+        evaluación se escuchan desde la UI). 400 ante nombres raros, 404 si no
+        está; la ruta resuelta tiene que quedar dentro de ``samples/``.
+        """
+        await self.get_job(job_id)
+        if folder not in JOB_SAMPLE_FOLDERS or not valid_sample_name(name):
+            raise WakewordError("Nombre de fichero no válido", 400)
+        root = (self.job_dir(job_id) / "samples").resolve()
+        path = (root / folder / name).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise WakewordError("Fichero no encontrado", 404)
+        return path
 
     def job_dir(self, job_id: uuid.UUID) -> Path:
         return self.root / "jobs" / str(job_id)

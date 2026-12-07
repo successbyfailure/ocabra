@@ -59,7 +59,9 @@ def public_base(request: Request) -> str:
     para un dispositivo)."""
     from ocabra.config import settings
 
-    configured = (settings.wakeword_public_base_url or settings.public_url or "").strip().rstrip("/")
+    configured = (
+        (settings.wakeword_public_base_url or settings.public_url or "").strip().rstrip("/")
+    )
     if configured:
         return configured
     proto = request.headers.get("x-forwarded-proto") or request.url.scheme
@@ -281,6 +283,31 @@ async def get_sample_set(
     """
     try:
         return _set_dict(await _manager(request).get_sample_set(set_id))
+    except Exception as exc:  # noqa: BLE001
+        raise _err(exc) from exc
+
+
+class RenameBody(BaseModel):
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+
+
+@router.patch("/training/wakeword/sample-sets/{set_id}", summary="Rename a sample set")
+async def rename_sample_set(
+    set_id: uuid.UUID,
+    body: RenameBody,
+    request: Request,
+    _user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, Any]:
+    """Rename a sample set.
+
+    Parameters:
+        body: ``name`` (1–120 characters; surrounding spaces are trimmed).
+
+    Returns:
+        The set; 400 if the name is empty after trimming, 404 if it does not exist.
+    """
+    try:
+        return _set_dict(await _manager(request).rename_sample_set(set_id, body.name))
     except Exception as exc:  # noqa: BLE001
         raise _err(exc) from exc
 
@@ -517,6 +544,59 @@ async def get_job(
     except Exception as exc:  # noqa: BLE001
         raise _err(exc) from exc
     return job_dict(row, public_base(request))
+
+
+@router.patch("/training/wakeword/jobs/{job_id}", summary="Rename a wake-word job")
+async def rename_job(
+    job_id: uuid.UUID,
+    body: RenameBody,
+    request: Request,
+    _user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, Any]:
+    """Rename a job (any status; the served files and public URL do not change).
+
+    Parameters:
+        body: ``name`` (1–120 characters; surrounding spaces are trimmed).
+
+    Returns:
+        The job; 400 if the name is empty after trimming, 404 if it does not exist.
+    """
+    try:
+        row = await _manager(request).rename_job(job_id, body.name)
+    except Exception as exc:  # noqa: BLE001
+        raise _err(exc) from exc
+    return job_dict(row, public_base(request))
+
+
+@router.get(
+    "/training/wakeword/jobs/{job_id}/samples/{folder}/{name}",
+    summary="Listen to a job's training/evaluation clip",
+)
+async def job_sample(
+    job_id: uuid.UUID,
+    folder: Literal["seen", "holdout", "adversarial"],
+    name: str,
+    request: Request,
+    _user: UserContext = Depends(require_role("model_manager")),
+) -> FileResponse:
+    """Return one clip the job generated (``audio/wav``).
+
+    The report lists the worst cases of the evaluation per source in
+    ``report.by_source.<source>.examples`` as ``{file: "<folder>/<name>", score}``.
+
+    Parameters:
+        folder: ``seen`` (training), ``holdout`` (unseen voices) or
+            ``adversarial`` (near misses).
+        name: File name (``*.wav``, no paths).
+
+    Returns:
+        The WAV; 400 for an invalid name, 404 if the job or the file is missing.
+    """
+    try:
+        path = await _manager(request).job_sample(job_id, folder, name)
+    except Exception as exc:  # noqa: BLE001
+        raise _err(exc) from exc
+    return FileResponse(path, media_type="audio/wav", filename=path.name)
 
 
 @router.post("/training/wakeword/jobs/{job_id}/cancel", summary="Cancel a wake-word job")
