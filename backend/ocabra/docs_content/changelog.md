@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.5 — 2026-12-07
+
+- **Palabras de activación:** si el servicio que lanza los contenedores no
+  responde justo cuando un trabajo va a empezar (por ejemplo, durante un
+  reinicio del servidor), el trabajo vuelve a la cola y se reintenta solo. Antes
+  fallaba sin haber llegado a empezar.
+
 ## 0.186.4 — 2026-12-07
 
 - **Claves de fondo:** una petición de fondo que necesita cargar un modelo ya

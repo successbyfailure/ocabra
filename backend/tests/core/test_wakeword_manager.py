@@ -514,3 +514,58 @@ def test_yaml_de_esphome():
     assert "model: https://h/wakewords/x/t/oye.json" in wm.esphome_yaml(
         "https://h/wakewords/x/t/oye.json"
     )
+
+
+# ── docker-agent caído al arrancar ──
+
+
+async def test_sin_docker_agent_el_trabajo_vuelve_a_la_cola(manager, monkeypatch):
+    """07/12: un despliegue recreó docker-agent justo cuando arrancaba el trabajo
+    de otro usuario y falló sin llegar a empezar. Ahora vuelve a la cola."""
+    from ocabra.core import docker_ops
+
+    job_id = uuid.uuid4()
+    job = SimpleNamespace(id=job_id, gpu=None, config={})
+    sets: list[dict] = []
+    finals: list[dict] = []
+
+    async def claim(_id):
+        return job
+
+    async def prepare(_job):
+        return manager.root / "jobs"
+
+    async def mint(_job):
+        return "k", uuid.uuid4()
+
+    async def nothing(*a, **k):
+        return None
+
+    async def stream(*a, **k):
+        raise docker_ops.AgentNotStarted("docker agent stream for training.run unavailable")
+
+    async def record_set(_id, **fields):
+        sets.append(fields)
+        return job
+
+    async def finalize(_id, **kwargs):
+        finals.append(kwargs)
+
+    monkeypatch.setattr(wm, "AGENT_RETRY_S", 0)
+    monkeypatch.setattr(manager, "_claim", claim)
+    monkeypatch.setattr(manager, "prepare_folder", prepare)
+    monkeypatch.setattr(manager, "_mint_job_key", mint)
+    monkeypatch.setattr(manager, "_revoke_key", nothing)
+    monkeypatch.setattr(manager, "_apply_events", nothing)
+    monkeypatch.setattr(manager, "_stream", stream)
+    monkeypatch.setattr(manager, "_set", record_set)
+    monkeypatch.setattr(manager, "_finalize", finalize)
+    await manager._run(job_id)
+    assert finals == []
+    assert {"status": "queued", "phase": None, "started_at": None} in sets
+
+
+def test_un_stream_cortado_no_es_lo_mismo_que_uno_que_no_empezo():
+    from ocabra.core import docker_ops
+
+    assert issubclass(docker_ops.AgentNotStarted, docker_ops.AgentUnavailable)

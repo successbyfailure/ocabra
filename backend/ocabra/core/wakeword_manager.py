@@ -61,6 +61,8 @@ logger = structlog.get_logger(__name__)
 SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "training" / "wakeword"
 ACTIVE = ("queued", "preparing", "training")
 RUNNING = ("preparing", "training")
+#: Pausa antes de reintentar un trabajo que no pudo arrancar su contenedor.
+AGENT_RETRY_S = 20.0
 FINISHED = ("completed", "failed", "cancelled")
 CURVE_KEYS = ("loss", "eval_loss", "recall", "ambient_faph")
 CURVE_MAX_POINTS = 2000
@@ -1301,11 +1303,41 @@ class WakewordManager:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
-                logger.exception("wakeword_job_failed", job_id=str(job_id))
-                await self._finalize(job_id, ok=False, error=str(exc)[:4000])
+                from ocabra.core.docker_ops import AgentNotStarted
+
+                if isinstance(exc, AgentNotStarted):
+                    # Nada llegó a ejecutarse: docker-agent no contestaba (07/12:
+                    # un despliegue lo recreó justo cuando arrancaba el trabajo de
+                    # otro usuario, que falló sin empezar). Vuelve a la cola y se
+                    # reintenta tras una pausa; lo ya preparado se reutiliza.
+                    await self._requeue(job_id, str(exc))
+                else:
+                    logger.exception("wakeword_job_failed", job_id=str(job_id))
+                    await self._finalize(job_id, ok=False, error=str(exc)[:4000])
             finally:
                 if locked and gm is not None and gpu is not None:
                     await gm.unlock_vram(gpu, lock_key)
+
+    async def _requeue(self, job_id: uuid.UUID, reason: str) -> None:
+        """Devuelve a la cola un trabajo que no pudo arrancar su contenedor y
+        espera ``AGENT_RETRY_S`` (con el trabajo aún en ``_tasks``, así el
+        planificador no lo relanza enseguida)."""
+        logger.warning("wakeword_job_requeued", job_id=str(job_id), reason=reason)
+        await self._set(job_id, status="queued", phase=None, started_at=None)
+        await self._apply_events(
+            job_id,
+            [
+                {
+                    "event": "progress",
+                    "waiting": {
+                        "reason": "El servicio de contenedores no responde; se reintenta solo",
+                        "since": time.time(),
+                    },
+                }
+            ],
+            force=True,
+        )
+        await asyncio.sleep(AGENT_RETRY_S)
 
     async def _wait_for_free_vram(self, job_id: uuid.UUID, gm: Any, gpu: int, need: int) -> None:
         """Política ``free_only``: espera, sin expulsar nada, a que la GPU tenga

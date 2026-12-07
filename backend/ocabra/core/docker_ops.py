@@ -36,6 +36,11 @@ class AgentUnavailable(RuntimeError):
     """The docker agent is configured but did not answer."""
 
 
+class AgentNotStarted(AgentUnavailable):
+    """A stream that never started: the agent did not answer at all (a deploy
+    recreating it, say), so nothing ran and the caller can simply retry."""
+
+
 def _agent_token() -> str | None:
     if not settings.docker_agent_url:
         return None
@@ -98,11 +103,12 @@ async def stream(op: str, **args: Any) -> AsyncIterator[str]:
         except OpError:
             raise
         except httpx.HTTPError as exc:
-            what = "was cut" if started else "unavailable"
             logger.warning("docker_agent_unavailable", op=op, error=str(exc))
-            raise AgentUnavailable(f"docker agent stream for {op} {what}: {exc}") from exc
+            if started:
+                raise AgentUnavailable(f"docker agent stream for {op} was cut: {exc}") from exc
+            raise AgentNotStarted(f"docker agent stream for {op} unavailable: {exc}") from exc
     if settings.docker_agent_url:
-        raise AgentUnavailable(f"docker agent token not available for {op}")
+        raise AgentNotStarted(f"docker agent token not available for {op}")
     async for line in ops.stream(op, args):
         yield line
 
