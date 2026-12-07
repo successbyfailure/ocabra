@@ -1,8 +1,14 @@
 """Chatterbox multilingüe: elección del modelo por id e idioma que se le pasa."""
 
+from types import SimpleNamespace
+
 import pytest
 
-from workers.chatterbox_worker import _is_multilingual, _language_code
+from workers.chatterbox_worker import (
+    _install_multilingual_token_guard,
+    _is_multilingual,
+    _language_code,
+)
 
 
 def test_multilingual_is_chosen_by_model_id():
@@ -19,6 +25,29 @@ def test_language_names_and_codes_map_to_chatterbox_ids():
     assert _language_code("pt_BR") == "pt"
     assert _language_code("Auto") == "en"
     assert _language_code(None) == "en"
+
+
+def test_multilingual_guard_drops_every_token_outside_s3gen_vocabulary():
+    np = pytest.importorskip("numpy")
+    module = SimpleNamespace(drop_invalid_tokens=lambda tokens: tokens[1:-1])
+    _install_multilingual_token_guard(module, 6561)
+
+    result = module.drop_invalid_tokens(np.array([6561, 0, 6560, 6925, -1, 23, 6562]))
+
+    assert result.tolist() == [0, 6560, 23]
+    # Installing twice must not wrap/log/filter the same call twice.
+    guarded = module.drop_invalid_tokens
+    _install_multilingual_token_guard(module, 6561)
+    assert module.drop_invalid_tokens is guarded
+
+
+def test_multilingual_guard_refuses_an_entirely_invalid_sequence():
+    np = pytest.importorskip("numpy")
+    module = SimpleNamespace(drop_invalid_tokens=lambda tokens: tokens)
+    _install_multilingual_token_guard(module, 4)
+
+    with pytest.raises(RuntimeError, match="no valid speech tokens"):
+        module.drop_invalid_tokens(np.array([4, 8, -1]))
 
 
 def test_short_reference_is_repeated_for_turbo(tmp_path):

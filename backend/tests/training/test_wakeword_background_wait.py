@@ -45,6 +45,16 @@ def test_reconoce_background_waiting_arriba_o_en_detail():
     assert wv.background_waiting_reason(503, b"no json") is None
 
 
+def test_reconoce_un_worker_cuda_envenenado():
+    detail = {"detail": "GPU en mal estado, hay que reiniciar el worker: CUDA error"}
+    assert "GPU en mal estado" in wv.cuda_worker_restart_reason(503, json.dumps(detail).encode())
+    nested = {"detail": {"error": {"message": "CUDA device-side assert triggered"}}}
+    assert "device-side assert" in wv.cuda_worker_restart_reason(
+        503, json.dumps(nested).encode()
+    )
+    assert wv.cuda_worker_restart_reason(500, json.dumps(detail).encode()) is None
+
+
 def test_espera_sin_limite_y_avisa_una_vez_por_espera(monkeypatch):
     events: list[tuple[str, dict]] = []
     sleeps: list[float] = []
@@ -119,3 +129,25 @@ def test_la_cola_propia_se_reintenta_sin_avisar(monkeypatch):
     api = wv.Api("http://api", "sk-x", emit=lambda event, **f: events.append((event, f)))
     assert api.speech({"model": "m", "input": "x"}) == b"RIFFok"
     assert events == []
+
+
+def test_cuda_fatal_espera_el_reinicio_sin_bucle_rapido(monkeypatch):
+    events: list[tuple[str, dict]] = []
+    sleeps: list[float] = []
+    poisoned = {"detail": "GPU en mal estado: CUDA device-side assert triggered"}
+    answers = [_http_error(503, poisoned, "17"), b"RIFFok"]
+
+    def urlopen(req, timeout):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return _Resp(answer)
+
+    monkeypatch.setattr(wv.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(wv.time, "sleep", sleeps.append)
+    api = wv.Api("http://api", "sk-x", emit=lambda event, **f: events.append((event, f)))
+
+    assert api.speech({"model": "m", "input": "x"}) == b"RIFFok"
+    assert sleeps == [17.0]
+    assert events[0][1]["waiting"]["reason"] == "El worker TTS CUDA se está reiniciando"
+    assert events[-1][1]["waiting"] is None

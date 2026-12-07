@@ -838,6 +838,13 @@ POST /synthesize                   → audio bytes (Content-Type según formato 
 POST /synthesize/stream            → chunked audio (Transfer-Encoding: chunked)
 ```
 
+El multilingüe valida los tokens acústicos producidos por T3 antes de pasarlos
+al embedding de S3Gen: solo admite ``0 <= token < SPEECH_VOCAB_SIZE``. Los
+marcadores especiales u otros IDs fuera de rango se eliminan; una secuencia
+sin ningún token válido falla antes de invocar CUDA. Si otro error deja roto el
+contexto CUDA, el worker responde 503 con ``Retry-After`` y se marca no
+saludable para que el supervisor lo sustituya.
+
 Contratos de seguridad:
 - `voice_ref`: path controlado por oCabra (asset del perfil), NO ruta libre del cliente.
 - El worker recibe la ruta resuelta desde el backend, nunca un path enviado directamente por el usuario final.

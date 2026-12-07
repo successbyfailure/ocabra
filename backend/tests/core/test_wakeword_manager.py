@@ -51,6 +51,14 @@ class _FakeSession:
         return None
 
 
+class _FakeRows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def scalars(self):
+        return self._rows
+
+
 @pytest.fixture
 def manager(tmp_path, monkeypatch):
     monkeypatch.setattr(wm.settings, "training_data_dir", str(tmp_path))
@@ -58,6 +66,32 @@ def manager(tmp_path, monkeypatch):
     for sub in ("samples", "jobs", "served", "tmp"):
         (manager.root / sub).mkdir(parents=True)
     return manager
+
+
+async def test_reinicio_reanuda_preparacion_pero_no_entrenamiento(manager, monkeypatch):
+    preparing = WakewordJob(
+        status="preparing",
+        phase="clones",
+        progress={"done": 75, "total": 2620},
+        started_at=wm.datetime.now(wm.UTC),
+    )
+    training = WakewordJob(status="training", phase="training")
+
+    class Session(_FakeSession):
+        async def execute(self, _query):
+            return _FakeRows([preparing, training])
+
+    monkeypatch.setattr(wm, "AsyncSessionLocal", lambda: Session({}))
+
+    await manager._recover()
+
+    assert preparing.status == "queued"
+    assert preparing.started_at is None and preparing.finished_at is None
+    assert preparing.progress["done"] == 75
+    assert "reanudará sola" in preparing.progress["waiting"]["reason"]
+    assert training.status == "failed"
+    assert "reinició durante el entrenamiento" in training.error
+    assert manager._wake.is_set()
 
 
 # ── job.json y eventos ──

@@ -302,6 +302,15 @@ caché ni lo generado. Nada lo llama todavía. Falta:
 
 ### Notas de la segunda tanda (C, 07/12)
 
+- Incidente Chatterbox multilingüe: T3 llegó a muestrear el token acústico
+  6925 para un S3Gen de vocabulario 6561. El helper importado por ``mtl_tts``
+  solo recortaba SOS/EOS y el embedding CUDA terminaba en
+  ``device-side assert``. Corregido en oCabra filtrando todos los IDs fuera de
+  rango antes de S3Gen; la generación de clones Chatterbox pasa además a un
+  único vuelo y espera explícitamente los reinicios CUDA. Una preparación
+  cortada por un reinicio de la API vuelve a cola y conserva sus WAV; solo la
+  fase TensorFlow, sin checkpoint reanudable, se marca como fallida.
+
 - `wakeword_eval` usaba un solo `Model` para todos los clips y el modelo es
   de streaming: cada clip heredaba el estado del anterior (una casi palabra
   daba 0,87 detrás de otra y 0,002 sola; la primera casi palabra heredaba la

@@ -279,3 +279,16 @@ def test_chatterbox_keeps_the_model_after_an_ordinary_error(chatterbox):
     with pytest.raises(RuntimeError):
         cw._synthesize(rt, "hola")
     assert rt.model is not None
+
+
+def test_chatterbox_poisoned_health_asks_the_caller_to_retry(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    app = cw.create_app("chatterbox/ResembleAI/chatterbox-multilingual", [0])
+    monkeypatch.setattr(cw.runtime, "model", None)
+    monkeypatch.setattr(cw.runtime, "error", "GPU en mal estado")
+
+    response = TestClient(app).get("/health")
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == str(cw.CUDA_RESTART_RETRY_S)

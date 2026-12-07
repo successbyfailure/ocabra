@@ -16,6 +16,23 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.6 — 2026-12-07
+
+- **Chatterbox multilingüe ya no inutiliza su worker CUDA al generar un token
+  acústico especial fuera del vocabulario de S3Gen.** El worker filtra esos
+  IDs antes del embedding, como ya hacía la otra ruta interna de Chatterbox.
+  Antes un único token inválido provocaba `device-side assert`, dejaba el
+  proceso respondiendo 503 y forzaba su reinicio.
+- **La generación de clones para palabras de activación usa una sola petición
+  Chatterbox a la vez.** El modelo solo tiene un slot real; tres peticiones no
+  daban más rendimiento y multiplicaban los reintentos tras un fallo CUDA. El
+  preparador reconoce además el estado de reinicio CUDA y respeta su
+  `Retry-After` en lugar de formar un bucle rápido.
+- **Una preparación de palabra de activación sobrevive a un reinicio de la
+  API.** Vuelve a la cola y continúa con los audios que ya había generado. La
+  fase TensorFlow sigue marcándose como fallida porque no tiene un checkpoint
+  reanudable seguro.
+
 ## 0.186.5 — 2026-12-07
 
 - **Palabras de activación:** si el servicio que lanza los contenedores no

@@ -140,14 +140,50 @@ def test_engine_payloads_per_engine():
     cb = wv.engine_payload("chatterbox-multilingual", "oye cabra", "es", rng)
     assert {"exaggeration", "cfg_weight", "temperature"} <= cb.keys()
     assert "max_new_tokens" not in cb
-    rng = random.Random(0)
-    qwen = wv.engine_payload("qwen3-tts-1.7b-base", "oye cabra", "es", rng)
-    assert qwen["language"] == "Spanish"
-    assert 48 <= qwen["max_new_tokens"] <= 120
-    assert "exaggeration" not in qwen
-    cb = wv.engine_payload("chatterbox-multilingual", "oye cabra", "es", rng)
-    assert {"exaggeration", "cfg_weight", "temperature"} <= cb.keys()
-    assert "max_new_tokens" not in cb
+
+
+def test_clone_generation_is_single_flight_for_chatterbox(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "ref.wav").write_bytes(b"reference")
+    pools: list[int] = []
+
+    class Pool:
+        def __init__(self, workers):
+            pools.append(workers)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def map(self, fn, items):
+            return map(fn, items)
+
+    class Api:
+        stage = ""
+
+        def speech(self, _payload):
+            return b"RIFF"
+
+    monkeypatch.setattr(wv, "ThreadPoolExecutor", Pool)
+    count = wv.generate_clones(
+        Api(),
+        cache,
+        [{"name": "speaker", "path": "ref.wav", "text": "referencia"}],
+        ["chatterbox-multilingual", "qwen3-tts-1.7b-base"],
+        ["oye pepe"],
+        2,
+        "es",
+        tmp_path / "out",
+        "seen-",
+        lambda *_args, **_kwargs: None,
+        "clones",
+    )
+
+    assert count == 2
+    assert pools == [1, wv.API_THREADS]
 
 
 def test_reusing_samples_replaces_old_user_takes(tmp_path):

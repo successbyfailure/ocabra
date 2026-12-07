@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import glob
 import io
+import itertools
 import json
 import os
 import random
@@ -58,6 +59,7 @@ STT_MODEL = os.environ.get("WAKEWORD_STT_MODEL", "recomendado-stt")
 # La admisión de oCabra deja 4 peticiones a la vez por clave: 3 deja margen.
 API_THREADS = int(os.environ.get("WAKEWORD_API_THREADS", "3"))
 RETRY_BUDGET_S = float(os.environ.get("WAKEWORD_API_RETRY_S", "600"))
+CUDA_RESTART_RETRY_S = 10.0
 
 Emit = Callable[..., None]
 
@@ -96,6 +98,31 @@ def background_waiting_reason(status: int, body: bytes) -> str | None:
     for error in candidates:
         if isinstance(error, dict) and error.get("code") == "background_waiting":
             return str(error.get("message") or "Esperando turno en oCabra")
+    return None
+
+
+def cuda_worker_restart_reason(status: int, body: bytes) -> str | None:
+    """Return the detail of a 503 caused by a poisoned worker CUDA context."""
+    if status != 503:
+        return None
+    try:
+        data = json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    detail: Any = data.get("detail")
+    if isinstance(detail, dict):
+        nested_error = detail.get("error")
+        detail = detail.get("message") or (
+            nested_error.get("message") if isinstance(nested_error, dict) else None
+        )
+    top_error = data.get("error")
+    top_message = top_error.get("message") if isinstance(top_error, dict) else None
+    text = str(detail or top_message or "")
+    lowered = text.lower()
+    if "gpu en mal estado" in lowered or "device-side assert" in lowered:
+        return text or "El worker CUDA se está reiniciando"
     return None
 
 
@@ -153,6 +180,18 @@ class Api:
             except urllib.error.HTTPError as exc:
                 last = exc
                 body = exc.read() if exc.code == 503 else b""
+                cuda_restart = cuda_worker_restart_reason(exc.code, body)
+                if cuda_restart is not None:
+                    # This process cannot recover: let oCabra replace it and
+                    # avoid turning one assert into a tight three-thread retry
+                    # storm. Unlike background_waiting, this still consumes
+                    # the ordinary retry budget.
+                    self._waiting("El worker TTS CUDA se está reiniciando")
+                    retry_after = float(
+                        exc.headers.get("Retry-After") or CUDA_RESTART_RETRY_S
+                    )
+                    time.sleep(max(1.0, min(60.0, retry_after)))
+                    continue
                 reason = background_waiting_reason(exc.code, body)
                 if reason is not None:
                     # «Todos los slots ocupados por peticiones de fondo» es la
@@ -176,6 +215,7 @@ class Api:
             except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
                 last = exc
                 time.sleep(min(30.0, 2 + attempt * 2))
+        self._resumed()
         raise RuntimeError(f"{req.full_url} sin respuesta tras reintentos: {last}")
 
     def speech(self, payload: dict[str, Any], timeout: float = 300) -> bytes:
@@ -364,12 +404,15 @@ def generate_clones(
     # se transcriben con el STT de oCabra (de paso clona mejor).
     if any("chatterbox" not in e for e in engines):
         missing = [r for r in refs if not r.get("text")]
-        with ThreadPoolExecutor(API_THREADS) as pool:
-            texts = list(
-                pool.map(lambda r: _safe_transcribe(api, cache / r["path"], language), missing)
-            )
-        for ref, text in zip(missing, texts, strict=True):
-            ref["text"] = text or None
+        if missing:
+            with ThreadPoolExecutor(API_THREADS) as pool:
+                texts = list(
+                    pool.map(
+                        lambda r: _safe_transcribe(api, cache / r["path"], language), missing
+                    )
+                )
+            for ref, text in zip(missing, texts, strict=True):
+                ref["text"] = text or None
     jobs: list[tuple[Path, dict]] = []
     for ref in refs:
         audio_b64 = base64.b64encode((cache / ref["path"]).read_bytes()).decode()
@@ -405,12 +448,20 @@ def generate_clones(
         tmp.rename(dest)
         return True
 
-    with ThreadPoolExecutor(API_THREADS) as pool:
-        for ok in pool.map(run, jobs):
-            done += 1
-            failed += 0 if ok else 1
-            if done % 25 == 0 or done == total:
-                emit("progress", stage=stage, done=done, total=total, failed=failed)
+    # Chatterbox has one generation slot and mutable voice conditionals. Three
+    # HTTP threads only queue behind the worker and, after a CUDA failure,
+    # multiply retries and reloads. Keep it single-flight; other engines retain
+    # the configured API concurrency. Grouping also fulfils the promise above:
+    # finish one engine before loading the next one.
+    for engine, grouped in itertools.groupby(jobs, key=lambda item: item[1]["model"]):
+        engine_jobs = list(grouped)
+        workers = 1 if "chatterbox" in engine.lower() else API_THREADS
+        with ThreadPoolExecutor(workers) as pool:
+            for ok in pool.map(run, engine_jobs):
+                done += 1
+                failed += 0 if ok else 1
+                if done % 25 == 0 or done == total:
+                    emit("progress", stage=stage, done=done, total=total, failed=failed)
     if total and failed > total * 0.2:
         raise RuntimeError(f"La clonación falló en {failed} de {total} clips")
     return total - failed

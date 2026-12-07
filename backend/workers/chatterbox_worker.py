@@ -73,6 +73,45 @@ TURBO_MIN_REFERENCE_S = 5.0
 _DEFAULT_SAMPLE_RATE = 24000
 # Voces de referencia preparadas que se guardan (LRU).
 VOICE_CACHE_SIZE = 64
+CUDA_RESTART_RETRY_S = 10
+
+
+class CudaWorkerPoisoned(RuntimeError):
+    """The process CUDA context is unusable and this worker must restart."""
+
+
+def _install_multilingual_token_guard(module: Any, vocab_size: int) -> None:
+    """Drop every acoustic token that the S3Gen embedding cannot represent.
+
+    Chatterbox 0.1.7's multilingual module imports a ``drop_invalid_tokens``
+    helper that only trims SOS/EOS. T3 can nevertheless sample other special
+    ids above S3Gen's 6561-entry vocabulary; passing one to CUDA poisons the
+    whole process with a device-side assert. The sibling S3Gen helper already
+    applies this exact bounds filter, so install it at the module seam before
+    loading the model.
+    """
+    original = module.drop_invalid_tokens
+    if getattr(original, "_ocabra_bounds_checked", False):
+        return
+
+    def bounded(tokens: Any) -> Any:
+        cleaned = original(tokens)
+        valid = (cleaned >= 0) & (cleaned < vocab_size)
+        invalid_count = int((~valid).sum().item())
+        if invalid_count:
+            logging.getLogger(__name__).warning(
+                "chatterbox_invalid_speech_tokens_dropped count=%d vocab_size=%d",
+                invalid_count,
+                vocab_size,
+            )
+            cleaned = cleaned[valid]
+        size = cleaned.numel() if hasattr(cleaned, "numel") else cleaned.size
+        if int(size) == 0:
+            raise RuntimeError("Chatterbox generated no valid speech tokens")
+        return cleaned
+
+    bounded._ocabra_bounds_checked = True  # type: ignore[attr-defined]
+    module.drop_invalid_tokens = bounded
 
 
 class VoiceCache:
@@ -214,9 +253,12 @@ def _load_chatterbox(model_id: str, device: str) -> tuple[Any, int, bool]:
     is_turbo = _is_turbo(model_id)
 
     if _is_multilingual(model_id):
-        from chatterbox.mtl_tts import ChatterboxMultilingualTTS  # type: ignore[import]
+        import chatterbox.mtl_tts as multilingual  # type: ignore[import]
+        from chatterbox.models.s3tokenizer import SPEECH_VOCAB_SIZE  # type: ignore[import]
 
-        model = ChatterboxMultilingualTTS.from_pretrained(device=device)
+        _install_multilingual_token_guard(multilingual, SPEECH_VOCAB_SIZE)
+
+        model = multilingual.ChatterboxMultilingualTTS.from_pretrained(device=device)
     elif is_turbo:
         from chatterbox.tts_turbo import ChatterboxTurboTTS  # type: ignore[import]
 
@@ -454,6 +496,7 @@ def _synthesize(
                     # worker (/health pasa a 503) en vez de fallar todo lo demás.
                     rt.error = f"GPU en mal estado, hay que reiniciar el worker: {exc}"[:500]
                     rt.model = None
+                    raise CudaWorkerPoisoned(rt.error) from exc
                 raise
             if cache_key and cached is None:
                 rt.voice_cache.put(cache_key, rt.model.conds)
@@ -539,10 +582,17 @@ def create_app(model_id: str, gpu_indices: list[int]) -> FastAPI:
     def _is_loaded() -> bool:
         return runtime.model is not None
 
+    def _restart_required() -> HTTPException:
+        return HTTPException(
+            status_code=503,
+            detail=runtime.error or "Model not loaded",
+            headers={"Retry-After": str(CUDA_RESTART_RETRY_S)},
+        )
+
     @app.get("/health")
     async def health() -> JSONResponse:
         if not _is_loaded():
-            raise HTTPException(status_code=503, detail=runtime.error or "Model not loaded")
+            raise _restart_required()
         return JSONResponse({"status": "ok", "model_loaded": True, "is_turbo": runtime.is_turbo})
 
     @app.get("/info")
@@ -585,7 +635,7 @@ def create_app(model_id: str, gpu_indices: list[int]) -> FastAPI:
         if not body.resolved_text:
             raise HTTPException(status_code=400, detail="'text' is required")
         if not _is_loaded():
-            raise HTTPException(status_code=503, detail=runtime.error or "Model not loaded")
+            raise _restart_required()
 
         fmt = body.response_format.lower()
 
@@ -601,6 +651,12 @@ def create_app(model_id: str, gpu_indices: list[int]) -> FastAPI:
                 body.temperature,
                 body.language,
             )
+        except CudaWorkerPoisoned as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=str(exc),
+                headers={"Retry-After": str(CUDA_RESTART_RETRY_S)},
+            ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         encoded, content_type = _encode_audio(wav_bytes, fmt)
@@ -616,7 +672,7 @@ def create_app(model_id: str, gpu_indices: list[int]) -> FastAPI:
         if not body.resolved_text:
             raise HTTPException(status_code=400, detail="'text' is required")
         if not _is_loaded():
-            raise HTTPException(status_code=503, detail=runtime.error or "Model not loaded")
+            raise _restart_required()
 
         fmt = body.response_format.lower()
         sentences = _split_sentences(body.resolved_text)

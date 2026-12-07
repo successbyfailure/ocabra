@@ -556,17 +556,39 @@ class WakewordManager:
             await session.commit()
 
     async def _recover(self) -> None:
-        """Lo que estaba en marcha murió con la api."""
+        """Recupera lo que estaba en marcha cuando murió la API.
+
+        La preparación es reanudable: el generador omite los WAV que ya
+        existen, por lo que vuelve a la cola conservando el trabajo hecho. El
+        entrenamiento TensorFlow no tiene un checkpoint reanudable y se marca
+        como fallido para no mezclar una ejecución parcial con otra nueva.
+        """
         async with AsyncSessionLocal() as session:
             rows = (
                 await session.execute(select(WakewordJob).where(WakewordJob.status.in_(RUNNING)))
             ).scalars()
             for job in rows:
-                job.status = "failed"
-                job.error = "La api se reinició durante el entrenamiento; vuelve a lanzarlo"
-                job.finished_at = datetime.now(UTC)
-                job.phase = None
+                if job.status == "preparing":
+                    job.status = "queued"
+                    job.error = None
+                    job.started_at = None
+                    job.finished_at = None
+                    job.phase = None
+                    progress = dict(job.progress or {})
+                    progress["waiting"] = {
+                        "reason": "La API se reinició; la preparación se reanudará sola",
+                        "since": time.time(),
+                    }
+                    job.progress = progress
+                else:
+                    job.status = "failed"
+                    job.error = (
+                        "La API se reinició durante el entrenamiento; vuelve a lanzarlo"
+                    )
+                    job.finished_at = datetime.now(UTC)
+                    job.phase = None
             await session.commit()
+        self._wake.set()
 
     # ── recursos ──
     async def resources(self, language: str) -> dict[str, Any]:
