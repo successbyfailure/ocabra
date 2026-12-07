@@ -35,6 +35,12 @@ dependencies = [
     "mcp>=0.9.0",
     "jsonschema>=4.21.0",
     "psutil>=5.9",
+    # Probar una palabra de activación entrenada en el propio api
+    # (POST /ocabra/training/wakeword/jobs/{id}/test): intérprete TFLite y el
+    # frontend de audio de microWakeWord. Unos 25 MB en la imagen.
+    "ai-edge-litert>=2.4",
+    "pymicro-features>=2.0",
+    "numpy>=1.26",
 ]
 
 [project.optional-dependencies]

@@ -468,7 +468,13 @@ def stt_filter(
     oCabra no reconoce. Las grabaciones del usuario no se filtran."""
     keys = key_words(phrases)
     api.stage = "filtering"
-    files = sorted(f for f in folder.glob("*.wav") if f.name.startswith(prefixes))
+    # Lo que ya aprobó (muestras reutilizadas de otro trabajo y rellenadas) no
+    # se vuelve a transcribir.
+    kept_file = folder / ".stt_kept"
+    kept = set(kept_file.read_text().split()) if kept_file.exists() else set()
+    files = sorted(
+        f for f in folder.glob("*.wav") if f.name.startswith(prefixes) and f.name not in kept
+    )
     rejected_dir = folder.parent / f"{folder.name}_rechazadas"
     stats: dict[str, dict[str, int]] = {}
     done = 0
@@ -487,10 +493,17 @@ def stt_filter(
             entry = stats.setdefault(source, {"kept": 0, "rejected": 0})
             if ok:
                 entry["kept"] += 1
+                kept.add(path.name)
             else:
                 entry["rejected"] += 1
                 rejected_dir.mkdir(exist_ok=True)
                 shutil.move(str(path), rejected_dir / path.name)
             if done % 50 == 0 or done == len(files):
                 emit("progress", stage="filtering", set=folder.name, done=done, total=len(files))
+    if folder.is_dir():
+        # Fichero nuevo y no reescritura: puede ser un enlace duro al del
+        # trabajo del que se copiaron las muestras.
+        tmp = kept_file.with_suffix(".tmp")
+        tmp.write_text("\n".join(sorted(kept)) + "\n")
+        tmp.replace(kept_file)
     return stats

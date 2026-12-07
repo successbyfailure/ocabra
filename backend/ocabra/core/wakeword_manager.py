@@ -35,6 +35,7 @@ import contextlib
 import hmac
 import io
 import json
+import os
 import re
 import secrets
 import shutil
@@ -51,6 +52,7 @@ from sqlalchemy import select
 
 from ocabra.config import settings
 from ocabra.core.training_manager import finite, parse_event, tail_lines, thin
+from ocabra.core.wakeword_planning import STAGE_END, track_stage
 from ocabra.database import AsyncSessionLocal
 from ocabra.db.wakeword import WakewordJob, WakewordSampleSet
 
@@ -87,6 +89,11 @@ PROFILE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,200}$")
 VRAM_MARGIN_MB = 1024
 # Política ``free_only``: cada cuánto se mira si ya hay VRAM libre.
 GPU_WAIT_POLL_S = 10.0
+# Probar el modelo con tu voz: audio corto y pocas inferencias a la vez (CPU).
+MAX_TEST_SECONDS = 15.0
+TEST_CONCURRENCY = 2
+# Casi palabras sugeridas por un LLM: lo que se espera a la respuesta.
+SUGGEST_TIMEOUT_S = 120.0
 
 
 class WakewordError(Exception):
@@ -425,6 +432,7 @@ class WakewordManager:
         self._last_save: dict[uuid.UUID, float] = {}
         self._pending: dict[uuid.UUID, list[dict]] = {}
         self._set_locks: dict[uuid.UUID, asyncio.Lock] = {}
+        self._test_slots = asyncio.Semaphore(TEST_CONCURRENCY)
 
     # ── ciclo de vida ──
     async def start(self) -> None:
@@ -903,6 +911,7 @@ class WakewordManager:
         config.pop("_owner", None)
         await self._check_gpu(data.get("gpu"))
         await self._check_sets(config)
+        await self._check_reuse(config)
         if owner is not None:
             await self._check_engine_access(config, owner)
             if getattr(owner, "key_group_id", None):
@@ -957,6 +966,10 @@ class WakewordManager:
             "gpu": changes["gpu"] if changes.get("gpu") is not None else parent.gpu,
             "config": deep_merge(dict(parent.config or {}), dict(changes.get("config") or {})),
         }
+        # Por defecto reutiliza las muestras del padre (``reuse_samples_from``;
+        # ``null``/``false``/``""`` en los cambios lo desactiva).
+        if "reuse_samples_from" not in (changes.get("config") or {}):
+            data["config"]["reuse_samples_from"] = str(parent.id)
         return await self.create_job(data, user_id, parent_id=parent.id, owner=owner)
 
     async def cancel_job(self, job_id: uuid.UUID) -> WakewordJob:
@@ -1100,6 +1113,7 @@ class WakewordManager:
         """Carpeta del trabajo: scripts, muestras del usuario y ``job.json``."""
         folder = self.job_dir(job.id)
         (folder / "out").mkdir(parents=True, exist_ok=True)
+        reuse = await self._reuse_samples(job, folder)
         for src in sorted(SCRIPTS_DIR.glob("*.py")):
             shutil.copy2(src, folder / src.name)
         config = job.config or {}
@@ -1120,6 +1134,18 @@ class WakewordManager:
         (folder / "job.json").write_text(
             json.dumps(build_job_file(job), ensure_ascii=False, indent=2)
         )
+        # La GPU por nombre y lo reutilizado: las estimaciones aprenden de esto.
+        metric: dict[str, Any] = {"event": "metric", "gpu_name": await self._gpu_name(job.gpu)}
+        if reuse is not None:
+            metric["reuse"] = reuse
+            with (folder / "log.txt").open("a", encoding="utf-8") as handle:
+                handle.write(
+                    f"[api] reutilizar muestras: {json.dumps(reuse, ensure_ascii=False)}\n"
+                )
+        try:
+            await self._apply_events(job.id, [metric], force=True)
+        except Exception as exc:  # noqa: BLE001 — informativo; no impide entrenar
+            logger.warning("wakeword_metric_failed", job_id=str(job.id), error=str(exc))
         return folder
 
     async def _apply_events(
@@ -1143,6 +1169,7 @@ class WakewordManager:
                 return
             for event in events:
                 apply_event(job, event)
+                track_stage(job, event, time.time())
             await session.commit()
 
     async def _stream(self, job_id: uuid.UUID, folder: Path, kind: str, **args: Any) -> int | None:
@@ -1166,6 +1193,8 @@ class WakewordManager:
         finally:
             await lines.aclose()
         await self._apply_events(job_id, [], force=True)
+        # Cierra la etapa en curso (tiempos por etapa para las estimaciones).
+        await self._apply_events(job_id, [{"event": STAGE_END, "ok": code == 0}], force=True)
         return code
 
     async def _run(self, job_id: uuid.UUID) -> None:
@@ -1306,6 +1335,432 @@ class WakewordManager:
             job.finished_at = datetime.now(UTC)
             await session.commit()
 
+    # ── Segunda tanda (07/12): casi palabras, estimación, umbral servido,
+    # prueba del modelo, reutilizar muestras y pods. Bloque aparte a propósito
+    # (lógica pura en ``wakeword_planning`` y ``wakeword_inference``). ──
+
+    async def suggest_model(self, owner: Any = None) -> str | None:
+        """Modelo de chat para sugerir casi palabras.
+
+        ``settings.wakeword_suggest_model`` si está puesto; si no, el primer
+        router de chat habilitado (``recomendado-*`` antes que el resto, por
+        orden alfabético) y, si no hay routers, el primer perfil de chat
+        cargado. Solo los que ``owner`` puede usar.
+        """
+        configured = settings.wakeword_suggest_model.strip()
+        if configured:
+            return configured
+        profiles = await self._profiles()
+
+        def allowed(profile: Any) -> bool:
+            return owner is None or owner.can_access_model(
+                profile.profile_id, profile.base_model_id
+            )
+
+        routers = sorted(
+            (
+                p
+                for p, _b, _s in profiles
+                if getattr(p, "profile_kind", None) == "router"
+                and getattr(p, "category", "llm") == "llm"
+                and allowed(p)
+            ),
+            key=lambda p: (not p.profile_id.startswith("recomendado-"), p.profile_id),
+        )
+        if routers:
+            return routers[0].profile_id
+        for profile, _backend, state in profiles:
+            if (
+                getattr(profile, "profile_kind", "execution") != "router"
+                and getattr(profile, "category", None) == "llm"
+                and self._loaded(state)
+                and allowed(profile)
+            ):
+                return profile.profile_id
+        return None
+
+    async def near_misses(
+        self,
+        *,
+        phrase: str,
+        language: str,
+        variants: list[str] | None = None,
+        auth_headers: dict[str, str] | None = None,
+        owner: Any = None,
+    ) -> dict[str, Any]:
+        """Casi palabras sugeridas por un LLM de oCabra, con las credenciales
+        de quien pregunta (``auth_headers``)."""
+        import httpx
+
+        from ocabra.core.wakeword_planning import (
+            clean_suggestions,
+            near_miss_messages,
+            parse_suggestions,
+        )
+
+        if not auth_headers:
+            raise WakewordError("Sin credenciales para llamar a la API", 401)
+        model = await self.suggest_model(owner)
+        if not model:
+            raise WakewordError(
+                "No hay ningún modelo de chat disponible para sugerir casi palabras "
+                "(instala uno o fija wakeword_suggest_model)",
+                503,
+            )
+        variants = [v for v in variants or [] if v.strip()]
+        body = {
+            "model": model,
+            "messages": near_miss_messages(phrase, language, variants),
+            "temperature": 0.8,
+            "max_tokens": 700,
+            "reasoning_effort": "off",
+            "stream": False,
+        }
+        try:
+            async with httpx.AsyncClient(
+                base_url=API_URL,
+                timeout=httpx.Timeout(SUGGEST_TIMEOUT_S, connect=10.0),
+                headers=auth_headers,
+            ) as client:
+                response = await client.post("/v1/chat/completions", json=body)
+        except httpx.TimeoutException as exc:
+            raise WakewordError(f"El modelo {model} tardó demasiado en responder", 504) from exc
+        except httpx.HTTPError as exc:
+            raise WakewordError(f"No se pudo llamar al modelo {model}: {exc}", 502) from exc
+        if response.status_code != 200:
+            try:
+                detail = response.json().get("error", {}).get("message")
+            except (ValueError, AttributeError):
+                detail = None
+            status = 503 if response.status_code in (429, 503) else 502
+            raise WakewordError(
+                f"El modelo {model} respondió {response.status_code}: "
+                f"{detail or response.text[:200]}",
+                status,
+            )
+        try:
+            message = response.json()["choices"][0]["message"]
+            text = message.get("content") or ""
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            raise WakewordError(f"Respuesta inesperada del modelo {model}", 502) from exc
+        suggestions = clean_suggestions(parse_suggestions(text), phrase, variants)
+        return {"suggestions": suggestions, "model": model}
+
+    async def _history(self) -> list[dict[str, Any]]:
+        """Trabajos terminados con tiempos por etapa, del más reciente al más viejo."""
+        from ocabra.core.wakeword_planning import HISTORY_JOBS
+
+        async with AsyncSessionLocal() as session:
+            rows = (
+                await session.execute(
+                    select(WakewordJob)
+                    .where(WakewordJob.status.in_(("completed", "failed")))
+                    .order_by(WakewordJob.finished_at.desc())
+                    .limit(HISTORY_JOBS * 4)
+                )
+            ).scalars()
+            out = []
+            for job in rows:
+                report = job.report or {}
+                if not report.get("stage_seconds"):
+                    continue
+                user = report.get("user_samples") or {}
+                out.append(
+                    {
+                        "config": job.config or {},
+                        "gpu": job.gpu,
+                        "gpu_name": report.get("gpu_name"),
+                        "stage_seconds": report["stage_seconds"],
+                        "reuse": report.get("reuse") or {},
+                        "user_samples": int(user.get("train", 0)) + int(user.get("holdout", 0))
+                        if isinstance(user, dict)
+                        else 0,
+                    }
+                )
+            return out
+
+    async def _gpu_name(self, gpu: int | None) -> str | None:
+        gm = getattr(self._app.state, "gpu_manager", None)
+        if gm is None or gpu is None:
+            return None
+        with contextlib.suppress(Exception):
+            for state in await gm.get_all_states():
+                if state.index == gpu:
+                    return state.name
+        return None
+
+    def _assets_seconds(self, config: dict[str, Any], language: str) -> float | None:
+        """Lo que falta en la caché, a ritmo de descarga; None si no se ve la caché."""
+        from ocabra.core.wakeword_planning import DEFAULT_FIXED, DOWNLOAD_BPS
+
+        cache = cache_dir_in_api()
+        if cache is None:
+            return None
+        catalog = resources_catalog(language, cache)
+        negatives = config.get("negatives") or {}
+        missing = 0
+        for item in catalog["negatives"]:
+            if item["id"] == "microwakeword" and not negatives.get("official", True):
+                continue
+            if item["id"] == "mls_speech" and not negatives.get("speech_language", True):
+                continue
+            if item.get("cached") is False:
+                missing += int(item.get("size_bytes") or 0)
+        seconds = DEFAULT_FIXED["assets"] + missing / DOWNLOAD_BPS
+        clones = (config.get("sources") or {}).get("clones") or {}
+        if clones.get("enabled"):
+            wanted = set(clones.get("corpora") or [])
+            absent = [c for c in catalog["corpora"] if c["id"] in wanted and c["cached"] is False]
+            seconds += 300 * len(absent)  # un clip de referencia por locutor de cada corpus
+        return seconds
+
+    async def estimate(
+        self, config: dict[str, Any], gpu: int | None, language: str = "es"
+    ) -> dict[str, Any]:
+        """Tiempo previsto por etapa (ver :func:`wakeword_planning.estimate`).
+
+        Si ``config.reuse_samples_from`` apunta a un trabajo compatible, las
+        etapas de muestras (y de características si se pueden copiar) cuentan 0.
+        """
+        from ocabra.core.wakeword_planning import estimate
+
+        language = (language or "es").split("-")[0].lower()
+        skip: tuple[str, ...] = ()
+        reuse_from = config.get("reuse_samples_from")
+        if reuse_from:
+            with contextlib.suppress(WakewordError, ValueError):
+                parent = await self.get_job(uuid.UUID(str(reuse_from)))
+                plan = await asyncio.to_thread(
+                    self._reuse_decision,
+                    parent,
+                    (config, parent.wake_word, language),
+                    config,
+                )
+                if plan.get("samples") == "full":
+                    skip = ("generating", "clones", "filtering")
+                    if plan.get("features"):
+                        skip = (*skip, "features")
+        user_samples = 0
+        for raw in (config.get("sources") or {}).get("user_sets") or []:
+            with contextlib.suppress(ValueError, OSError):
+                user_samples += len(self._index(uuid.UUID(str(raw))))
+        return estimate(
+            config,
+            gpu,
+            await self._gpu_name(gpu),
+            await self._history(),
+            user_samples=user_samples,
+            assets_seconds=await asyncio.to_thread(self._assets_seconds, config, language),
+            skip=skip,
+        )
+
+    async def set_cutoff(
+        self, job_id: uuid.UUID, cutoff: float, window: int | None = None
+    ) -> WakewordJob:
+        """Guarda el umbral (y la ventana) en el manifiesto servido y en ``out/``.
+
+        La URL de ESPHome y las descargas pasan a llevarlo; el trabajo anota
+        ``report.served_cutoff`` (con FA/h y rechazos esperados según la curva).
+        """
+        from ocabra.core.wakeword_planning import rewrite_manifest, served_cutoff_entry
+
+        if not 0.5 <= float(cutoff) <= 0.99:
+            raise WakewordError("El umbral tiene que estar entre 0,5 y 0,99")
+        if window is not None and not 1 <= int(window) <= 10:
+            raise WakewordError("La ventana tiene que estar entre 1 y 10")
+        async with AsyncSessionLocal() as session:
+            job = await session.get(WakewordJob, job_id)
+            if job is None:
+                raise WakewordError("Trabajo no encontrado", 404)
+            if job.status != "completed":
+                raise WakewordError("Solo se puede cambiar el umbral de un trabajo terminado", 409)
+            served = self.artifact(job, "json")
+            manifest = await asyncio.to_thread(rewrite_manifest, served, cutoff, window)
+            slug = job.artifacts["slug"]
+            out_manifest = self.job_dir(job_id) / "out" / f"{slug}.json"
+            if out_manifest.is_file():
+                await asyncio.to_thread(rewrite_manifest, out_manifest, cutoff, window)
+            micro = manifest.get("micro") or {}
+            report = dict(job.report or {})
+            report["served_cutoff"] = served_cutoff_entry(
+                cutoff, int(micro.get("sliding_window_size") or 5), report.get("roc")
+            )
+            job.report = report
+            await session.commit()
+            await session.refresh(job)
+            return job
+
+    async def test_model(self, job_id: uuid.UUID, upload: Path) -> dict[str, Any]:
+        """Pasa un audio (≤ ``MAX_TEST_SECONDS``) por el ``.tflite`` servido."""
+        from ocabra.core import wakeword_inference
+
+        if not wakeword_inference.available():
+            raise WakewordError(
+                "Falta ai-edge-litert o pymicro-features en esta imagen del api", 503
+            )
+        job = await self.get_job(job_id)
+        tflite = self.artifact(job, "tflite")
+        manifest = json.loads(self.artifact(job, "json").read_text())
+        micro = manifest.get("micro") or {}
+        cutoff = float(micro.get("probability_cutoff") or 0.9)
+        window = int(micro.get("sliding_window_size") or 5)
+        work = Path(await asyncio.to_thread(_mkdtemp, self.root / "tmp"))
+        try:
+            wav = work / "test.wav"
+            seconds = await convert_to_wav16k(upload, wav, MAX_TEST_SECONDS)
+            if seconds > MAX_TEST_SECONDS + 0.05:
+                raise WakewordError(f"Dura más de {int(MAX_TEST_SECONDS)} s")
+            if seconds < 0.2:
+                raise WakewordError("Está vacío")
+
+            def run() -> dict[str, Any]:
+                pcm = wakeword_inference.read_wav_pcm16(wav)
+                return wakeword_inference.run(tflite, pcm, cutoff, window)
+
+            async with self._test_slots:
+                return await asyncio.to_thread(run)
+        finally:
+            await asyncio.to_thread(shutil.rmtree, work, True)
+
+    async def _check_reuse(self, config: dict[str, Any]) -> None:
+        raw = config.get("reuse_samples_from")
+        if raw in (None, False, ""):
+            config.pop("reuse_samples_from", None)
+            return
+        try:
+            ident = uuid.UUID(str(raw))
+        except ValueError as exc:
+            raise WakewordError(f"reuse_samples_from no es un trabajo: {raw}") from exc
+        await self.get_job(ident)
+        config["reuse_samples_from"] = str(ident)
+
+    @staticmethod
+    def _listing(folder: Path) -> dict[str, int]:
+        """``{set/nombre: bytes}`` de los WAV de ``folder/<set>/``."""
+        if not folder.is_dir():
+            return {}
+        return {
+            f"{p.parent.name}/{p.name}": p.stat().st_size for p in sorted(folder.glob("*/*.wav"))
+        }
+
+    def _current_listing(self, ids: list[Any]) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for raw in ids:
+            folder = self.sample_dir(uuid.UUID(str(raw)))
+            for path in sorted(folder.glob("*.wav")) if folder.is_dir() else []:
+                out[f"{raw}/{path.name}"] = path.stat().st_size
+        return out
+
+    def _reuse_decision(
+        self, parent: WakewordJob, child: tuple[dict[str, Any], str, str], config: dict[str, Any]
+    ) -> dict[str, Any]:
+        """:func:`wakeword_planning.reuse_plan` más las comprobaciones de ficheros.
+
+        Añade ``features``: lista de subcarpetas de ``features/`` copiables.
+        """
+        from ocabra.core.wakeword_planning import reuse_plan
+
+        source = self.job_dir(parent.id) / "samples"
+        if not source.is_dir():
+            return {"samples": None, "reason": "el trabajo anterior no tiene muestras"}
+        plan = reuse_plan(
+            (parent.config or {}, parent.wake_word, parent.language),
+            child,
+            parent_generated=(source / ".ok").exists(),
+        )
+        plan["from"] = str(parent.id)
+        plan["features"] = []
+        if plan["samples"] != "full":
+            return plan
+        features = self.job_dir(parent.id) / "features"
+        old_cfg = parent.config or {}
+        old_sources = old_cfg.get("sources") or {}
+        new_sources = config.get("sources") or {}
+        same_user = self._listing(source / "user") == self._current_listing(
+            new_sources.get("user_sets") or []
+        ) and float(old_sources.get("user_holdout_share", 0.3)) == float(
+            new_sources.get("user_holdout_share", 0.3)
+        )
+        same_ambient = self._listing(source / "ambient") == self._current_listing(
+            (config.get("negatives") or {}).get("ambient_sets") or []
+        )
+        language = child[2].split("-")[0].lower()
+        candidates = {
+            "positive": same_user,
+            "adversarial": True,
+            f"speech_{language}": bool(
+                (config.get("negatives") or {}).get("speech_language", True)
+            ),
+            "ambient_user": same_ambient,
+        }
+        plan["features"] = [
+            name for name, ok in candidates.items() if ok and (features / name / ".ok").exists()
+        ]
+        return plan
+
+    async def _reuse_samples(self, job: WakewordJob, folder: Path) -> dict[str, Any] | None:
+        """Copia (con enlaces duros si se puede) las muestras de otro trabajo.
+
+        Ver «Qué invalida qué» en :mod:`ocabra.core.wakeword_planning`. Se
+        copia ``samples/`` salvo las grabaciones del usuario y el audio de la
+        casa (el gestor los vuelve a poner) y, si procede, carpetas de
+        ``features/`` con su ``.ok``. Nunca ``trained/`` ni ``out/``.
+        """
+        config = job.config or {}
+        raw = config.get("reuse_samples_from")
+        if not raw:
+            return None
+        samples = folder / "samples"
+        if any((samples / d).exists() for d in ("seen", "holdout", "adversarial", ".ok")):
+            return None  # ya tiene las suyas (reintento)
+        try:
+            parent = await self.get_job(uuid.UUID(str(raw)))
+        except (WakewordError, ValueError):
+            return {"samples": None, "from": str(raw), "reason": "no existe el trabajo"}
+        if parent.status in ACTIVE:
+            return {"samples": None, "from": str(raw), "reason": "el trabajo está en marcha"}
+        plan = await asyncio.to_thread(
+            self._reuse_decision, parent, (config, job.wake_word, job.language), config
+        )
+        if not plan.get("samples"):
+            return plan
+        await asyncio.to_thread(self._copy_reused, parent.id, folder, plan)
+        return plan
+
+    def _copy_reused(self, parent_id: uuid.UUID, folder: Path, plan: dict[str, Any]) -> None:
+        source = self.job_dir(parent_id)
+        skip = {"user", "ambient", "_ambient_train", "_ambient_test"}
+        samples = folder / "samples"
+        samples.mkdir(parents=True, exist_ok=True)
+        for item in sorted((source / "samples").iterdir()):
+            if item.name in skip:
+                continue
+            if item.is_dir():
+                _link_tree(item, samples / item.name)
+            elif item.name == ".ok":
+                if plan["samples"] == "full":
+                    (samples / ".ok").touch()
+            elif item.is_file():
+                _link_file(item, samples / item.name)
+        # El entrenador quita las ``usr-*`` copiadas y reparte las de ahora.
+        (samples / ".replace_user").touch()
+        for name in plan.get("features") or []:
+            _link_tree(source / "features" / name, folder / "features" / name)
+
+    async def pod_bundle(self, job_id: uuid.UUID) -> dict[str, Any]:
+        """Empaqueta un trabajo para entrenarlo en un pod (preparado, sin uso).
+
+        Prepara la carpeta como para ejecutarlo aquí y deja en ``tmp/`` un
+        ``.tar.gz`` con scripts, ``job.json`` y las muestras del usuario. Lo
+        que falta para usarlo está en el plan («Entrenar en pod: qué falta»).
+        """
+        from ocabra.core.wakeword_planning import write_pod_bundle
+
+        job = await self.get_job(job_id)
+        folder = await self.prepare_folder(job)
+        dest = self.root / "tmp" / f"pod-{job_id}.tar.gz"
+        return await asyncio.to_thread(write_pod_bundle, folder, dest)
+
 
 def _set_ids(config: dict[str, Any] | None) -> set[str]:
     config = config or {}
@@ -1325,6 +1780,25 @@ def _unique(name: str, index: dict[str, Any], folder: Path) -> str:
         candidate = f"{stem}-{n}.wav"
         n += 1
     return candidate
+
+
+def _link_file(src: Path, dest: Path) -> None:
+    """Enlace duro si es el mismo sistema de ficheros; si no, copia."""
+    if dest.exists():
+        return
+    try:
+        os.link(src, dest)
+    except OSError:
+        shutil.copy2(src, dest)
+
+
+def _link_tree(src: Path, dest: Path) -> None:
+    """Copia un árbol con enlaces duros (los ficheros ocultos, como ``.ok``, incluidos)."""
+    for root, _dirs, files in os.walk(src):
+        target = dest / Path(root).relative_to(src)
+        target.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            _link_file(Path(root) / name, target / name)
 
 
 def _mkdtemp(parent: Path) -> str:

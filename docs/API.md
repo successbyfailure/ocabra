@@ -461,6 +461,10 @@ la ruta (regla propia en Caddy).
 | GET | `/ocabra/training/wakeword/jobs/{job_id}/log` | Wake-word job log | `model_manager` |
 | POST | `/ocabra/training/wakeword/jobs/{job_id}/iterate` | Improve a job (new job from another with changes) | `model_manager` |
 | GET | `/ocabra/training/wakeword/jobs/{job_id}/download/{what}` | Download the trained model (tflite, json or zip) | `model_manager` |
+| POST | `/ocabra/training/wakeword/near-misses` | Suggest near-miss phrases (oCabra chat model, caller's credentials) | `model_manager` |
+| POST | `/ocabra/training/wakeword/estimate` | Estimate a job's duration per stage (measured rates or defaults) | `model_manager` |
+| PATCH | `/ocabra/training/wakeword/jobs/{job_id}/cutoff` | Save the served threshold (rewrites the ESPHome manifest) | `model_manager` |
+| POST | `/ocabra/training/wakeword/jobs/{job_id}/test` | Try the trained model on a recording (≤15 s) | `model_manager` |
 | GET | `/wakewords/{job_id}/{token}/{filename}` | Trained wake word for ESPHome (`<slug>.json` / `<slug>.tflite`) | token en la ruta (sin auth) |
 
 ## Daemon Ollama

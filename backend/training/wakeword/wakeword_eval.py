@@ -25,6 +25,26 @@ SOURCES = (
 MAX_PER_SOURCE = 400
 
 
+def _fresh_model(tflite: Path) -> Any:
+    """Un ``Model`` por clip, calentado con un segundo de silencio.
+
+    El modelo es de streaming y guarda estado entre llamadas: con un solo
+    ``Model`` para todos los clips, cada uno empezaba con lo que dejó el
+    anterior (07/12: una casi palabra puntuaba 0,87 detrás de otra y 0,002
+    sola; la primera casi palabra heredaba la última positiva, 0,95). Con el
+    estado a cero, en cambio, las primeras salidas valen 0,2–0,3 aunque sea
+    silencio. ESPHome lleva escuchando desde antes: un segundo de silencio
+    deja el estado como en el dispositivo. Igual que la prueba del api
+    (``ocabra.core.wakeword_inference``).
+    """
+    import numpy as np
+    from microwakeword.inference import Model
+
+    model = Model(str(tflite), stride=3)
+    model.predict_clip(np.zeros(16000, dtype=np.int16), step_ms=10)
+    return model
+
+
 def _score(model: Any, path: Path, window: int) -> float:
     import numpy as np
     import soundfile as sf
@@ -49,9 +69,7 @@ def evaluate(tflite: Path, samples: Path, cutoff: float, window: int = 5) -> dic
     palabras (cuanto más baja, mejor). Claves y campos los lee la UI.
     """
     import numpy as np
-    from microwakeword.inference import Model
 
-    model = Model(str(tflite), stride=3)
     scores: dict[str, list[float]] = {}
     positive: dict[str, bool] = {}
     for folder, prefix, source, is_positive in SOURCES:
@@ -60,7 +78,7 @@ def evaluate(tflite: Path, samples: Path, cutoff: float, window: int = 5) -> dic
         room = MAX_PER_SOURCE - len(bucket)
         step = max(1, len(files) // max(room, 1)) if room > 0 else 0
         for path in files[::step][:room] if step else []:
-            bucket.append(_score(model, path, window))
+            bucket.append(_score(_fresh_model(tflite), path, window))
         positive[source] = is_positive
     report: dict[str, Any] = {}
     for source, values in scores.items():

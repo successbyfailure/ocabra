@@ -9,6 +9,7 @@
 # floors in pyproject.toml if needed, build without this file, check, then
 #   docker compose exec api pip freeze --exclude-editable > backend/constraints.txt
 # (and keep this header).
+ai-edge-litert==2.4.1
 alembic==1.20.1
 annotated-doc==0.0.6
 annotated-types==0.8.0
@@ -17,6 +18,7 @@ APScheduler==3.11.3
 asyncpg==0.32.0
 attrs==26.1.0
 backoff==2.2.1
+backports.strenum==1.2.8
 bcrypt==5.0.0
 certifi==2026.10.23
 cffi==2.1.1
@@ -26,6 +28,7 @@ cryptography==50.0.2
 docker==7.2.0
 fastapi==0.163.1
 filelock==4.2.10
+flatbuffers==25.12.19
 fsspec==2026.9.0
 googleapis-common-protos==1.76.0
 greenlet==3.5.6
@@ -44,6 +47,8 @@ Mako==1.4.3
 MarkupSafe==3.0.4
 mcp==2.3.0
 mcp-types==2.3.0
+ml_dtypes==0.7.0
+numpy==2.4.6
 nvidia-ml-py==13.615.71
 opentelemetry-api==1.45.2
 opentelemetry-exporter-http-transport==0.66b2
@@ -62,6 +67,7 @@ pydantic==2.14.3
 pydantic-settings==2.16.3
 pydantic_core==2.50.4
 PyJWT==2.15.1
+pymicro-features==2.0.2
 pynvml==13.0.1
 python-dotenv==1.2.4
 python-multipart==0.0.34
