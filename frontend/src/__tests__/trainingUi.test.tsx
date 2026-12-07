@@ -40,6 +40,8 @@ vi.mock("@/api/client", () => ({
   api: {
     training: {
       wakeword: {
+        estimate: vi.fn().mockResolvedValue({ stages: [], totalSeconds: null, basis: null }),
+        sampleSets: { list: vi.fn().mockResolvedValue([]), files: vi.fn().mockResolvedValue([]), create: vi.fn(), upload: vi.fn(), fileUrl: () => "" },
         jobs: {
           get: mocks.jobsGet,
           log: vi.fn().mockResolvedValue([]),
@@ -265,7 +267,7 @@ describe("palabras de activación: funciones nuevas", () => {
     const w = waitingNotice({ waiting: { reason: "tráfico en whisper", since: now / 1000 - 600 } }, now)
     expect(w?.title).toMatch(/Esperando hueco en la GPU: hay tráfico de usuarios/)
     expect(w?.detail).toBe("tráfico en whisper")
-    expect(w?.since).toBe("desde hace 10 min")
+    expect(w?.since).toMatch(/^desde las \d\d:\d\d \(hace 10 min\)$/)
     expect(waitingNotice({ stage: "clones" })).toBeNull()
   })
 

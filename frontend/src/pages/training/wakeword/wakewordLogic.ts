@@ -316,9 +316,12 @@ export function waitingNotice(progress: WakewordProgress | null | undefined, now
   const sinceMs = typeof w.since === "number" ? (w.since > 1e12 ? w.since : w.since * 1000) : null
   const minutes = sinceMs != null ? Math.max(0, Math.floor((now - sinceMs) / 60000)) : null
   return {
-    title: "Esperando hueco en la GPU: hay tráfico de usuarios o no hay VRAM libre. El trabajo cede el turno y sigue solo en cuanto se libere.",
+    title: "Esperando hueco en la GPU: hay tráfico de usuarios o no hay memoria de GPU libre. El trabajo cede el turno y sigue solo en cuanto se libere.",
     detail: typeof w.reason === "string" && w.reason ? w.reason : null,
-    since: minutes == null ? null : minutes < 1 ? "desde hace menos de un minuto" : `desde hace ${formatSeconds(minutes * 60)}`,
+    since:
+      sinceMs == null || minutes == null
+        ? null
+        : `desde las ${clockTime(sinceMs, now)} (${minutes < 1 ? "hace menos de un minuto" : `hace ${formatSeconds(minutes * 60)}`})`,
   }
 }
 

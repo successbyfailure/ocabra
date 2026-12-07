@@ -41,7 +41,7 @@ export function useImproveSets(job: WakewordJob): ImproveSets {
   const [reloadToken, setReloadToken] = useState(0)
   const reload = useCallback(async () => {
     try {
-      setSets(await api.training.wakeword.sampleSets.list())
+      setSets((await api.training.wakeword.sampleSets.list()) ?? [])
     } catch {
       // Sin conjuntos (p. ej. 403 en modo 0 data): el panel lo ofrece igual.
     } finally {

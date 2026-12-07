@@ -36,7 +36,8 @@ vi.mock("@/api/client", () => ({
       wakeword: {
         resources: mocks.resources,
         preview: vi.fn().mockResolvedValue([]),
-        sampleSets: { list: mocks.sampleSetsList, files: vi.fn().mockResolvedValue([]), fileUrl: () => "" },
+        estimate: vi.fn().mockResolvedValue({ stages: [], totalSeconds: null, basis: null }),
+        sampleSets: { list: mocks.sampleSetsList, files: vi.fn().mockResolvedValue([]), create: vi.fn(), upload: vi.fn(), fileUrl: () => "" },
         jobs: {
           create: mocks.create,
           iterate: vi.fn(),

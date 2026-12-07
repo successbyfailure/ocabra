@@ -205,7 +205,17 @@ export function WakewordTab({
               }}
             />
           ) : (
-            current && <WakewordJobDetail job={current} onChanged={() => void onRefresh()} onImprove={(job) => onWizard(job.id)} />
+            current && (
+              <WakewordJobDetail
+                job={current}
+                onChanged={() => void onRefresh()}
+                onImprove={(job) => onWizard(job.id)}
+                onOpenJob={(id) => {
+                  onSelect(id)
+                  void onRefresh()
+                }}
+              />
+            )
           )}
         </div>
       )}

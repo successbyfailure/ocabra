@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
-import { AlertTriangle, Ban, Clock, Download, Loader2, Save, Sparkles, Trash2 } from "lucide-react"
+import { AlertTriangle, Ban, CheckCircle2, Clock, Download, ListChecks, Loader2, Save, Settings2, Trash2 } from "lucide-react"
 import { CartesianGrid, Line, LineChart, ReferenceDot, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { toast } from "sonner"
 import { api } from "@/api/client"
@@ -10,20 +10,20 @@ import { CopyButton, Hint } from "../common/fields"
 import { elapsed, formatBytes, pct } from "../common/format"
 import { LogViewer } from "../common/LogViewer"
 import { MetricCards } from "../common/MetricCards"
-import { StageLadder } from "../common/StageLadder"
 import { StatusBadge } from "../common/StatusBadge"
+import { ImproveWithVoice, useImproveSets } from "./ImproveWithVoice"
+import { PhaseTimeline } from "./PhaseTimeline"
 import { VoiceTestPanel } from "./VoiceTestPanel"
 import { languageLabel } from "./wakewordFormat"
 import {
-  STAGES,
+  clockTime,
   cutoffRange,
   esphomeYaml,
   interpolateRoc,
   manifestCutoff,
   publicJsonUrl,
+  resultSummary,
   sourceLabel,
-  stageIndex,
-  stageProgressPct,
   waitingNotice,
   sttFilterRows,
 } from "./wakewordLogic"
@@ -56,8 +56,75 @@ export function WaitingNotice({ job, now }: { job: WakewordJob; now?: number }) 
       <div>
         <p>{w.title}</p>
         {(w.detail || w.since) && <p className="mt-0.5 text-amber-300/80">{[w.detail, w.since].filter(Boolean).join(" · ")}</p>}
+        <p className="mt-0.5 text-amber-300/80">No hay cuenta atrás mientras espera: el tiempo restante vuelve a calcularse cuando siga.</p>
       </div>
     </div>
+  )
+}
+
+/** Lleva la vista a una sección del detalle («Qué hacer ahora»). */
+function scrollToSection(id: string) {
+  document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" })
+}
+
+/** Resultado en lenguaje llano y lista de siguientes pasos (trabajos terminados). */
+export function ResultSummary({ job, cutoff }: { job: WakewordJob; cutoff: number | null }) {
+  const lines = resultSummary(job.report, cutoff)
+  const trainCutoff = job.report?.probability_cutoff ?? null
+  const warning = typeof job.report?.raw?.warning === "string" ? job.report.raw.warning : null
+  const steps: { id: string; label: string; detail: string }[] = [
+    { id: `ww-esphome-${job.id}`, label: "Copiar el YAML a ESPHome", detail: "pégalo en el dispositivo y vuelve a compilar: descarga el modelo de la URL." },
+    { id: `ww-voice-test-${job.id}`, label: "Probar con tu voz", detail: "di la palabra y frases parecidas y mira cuándo se activa." },
+    { id: `ww-improve`, label: "Grabar tomas y reentrenar", detail: "las tomas que el modelo falla son las que más le enseñan." },
+    {
+      id: `ww-threshold-${job.id}`,
+      label: "Ajustar el umbral",
+      detail: "más alto = menos falsas activaciones pero te ignora más veces; más bajo = responde más pero se dispara más sin querer.",
+    },
+    { id: `ww-by-source-${job.id}`, label: "Ver falsas activaciones", detail: "cuántas veces por hora se dispararía solo y qué frases parecidas se cuelan." },
+  ]
+  return (
+    <section className="space-y-3 rounded-md border border-emerald-500/30 bg-emerald-500/5 p-3" data-testid="ww-result-summary">
+      {lines.length > 0 && (
+        <div className="space-y-1">
+          <h4 className="flex items-center gap-1.5 text-sm font-medium">
+            <CheckCircle2 size={14} className="text-emerald-400" /> Cómo ha quedado
+            {cutoff != null && <span className="text-xs font-normal text-muted-foreground">(con el umbral {cutoff.toFixed(2)})</span>}
+          </h4>
+          <ul className="list-disc space-y-0.5 pl-5 text-sm">
+            {lines.map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+          </ul>
+          <p className="text-[11px] text-muted-foreground">
+            Medido con tomas que el modelo no vio al entrenar; en tu casa puede variar: pruébalo con tu voz.
+            {trainCutoff != null && cutoff != null && Math.abs(trainCutoff - cutoff) >= 0.005
+              ? ` El acierto por tipo de voz se midió con el umbral de entrenamiento (${trainCutoff.toFixed(2)}).`
+              : ""}
+          </p>
+        </div>
+      )}
+      {warning && (
+        <p className="flex items-start gap-1.5 text-xs text-amber-300">
+          <AlertTriangle size={13} className="mt-0.5 shrink-0" /> {warning}
+        </p>
+      )}
+      <div>
+        <h4 className="mb-1 flex items-center gap-1.5 text-sm font-medium">
+          <ListChecks size={14} /> Qué hacer ahora
+        </h4>
+        <ol className="list-decimal space-y-0.5 pl-5 text-sm">
+          {steps.map((st) => (
+            <li key={st.id}>
+              <button type="button" onClick={() => scrollToSection(st.id)} className="text-primary underline-offset-2 hover:underline">
+                {st.label}
+              </button>
+              <span className="text-xs text-muted-foreground">: {st.detail}</span>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
   )
 }
 
@@ -65,10 +132,14 @@ export function WakewordJobDetail({
   job: summary,
   onChanged,
   onImprove,
+  onOpenJob,
 }: {
   job: WakewordJob
   onChanged: () => void
+  /** Abre el asistente con la configuración de este trabajo para cambiarla. */
   onImprove: (job: WakewordJob) => void
+  /** Muestra otro trabajo (el nuevo tras «Reentrenar con mis tomas»). */
+  onOpenJob?: (id: string) => void
 }) {
   // La lista no trae la curva ROC: se pide el detalle.
   const [detail, setDetail] = useState<WakewordJob | null>(null)
@@ -99,8 +170,7 @@ export function WakewordJobDetail({
   useEffect(() => setCutoff(null), [job.id])
   const current = cutoff ?? served ?? hi
   const at = interpolateRoc(roc, current)
-  const stage = stageIndex(job.phase)
-  const stagePct = stageProgressPct(job.progress)
+  const improve = useImproveSets(job)
   const url = publicJsonUrl(job, window.location.origin)
   const moved = cutoff != null && served != null && Math.abs(cutoff - served) >= 0.005
   const yaml = url ? (moved || !job.esphomeYaml ? esphomeYaml(url, cutoff, served) : job.esphomeYaml) : null
@@ -143,16 +213,17 @@ export function WakewordJobDetail({
             {languageLabel(job.language)}
             {job.gpu != null ? ` · GPU ${job.gpu}` : ""}
             {job.config.train?.steps ? ` · ${job.config.train.steps.toLocaleString()} pasos` : ""}
-            {job.config.target_faph != null ? ` · meta ${job.config.target_faph} falsas activaciones/h` : ""}
-            {job.startedAt ? ` · ${elapsed(job.startedAt, job.finishedAt)}` : ""}
+            {job.config.target_faph != null ? ` · meta: ${job.config.target_faph} falsas activaciones por hora` : ""}
+            {job.startedAt ? ` · ${job.finishedAt ? "duró" : "lleva"} ${elapsed(job.startedAt, job.finishedAt)}` : ""}
+            {job.finishedAt ? ` · terminó ${clockTime(Date.parse(job.finishedAt))}` : ""}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge status={job.status} waiting={active && !!job.progress?.waiting} />
           {!active && (
-            <button type="button" onClick={() => onImprove(job)} className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground"
-              title="Crea un trabajo nuevo a partir de este (más muestras, más pasos…), reutilizando las muestras generadas">
-              <Sparkles size={12} /> Mejorar
+            <button type="button" onClick={() => onImprove(job)} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted"
+              title="Abre el asistente con la configuración de este trabajo para cambiar voces, pasos o negativos; crea un trabajo nuevo y reutiliza lo que no cambie">
+              <Settings2 size={12} /> Cambiar ajustes y reentrenar
             </button>
           )}
           {active ? (
@@ -180,18 +251,18 @@ export function WakewordJobDetail({
 
       {active && <WaitingNotice job={job} />}
 
-      <StageLadder stages={STAGES} current={stage} completed={job.status === "completed"} active={active} currentPct={stagePct} failed={job.status === "failed"} />
-      {active && stagePct != null && (
-        <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-          <div className={`h-full transition-all ${job.progress?.waiting ? "bg-amber-400" : "bg-primary"}`} style={{ width: `${stagePct}%` }} />
-        </div>
-      )}
+      {job.status === "completed" && <ResultSummary job={job} cutoff={served} />}
+
+      <PhaseTimeline job={job} />
 
       {job.error && <pre className="whitespace-pre-wrap rounded-md bg-red-500/10 p-2 text-xs text-red-200">{job.error}</pre>}
 
       {seriesFromCurve(job.curve).length > 0 && (
         <div>
-          <p className="mb-1 text-xs font-medium text-muted-foreground">Entrenamiento</p>
+          <p className="mb-1 flex items-center gap-1 text-xs font-medium text-muted-foreground">
+            Curva del entrenamiento
+            <Hint text="Acierto (recall) y falsas activaciones por hora medidos cada pocos miles de pasos con el conjunto de validación. Lo normal es que el acierto suba y las falsas activaciones bajen." />
+          </p>
           <CurveChart series={seriesFromCurve(job.curve)} height={208} />
         </div>
       )}
@@ -200,27 +271,27 @@ export function WakewordJobDetail({
         <MetricCards
           columns={4}
           items={[
-            { label: "Umbral servido", value: served != null ? served.toFixed(2) : "—", hint: "Probabilidad a partir de la cual se activa. Más alto = menos falsas activaciones y más rechazos." },
-            { label: "Falsas activaciones/h", value: report.expected_faph != null ? report.expected_faph.toFixed(2) : "—", hint: "Veces por hora que se activaría sin que nadie diga la palabra (medido con habla y ruido)." },
-            { label: "Rechazos esperados", value: pct(report.expected_frr, 1), hint: "Veces que dices la palabra y no se activa (en clips limpios)." },
-            { label: "Tamaño", value: formatBytes(report.tflite_bytes) },
+            { label: "Umbral servido", value: served != null ? served.toFixed(2) : "—", hint: "Probabilidad (0–1) a partir de la cual se activa. Más alto = menos falsas activaciones y más rechazos." },
+            { label: "Falsas activaciones por hora", value: report.expected_faph != null ? report.expected_faph.toFixed(2) : "—", hint: "Veces por hora que se activaría sin que nadie diga la palabra (medido con horas de conversación y ruido), con el umbral elegido al entrenar." },
+            { label: "Rechazos", value: pct(report.expected_frr, 1), hint: "Veces que se dice la palabra y no se activa, medido con tomas no vistas a las que se añade ruido de fondo fuerte y eco." },
+            { label: "Tamaño del modelo", value: formatBytes(report.tflite_bytes), hint: "Lo que ocupa el .tflite en el ESP32." },
           ]}
         />
       )}
 
       {rocRows.length > 1 && (
-        <div className="space-y-2 rounded-md border border-border p-3">
+        <div id={`ww-threshold-${job.id}`} className="space-y-2 rounded-md border border-border p-3">
           <p className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-            Falsas activaciones por hora ↔ rechazos
-            <Hint text="Cada punto es un umbral: hacia la izquierda se activa menos sin querer pero te ignora más veces." />
+            Umbral: falsas activaciones por hora ↔ rechazos
+            <Hint text="Cada punto es un umbral: hacia la izquierda se activa menos sin querer pero te ignora más veces. Mueve el deslizador y guárdalo para que ESPHome lo use." />
           </p>
           <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={rocRows} margin={{ top: 5, right: 10, bottom: 15, left: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                <XAxis dataKey="faph" type="number" fontSize={11} domain={[0, "auto"]} label={{ value: "falsas activaciones/h", position: "insideBottom", offset: -8, fontSize: 11 }} />
+                <XAxis dataKey="faph" type="number" fontSize={11} domain={[0, "auto"]} label={{ value: "falsas activaciones por hora", position: "insideBottom", offset: -8, fontSize: 11 }} />
                 <YAxis dataKey="frr" type="number" fontSize={11} unit=" %" domain={[0, "auto"]} />
-                <Tooltip formatter={(v: number, n: string) => (n === "rechazos" ? `${v.toFixed(1)} %` : v)} labelFormatter={(v: number) => `${v} FA/h`} />
+                <Tooltip formatter={(v: number, n: string) => (n === "rechazos" ? `${v.toFixed(1)} %` : v)} labelFormatter={(v: number) => `${v} falsas activaciones por hora`} />
                 <Line type="monotone" dataKey="frr" name="rechazos" stroke="#60a5fa" dot={{ r: 2 }} isAnimationActive={false} />
                 {at && <ReferenceDot x={at.faph} y={at.frr * 100} r={5} fill="#f59e0b" stroke="none" />}
               </LineChart>
@@ -254,20 +325,25 @@ export function WakewordJobDetail({
           {at && (
             <p className="text-sm" data-testid="ww-at-cutoff">
               Con {current.toFixed(2)}: ~<strong>{at.faph.toFixed(2)}</strong> falsas activaciones por hora y{" "}
-              <strong>{pct(at.frr, 1)}</strong> de rechazos (clips limpios).
+              <strong>{pct(at.frr, 1)}</strong> de rechazos (con ruido y eco).
             </p>
           )}
         </div>
       )}
 
       {report && report.by_source.length > 0 && (
+        <div id={`ww-by-source-${job.id}`} className="space-y-1">
+        <p className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+          Acierto por tipo de voz
+          <Hint text="Tomas limpias que el modelo no vio al entrenar, con el umbral elegido al entrenar. «Casi palabras» son frases parecidas que NO deben activarlo: cuantas menos se cuelen, mejor." />
+        </p>
         <table className="w-full text-xs">
           <thead className="text-left text-muted-foreground">
             <tr>
-              <th className="py-1">Fuente</th>
-              <th className="py-1">Clips</th>
-              <th className="py-1">Acierto</th>
-              <th className="py-1">Se cuelan</th>
+              <th className="py-1">Voces</th>
+              <th className="py-1">Tomas medidas</th>
+              <th className="py-1" title="De cada 100 veces que se dice la palabra, cuántas se activa">Se activa</th>
+              <th className="py-1" title="Casi palabras que lo activan por error">Se cuelan</th>
             </tr>
           </thead>
           <tbody>
@@ -281,12 +357,14 @@ export function WakewordJobDetail({
             ))}
           </tbody>
         </table>
+        </div>
       )}
 
       {sttRows.length > 0 && (
         <details className="rounded-md border border-border p-3 text-xs">
           <summary className="cursor-pointer text-muted-foreground">
-            Filtro de inteligibilidad (STT): qué muestras se entendieron
+            Filtro de inteligibilidad: qué tomas sintéticas se entendieron
+            <Hint text="Cada toma generada se pasa por el reconocedor de voz (STT) de oCabra; las que no dicen la palabra se descartan para no enseñarle una palabra equivocada." />
             {sttRows.some((r) => r.warn) && <span className="ml-2 text-amber-300">· una fuente perdió la mayoría</span>}
           </summary>
           <table className="mt-2 w-full">
@@ -321,7 +399,8 @@ export function WakewordJobDetail({
       )}
 
       {job.status === "completed" && (
-        <div className="space-y-3 rounded-md border border-border p-3">
+        <div id={`ww-esphome-${job.id}`} className="space-y-3 rounded-md border border-border p-3">
+          <p className="text-xs font-medium text-muted-foreground">Usarlo en ESPHome</p>
           <div className="flex flex-wrap gap-2">
             {(["tflite", "json", "zip"] as const).map((kind) => (
               <a
@@ -330,7 +409,7 @@ export function WakewordJobDetail({
                 className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted"
                 download
               >
-                <Download size={12} /> .{kind}
+                <Download size={12} /> {kind === "tflite" ? "Modelo (.tflite)" : kind === "json" ? "Manifiesto (.json)" : "Todo (.zip)"}
               </a>
             ))}
           </div>
@@ -361,7 +440,18 @@ export function WakewordJobDetail({
         </div>
       )}
 
-      {job.status === "completed" && <VoiceTestPanel jobId={job.id} cutoff={served} />}
+      {job.status === "completed" && (
+        <div id={`ww-voice-test-${job.id}`}>
+          <VoiceTestPanel
+            jobId={job.id}
+            cutoff={served}
+            onAddPositive={(blob, filename) => improve.addTake("positive", blob, filename)}
+            onAddAmbient={(blob, filename) => improve.addTake("ambient", blob, filename)}
+          />
+        </div>
+      )}
+
+      {(active || job.status === "completed") && <ImproveWithVoice job={job} improve={improve} onOpenJob={onOpenJob} />}
 
       <LogViewer load={() => api.training.wakeword.jobs.log(job.id, 300)} active={active} sourceKey={job.id} />
     </div>
