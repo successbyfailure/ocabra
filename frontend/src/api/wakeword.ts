@@ -23,6 +23,8 @@ import type {
   WakewordSourceResult,
   WakewordUploadResult,
   WakewordConfig,
+  WakewordEstimate,
+  WakewordTestResult,
 } from "@/types/wakeword"
 
 const BASE_PATH = "/ocabra/training/wakeword"
@@ -104,6 +106,7 @@ export function normalizeReport(raw: unknown): WakewordReport | null {
     by_source: bySource,
     tflite_bytes: numOrNull(raw, "tflite_bytes"),
     seconds: numOrNull(raw, "seconds"),
+    served_cutoff: numOrNull(raw, "served_cutoff"),
     raw,
   }
 }
@@ -265,6 +268,37 @@ export function normalizeUploadResult(raw: unknown): WakewordUploadResult {
   }
 }
 
+export function normalizeEstimate(raw: unknown): WakewordEstimate {
+  const r = isRecord(raw) ? raw : {}
+  const stages = records(r.stages)
+    .map((x) => ({ stage: String(x.stage ?? x.id ?? x.name ?? ""), seconds: Number(x.seconds ?? x.s ?? NaN) }))
+    .filter((x) => x.stage && Number.isFinite(x.seconds))
+  const total = numOrNull(r, "total_seconds") ?? (stages.length ? stages.reduce((a, x) => a + x.seconds, 0) : null)
+  const basis = pick(r, "basis")
+  return {
+    stages,
+    totalSeconds: total,
+    basis: basis == null ? null : typeof basis === "string" ? basis : isRecord(basis) ? String(basis.source ?? basis.kind ?? JSON.stringify(basis)) : String(basis),
+  }
+}
+
+export function normalizeTestResult(raw: unknown): WakewordTestResult {
+  const r = isRecord(raw) ? raw : {}
+  const probabilities = list(r.probabilities)
+    .map((p): [number, number] | null => {
+      if (Array.isArray(p) && p.length >= 2) return [Number(p[0]), Number(p[1])]
+      if (isRecord(p)) return [Number(p.t ?? p.time ?? p.t_s), Number(p.p ?? p.probability)]
+      return null
+    })
+    .filter((p): p is [number, number] => !!p && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+  return {
+    probabilities,
+    detections: list(r.detections).map(Number).filter(Number.isFinite),
+    cutoff: numOrNull(r, "cutoff") ?? numOrNull(r, "probability_cutoff"),
+    window: numOrNull(r, "window") ?? numOrNull(r, "sliding_window_size"),
+  }
+}
+
 async function upload<T>(path: string, form: FormData): Promise<T> {
   const res = await httpFetch(path, { method: "POST", body: form })
   if (!res.ok) await raiseForStatus(res)
@@ -313,5 +347,22 @@ export const wakewordApi = {
       request<unknown>("POST", `${BASE_PATH}/jobs/${enc(id)}/iterate`, data).then(normalizeJob),
     downloadUrl: (id: string, kind: "tflite" | "json" | "zip") =>
       remotePath(`${BASE_PATH}/jobs/${enc(id)}/download/${kind}`),
+    /** Guarda el umbral en el manifiesto servido (ESPHome lo lee de la URL). */
+    setCutoff: (id: string, data: { probability_cutoff: number; sliding_window_size?: number | null }) =>
+      request<unknown>("PATCH", `${BASE_PATH}/jobs/${enc(id)}/cutoff`, data).then(normalizeJob),
+    /** Pasa una grabación (≤15 s) por el modelo entrenado. */
+    test: (id: string, file: Blob, filename = `prueba-${Date.now()}.webm`) => {
+      const form = new FormData()
+      form.append("file", file, filename)
+      return upload<unknown>(`${BASE_PATH}/jobs/${enc(id)}/test`, form).then(normalizeTestResult)
+    },
   },
+  /** Casi palabras sugeridas por un LLM de oCabra (con las credenciales de quien pregunta). */
+  nearMisses: (data: { phrase: string; language: string }) =>
+    request<unknown>("POST", `${BASE_PATH}/near-misses`, data).then((r) =>
+      unwrap(r, "suggestions").map(String).map((x) => x.trim()).filter(Boolean),
+    ),
+  /** Tiempo estimado por etapa con los ritmos medidos en esa GPU. */
+  estimate: (data: { config: WakewordConfig; gpu: number | null }) =>
+    request<unknown>("POST", `${BASE_PATH}/estimate`, data).then(normalizeEstimate),
 }

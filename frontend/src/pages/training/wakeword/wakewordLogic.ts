@@ -1,7 +1,10 @@
 // Lógica pura del asistente de palabras de activación (testeable sin DOM).
 
+import { formatSeconds } from "../common/format"
 import type {
   WakewordConfig,
+  WakewordEstimate,
+  WakewordProgress,
   WakewordJob,
   WakewordPreset,
   WakewordResources,
@@ -44,18 +47,17 @@ export function presetFromSteps(steps: number | undefined): WakewordPreset {
   return PRESETS.find((p) => p.steps === steps)?.id ?? "normal"
 }
 
-/** Minutos estimados: [mínimo, máximo] sumando preparación y entrenamiento. */
+/**
+ * Minutos estimados sin ritmos medidos: [mínimo, máximo] sumando preparación
+ * y entrenamiento. Solo de reserva: el paso «Entrenar» pide al backend la
+ * estimación con los ritmos reales de esa GPU (POST estimate).
+ */
 export function estimateMinutes(steps: number): [number, number] {
   const train = Math.round(steps / STEPS_PER_MINUTE)
   return [train + PREP_MINUTES[0], train + PREP_MINUTES[1]]
 }
 
-export function formatMinutes(minutes: number): string {
-  if (minutes < 60) return `${minutes} min`
-  const h = Math.floor(minutes / 60)
-  const m = minutes % 60
-  return m ? `${h} h ${m} min` : `${h} h`
-}
+export { formatMinutes } from "../common/format"
 
 export const TARGET_FAPH = [0.25, 0.5, 1]
 
@@ -291,10 +293,112 @@ export function publicJsonUrl(job: WakewordJob, origin: string): string | null {
 }
 
 /** YAML para pegar en ESPHome; el umbral solo si se ha movido respecto al del manifiesto. */
+/** Umbral que tiene ahora el manifiesto servido: el guardado a mano o el elegido al entrenar. */
+export function manifestCutoff(report: { probability_cutoff: number | null; served_cutoff?: number | null } | null): number | null {
+  return report?.served_cutoff ?? report?.probability_cutoff ?? null
+}
+
 export function esphomeYaml(url: string, cutoff?: number | null, manifestCutoff?: number | null): string {
   const lines = ["micro_wake_word:", "  models:", `    - model: ${url}`]
   if (cutoff != null && (manifestCutoff == null || Math.abs(cutoff - manifestCutoff) >= 0.005)) {
     lines.push(`      probability_cutoff: ${cutoff.toFixed(2)}`)
   }
   return lines.join("\n") + "\n"
+}
+
+// ── Espera de GPU (clase «de fondo») ──────────────────────────────────────────
+
+/** Aviso «Esperando hueco en la GPU…» si el trabajo está esperando, o null. */
+export function waitingNotice(progress: WakewordProgress | null | undefined, now = Date.now()): { title: string; detail: string | null; since: string | null } | null {
+  const w = progress?.waiting
+  if (!w || typeof w !== "object") return null
+  const sinceMs = typeof w.since === "number" ? (w.since > 1e12 ? w.since : w.since * 1000) : null
+  const minutes = sinceMs != null ? Math.max(0, Math.floor((now - sinceMs) / 60000)) : null
+  return {
+    title: "Esperando hueco en la GPU: hay tráfico de usuarios o no hay VRAM libre. El trabajo cede el turno y sigue solo en cuanto se libere.",
+    detail: typeof w.reason === "string" && w.reason ? w.reason : null,
+    since: minutes == null ? null : minutes < 1 ? "desde hace menos de un minuto" : `desde hace ${formatSeconds(minutes * 60)}`,
+  }
+}
+
+// ── Estimación por etapa ──────────────────────────────────────────────────────
+
+const ESTIMATE_STAGE_LABELS: Record<string, string> = {
+  assets: "Recursos",
+  generating: "Generación",
+  piper: "Piper",
+  libritts: "LibriTTS",
+  clones: "Clones",
+  filtering: "Filtro STT",
+  stt_filter: "Filtro STT",
+  features: "Características",
+  training: "Entrenamiento",
+  train: "Entrenamiento",
+  exporting: "Exportación",
+  evaluating: "Evaluación",
+}
+
+export function estimateStageLabel(stage: string): string {
+  return ESTIMATE_STAGE_LABELS[stage] ?? STAGES.find((s) => s.id === stage)?.label ?? stage
+}
+
+/** «medidos en esta GPU» / «valores por defecto»… */
+export function estimateBasisText(estimate: WakewordEstimate | null): string {
+  const b = (estimate?.basis ?? "").toLowerCase()
+  if (!b) return "sin indicar de dónde salen"
+  if (/measur|medid|history|hist/.test(b)) return "ritmos medidos en trabajos anteriores en esta GPU"
+  if (/default|defecto|fallback/.test(b)) return "valores por defecto (aún no hay trabajos medidos en esta GPU)"
+  return estimate?.basis ?? ""
+}
+
+// ── Fuentes de la evaluación y comparación ────────────────────────────────────
+
+const SOURCE_LABELS: Record<string, string> = {
+  synthetic: "Sintéticas no vistas",
+  synthetic_unseen: "Sintéticas no vistas",
+  piper: "Piper no vistas",
+  holdout: "Sintéticas no vistas",
+  clones: "Clones no vistos",
+  clones_unseen: "Clones no vistos",
+  user: "Tus grabaciones",
+  user_recordings: "Tus grabaciones",
+  near_misses: "Casi palabras",
+  adversarial: "Casi palabras",
+}
+
+export function sourceLabel(source: string): string {
+  return SOURCE_LABELS[source] ?? source
+}
+
+const fmtPct = (v: number | null | undefined, digits = 1) =>
+  v == null || !Number.isFinite(v) ? "—" : `${(v * 100).toLocaleString(undefined, { maximumFractionDigits: digits })} %`
+
+/** Tabla de comparación: acierto por fuente, FA/h, umbral, pasos… */
+export function wakewordCompareRows(jobs: WakewordJob[]): [string, string[]][] {
+  const rows: [string, string[]][] = [
+    ["Estado", jobs.map((j) => j.status)],
+    ["Palabra", jobs.map((j) => `«${j.wakeWord}»`)],
+    ["Pasos", jobs.map((j) => (j.config.train?.steps ? j.config.train.steps.toLocaleString() : "—"))],
+    ["Umbral servido", jobs.map((j) => manifestCutoff(j.report)?.toFixed(2) ?? "—")],
+    ["FA/h esperadas", jobs.map((j) => (j.report?.expected_faph != null ? j.report.expected_faph.toFixed(2) : "—"))],
+    ["Rechazos esperados", jobs.map((j) => fmtPct(j.report?.expected_frr))],
+    ["Meta FA/h", jobs.map((j) => (j.config.target_faph != null ? String(j.config.target_faph) : "—"))],
+  ]
+  // Una fila por fuente (unión de las de todos los trabajos, con la etiqueta común).
+  const labels: string[] = []
+  for (const j of jobs) for (const r of j.report?.by_source ?? []) {
+    const l = sourceLabel(r.source)
+    if (!labels.includes(l)) labels.push(l)
+  }
+  for (const label of labels) {
+    const near = label === "Casi palabras"
+    rows.push([
+      near ? "Casi palabras que se cuelan" : `Acierto · ${label}`,
+      jobs.map((j) => {
+        const r = (j.report?.by_source ?? []).find((x) => sourceLabel(x.source) === label)
+        return r ? fmtPct(near ? (r.false_accept ?? r.recall) : r.recall) : "—"
+      }),
+    ])
+  }
+  return rows
 }
