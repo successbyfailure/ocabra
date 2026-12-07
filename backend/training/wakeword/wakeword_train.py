@@ -121,6 +121,21 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_") or "wakeword"
 
 
+# Lo deja el gestor al copiar las muestras de otro trabajo («Mejorar»): las
+# ``usr-*`` copiadas se quitan y las grabaciones del usuario se reparten de nuevo.
+REPLACE_USER = ".replace_user"
+
+
+def reset_user_samples(samples: Path) -> int:
+    """Quita las grabaciones del usuario ya repartidas (``usr-*``)."""
+    removed = 0
+    for split in ("seen", "holdout"):
+        for path in (samples / split).glob("usr-*.wav") if (samples / split).is_dir() else []:
+            path.unlink()
+            removed += 1
+    return removed
+
+
 def done_marker(path: Path) -> Path:
     return path / ".ok"
 
@@ -813,6 +828,8 @@ def main() -> int:
                 )  # fmt: skip
             emit("metric", clones=counts, speakers={"train": len(train_refs),
                                                     "holdout": len(holdout_refs)})  # fmt: skip
+        if (samples / REPLACE_USER).exists():
+            reset_user_samples(samples)
         user = place_user_samples(work, job["user_holdout_share"])
         if user["train"] or user["holdout"]:
             emit("metric", user_samples=user)
@@ -827,6 +844,16 @@ def main() -> int:
             }
             emit("metric", stt_filter=filtered)
         mark_done(samples)
+    elif (samples / REPLACE_USER).exists():
+        # Muestras reutilizadas de otro trabajo (``.ok`` copiado): solo se
+        # vuelven a repartir las grabaciones del usuario (entran las nuevas).
+        from wakeword_voices import place_user_samples
+
+        reset_user_samples(samples)
+        user = place_user_samples(work, job["user_holdout_share"])
+        if user["train"] or user["holdout"]:
+            emit("metric", user_samples=user)
+    (samples / REPLACE_USER).unlink(missing_ok=True)
     if args.stop_after == "generating":
         return 0
 

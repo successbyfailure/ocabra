@@ -132,3 +132,42 @@ def test_engine_payloads_per_engine():
     cb = wv.engine_payload("chatterbox-multilingual", "oye cabra", "es", rng)
     assert {"exaggeration", "cfg_weight", "temperature"} <= cb.keys()
     assert "max_new_tokens" not in cb
+    rng = random.Random(0)
+    qwen = wv.engine_payload("qwen3-tts-1.7b-base", "oye cabra", "es", rng)
+    assert qwen["language"] == "Spanish"
+    assert 48 <= qwen["max_new_tokens"] <= 120
+    assert "exaggeration" not in qwen
+    cb = wv.engine_payload("chatterbox-multilingual", "oye cabra", "es", rng)
+    assert {"exaggeration", "cfg_weight", "temperature"} <= cb.keys()
+    assert "max_new_tokens" not in cb
+
+
+def test_reusing_samples_replaces_old_user_takes(tmp_path):
+    samples = tmp_path / "samples"
+    for split in ("seen", "holdout"):
+        (samples / split).mkdir(parents=True)
+        (samples / split / "usr-old-t1_0000.wav").write_bytes(b"RIFF")
+        (samples / split / "piper_00000.wav").write_bytes(b"RIFF")
+    assert wt.reset_user_samples(samples) == 2
+    assert not list(samples.glob("*/usr-*.wav"))
+    assert len(list(samples.glob("*/piper_*.wav"))) == 2
+
+
+def test_stt_filter_skips_what_already_passed(tmp_path):
+    folder = tmp_path / "seen"
+    folder.mkdir()
+    for name in ("piper_00000.wav", "piper_00001.wav", "piper_00002.wav"):
+        (folder / name).write_bytes(b"RIFF")
+    (folder / ".stt_kept").write_text("piper_00000.wav\n")
+    heard: list[str] = []
+
+    class FakeApi:
+        def transcribe(self, path, language):
+            heard.append(path.name)
+            return "oye cabra" if path.name == "piper_00001.wav" else "otra cosa"
+
+    stats = wv.stt_filter(FakeApi(), folder, ["oye cabra"], "es", ("piper_",), lambda *a, **k: None)
+    assert sorted(heard) == ["piper_00001.wav", "piper_00002.wav"]
+    assert stats == {"piper": {"kept": 1, "rejected": 1}}
+    assert (folder / ".stt_kept").read_text().split() == ["piper_00000.wav", "piper_00001.wav"]
+    assert (tmp_path / "seen_rechazadas" / "piper_00002.wav").exists()

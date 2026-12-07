@@ -625,6 +625,160 @@ async def download(
     return FileResponse(path, media_type=media, filename=path.name)
 
 
+# ── segunda tanda: casi palabras, estimación, umbral servido y prueba ──
+
+
+class NearMissBody(BaseModel):
+    phrase: Annotated[str, Field(min_length=1, max_length=120)]
+    language: _LANGUAGE = "es"
+    variants: list[Annotated[str, Field(max_length=120)]] = Field(
+        default_factory=list, max_length=20
+    )
+
+
+@router.post("/training/wakeword/near-misses", summary="Suggest near-miss phrases")
+async def near_misses(
+    body: NearMissBody,
+    request: Request,
+    user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, Any]:
+    """Ask one of oCabra's chat models for phrases that sound like the wake word.
+
+    The request goes to ``/v1/chat/completions`` with the caller's own
+    credentials (their key or session), so it counts and is authorized as
+    theirs. The model is ``wakeword_suggest_model`` or, when empty, the first
+    enabled chat router (``recomendado-*`` first) the caller can use.
+
+    Parameters:
+        body: ``phrase``, ``language`` and optional pronunciation ``variants``
+            (they are filtered out of the answer, like the phrase itself).
+
+    Returns:
+        ``{suggestions: [str], model}`` — up to 12 phrases of 1–4 words, no
+        duplicates. 503 when there is no chat model, 502/504 when it fails or
+        does not answer in time.
+    """
+    try:
+        return await _manager(request).near_misses(
+            phrase=body.phrase,
+            language=body.language,
+            variants=body.variants,
+            auth_headers=_caller_auth(request),
+            owner=user,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _err(exc) from exc
+
+
+class EstimateBody(BaseModel):
+    config: dict[str, Any] = Field(default_factory=dict)
+    gpu: int | None = Field(default=None, ge=0, lt=64)
+    language: _LANGUAGE = "es"
+
+
+@router.post("/training/wakeword/estimate", summary="Estimate a wake-word job's duration")
+async def estimate(
+    body: EstimateBody,
+    request: Request,
+    _user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, Any]:
+    """Expected seconds per stage for a job config on a GPU.
+
+    Uses the rates measured in previous jobs (``report.stage_seconds``; the
+    training rate only from the same GPU) and falls back to defaults measured
+    on 06–07/12. Stages that ``config.reuse_samples_from`` would skip count 0.
+
+    Parameters:
+        body: ``config`` (as in ``POST jobs``), ``gpu`` (local index),
+            ``language``.
+
+    Returns:
+        ``{stages: [{stage, seconds, basis}], total_seconds, basis}`` with
+        ``basis`` = ``measured`` | ``defaults`` | ``mixed``.
+    """
+    try:
+        return await _manager(request).estimate(body.config, body.gpu, body.language)
+    except Exception as exc:  # noqa: BLE001
+        raise _err(exc) from exc
+
+
+class CutoffBody(BaseModel):
+    probability_cutoff: float = Field(ge=0.5, le=0.99)
+    sliding_window_size: int | None = Field(default=None, ge=1, le=10)
+
+
+@router.patch("/training/wakeword/jobs/{job_id}/cutoff", summary="Save the served threshold")
+async def set_cutoff(
+    job_id: uuid.UUID,
+    body: CutoffBody,
+    request: Request,
+    _user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, Any]:
+    """Rewrite the ESPHome manifest with another threshold (and window).
+
+    The public URL and the ``json``/``zip`` downloads serve it from then on;
+    ESPHome picks it up on its next build. The job records it in
+    ``report.served_cutoff`` with the FA/h and rejection rate the ROC curve
+    expects at that threshold.
+
+    Parameters:
+        body: ``probability_cutoff`` (0.5–0.99), optional
+            ``sliding_window_size`` (1–10).
+
+    Returns:
+        The job; 409 if it is not completed.
+    """
+    manager = _manager(request)
+    try:
+        row = await manager.set_cutoff(job_id, body.probability_cutoff, body.sliding_window_size)
+    except Exception as exc:  # noqa: BLE001
+        raise _err(exc) from exc
+    return job_dict(row, public_base(request))
+
+
+_TEST_UPLOAD_BYTES = 20 * 2**20
+
+
+@router.post("/training/wakeword/jobs/{job_id}/test", summary="Try the trained model on audio")
+async def test_model(
+    job_id: uuid.UUID,
+    request: Request,
+    file: Annotated[UploadFile, File()],
+    _user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, Any]:
+    """Run the trained streaming ``.tflite`` on a short recording, as ESPHome would.
+
+    Same inference as the trainer's evaluation (40 features every 10 ms,
+    stride 3, quantized input/output), with the served threshold and window:
+    the moving average of ``window`` probabilities triggers when it reaches
+    ``cutoff``, with a 1 s refractory period.
+
+    Parameters:
+        file: Audio of at most 15 s in any format ffmpeg reads (multipart).
+
+    Returns:
+        ``{probabilities: [[t_s, p]], smoothed: [[t_s, mean]], detections: [t_s],
+        cutoff, window, max_probability, max_smoothed, seconds}``. 400 for
+        unreadable or too long audio, 404 if the job has no model, 503 if this
+        api image lacks the inference libraries.
+    """
+    import asyncio
+
+    from ocabra.core.wakeword_manager import _mkdtemp
+
+    manager = _manager(request)
+    tmp = Path(await asyncio.to_thread(_mkdtemp, manager.root / "tmp"))
+    try:
+        _original, path, _size = await _save_upload(file, tmp, 0, _TEST_UPLOAD_BYTES)
+        return await manager.test_model(job_id, path)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise _err(exc) from exc
+    finally:
+        await asyncio.to_thread(shutil.rmtree, tmp, True)
+
+
 # ── público (ESPHome) ──
 
 

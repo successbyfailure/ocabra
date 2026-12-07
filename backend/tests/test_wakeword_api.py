@@ -259,3 +259,76 @@ def test_nodo_zero_data_no_ofrece_palabras_de_activacion(monkeypatch):
         resp = client.get(path)
         assert resp.status_code == 403, path
         assert resp.json()["detail"]["error"]["code"] == "zero_data_mode"
+        assert resp.status_code == 403, path
+        assert resp.json()["detail"]["error"]["code"] == "zero_data_mode"
+
+
+# ── segunda tanda ──
+
+
+def test_rutas_de_la_segunda_tanda(setup, monkeypatch):
+    app, manager = setup
+    got: dict = {}
+
+    async def fake_near(**kwargs):
+        got["near"] = kwargs
+        return {"suggestions": ["oye cobra"], "model": "recomendado-x"}
+
+    async def fake_estimate(config, gpu, language):
+        got["estimate"] = (config, gpu, language)
+        return {"stages": [], "total_seconds": 0, "basis": "defaults"}
+
+    job = _completed(manager)
+
+    async def fake_cutoff(job_id, cutoff, window):
+        got["cutoff"] = (job_id, cutoff, window)
+        return job
+
+    async def fake_test(job_id, path):
+        got["test"] = (job_id, path.read_bytes())
+        return {"probabilities": [[0.1, 0.5]], "detections": [], "cutoff": 0.9, "window": 5}
+
+    monkeypatch.setattr(manager, "near_misses", fake_near)
+    monkeypatch.setattr(manager, "estimate", fake_estimate)
+    monkeypatch.setattr(manager, "set_cutoff", fake_cutoff)
+    monkeypatch.setattr(manager, "test_model", fake_test)
+    client = TestClient(app)
+    base = "/ocabra/training/wakeword"
+    r = client.post(
+        f"{base}/near-misses",
+        json={"phrase": "oye cabra", "variants": ["oshe cabra"]},
+        headers={"Authorization": "Bearer sk-quien-pide"},
+    )
+    assert r.status_code == 200 and r.json()["suggestions"] == ["oye cobra"]
+    assert got["near"]["auth_headers"] == {"authorization": "Bearer sk-quien-pide"}
+    assert got["near"]["variants"] == ["oshe cabra"]
+    r = client.post(f"{base}/estimate", json={"config": {"train": {"steps": 9}}, "gpu": 1})
+    assert r.status_code == 200 and got["estimate"] == ({"train": {"steps": 9}}, 1, "es")
+    r = client.patch(f"{base}/jobs/{JOB_ID}/cutoff", json={"probability_cutoff": 0.9})
+    assert r.status_code == 200 and got["cutoff"] == (JOB_ID, 0.9, None)
+    assert r.json()["id"] == str(JOB_ID)
+    bad = client.patch(f"{base}/jobs/{JOB_ID}/cutoff", json={"probability_cutoff": 0.2})
+    assert bad.status_code == 422
+    bad = client.patch(
+        f"{base}/jobs/{JOB_ID}/cutoff",
+        json={"probability_cutoff": 0.9, "sliding_window_size": 11},
+    )
+    assert bad.status_code == 422
+    r = client.post(f"{base}/jobs/{JOB_ID}/test", files={"file": ("voz.webm", b"AUDIO")})
+    assert r.status_code == 200 and got["test"] == (JOB_ID, b"AUDIO")
+    assert r.json()["probabilities"] == [[0.1, 0.5]]
+
+
+def test_casi_palabras_sin_modelo_da_503(setup, monkeypatch):
+    app, manager = setup
+
+    async def no_model(**_kwargs):
+        raise wm.WakewordError("No hay ningún modelo de chat", 503)
+
+    monkeypatch.setattr(manager, "near_misses", no_model)
+    r = TestClient(app).post(
+        "/ocabra/training/wakeword/near-misses",
+        json={"phrase": "oye cabra"},
+        headers={"Authorization": "Bearer x"},
+    )
+    assert r.status_code == 503

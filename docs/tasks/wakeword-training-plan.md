@@ -268,3 +268,51 @@ voice_clone_prompt). LRU de 64 entradas. Sin cambios de API.
 sugerencias de casi palabras + estimación + guardar umbral + aviso de espera
 (`progress.waiting`) + selector `request_class` al crear claves.
 
+
+### Entrenar en pod: qué falta (07/12)
+
+Preparado: `WakewordManager.pod_bundle(job_id)` prepara la carpeta del trabajo
+y deja un `.tar.gz` con los scripts del entrenador, `job.json` y las muestras
+del usuario (`samples/user`, `samples/ambient`), más `bundle.json` con lo que
+la caché debe tener (`wakeword_planning.CACHE_REQUIREMENTS`). No lleva la
+caché ni lo generado. Nada lo llama todavía. Falta:
+
+1. **Caché en un volumen de red** (como los network volumes de RunPod de los
+   LoRA): ~20 GB (negativos de microWakeWord, MLS, ruido, RIR, generador
+   LibriTTS, voces Piper, referencias de locutores). Se llena una vez con
+   `wakeword_train.py --stop-after assets` en un pod barato y se monta en
+   `WAKEWORD_CACHE` en los siguientes. Ojo a la licencia no comercial de
+   parte (los negativos): el volumen es del usuario, no se redistribuye.
+2. **Equivalente a `pod_runner`**: imagen `ocabra-wakeword-trainer` publicada
+   en GHCR y un arranque que descargue el paquete (URL firmada del hub),
+   ejecute `wakeword_train.py --job job.json` sin `--stop-after` y reenvíe
+   los eventos `@@`.
+3. **Preparación en el pod**: los clones y el filtro STT llaman a la API;
+   desde un pod sería por el túnel de federación con la clave temporal (clase
+   `background`) o con TTS/STT propios en el pod. Lo más simple: preparar en
+   el hub (`wakeword-prepare`, como ahora) y mandar al pod solo
+   características + entrenamiento, empaquetando también `samples/` (cientos
+   de MB) en lugar de la caché entera.
+4. **Eventos y artefactos de vuelta** como los endpoints de pod de los LoRA:
+   `POST …/events` (progreso, curva, `stage_seconds`) y subida de `out/`
+   (`.tflite`, `.json`, `report.json`) autenticados con un token por
+   trabajo; el gestor lo trata igual que `_finalize` local.
+5. **Coste y tope de horas** (`training_pod_max_hours`) y limpieza del pod al
+   acabar o fallar, reutilizando el vigilante de los LoRA.
+
+### Notas de la segunda tanda (C, 07/12)
+
+- `wakeword_eval` usaba un solo `Model` para todos los clips y el modelo es
+  de streaming: cada clip heredaba el estado del anterior (una casi palabra
+  daba 0,87 detrás de otra y 0,002 sola; la primera casi palabra heredaba la
+  última positiva). Ahora cada clip empieza con un modelo nuevo calentado con
+  1 s de silencio. En oye-cabra3 (umbral 0,98): casi palabras que se cuelan
+  6,25 % → 1,5 %; voces sintéticas no vistas 40 % → 33 %; clones no vistos
+  97,8 % → 94,1 %. Las cifras de trabajos anteriores eran optimistas en
+  recall y pesimistas en casi palabras.
+- `POST jobs/{id}/test` usa la misma inferencia (ai-edge-litert +
+  pymicro-features en el api): coincide con `wakeword_eval` hasta 2·10⁻⁵ con
+  el mismo audio; con la conversión de ffmpeg del api, < 0,003.
+- Tiempos por etapa en `report.stage_seconds` (sin la espera de GPU entre
+  preparar y entrenar; incluyen las esperas `background_waiting` de los
+  clones). La estimación aprende un factor medido/previsto por etapa.
