@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _audio_common import (  # noqa: E402
     FORMAT_CONTENT_TYPES,
+    is_cuda_fatal,  # noqa: E402
 )
 from _audio_common import (
     encode_audio as _encode_audio,
@@ -474,6 +475,13 @@ def _synthesize(
             raise RuntimeError(f"No TTS engine loaded (family={rt.family})")
     except Exception as exc:
         log.error("TTS synthesis error (%s): %s", rt.family, exc, exc_info=True)
+        if is_cuda_fatal(exc):
+            # GPU inservible: /health pasa a 503 y oCabra reinicia el worker.
+            rt.error = f"GPU en mal estado, hay que reiniciar el worker: {exc}"[:500]
+            rt.qwen_model = None
+            rt.kokoro_pipeline = None
+            if hasattr(rt, "bark_model"):
+                rt.bark_model = None
         raise
 
 

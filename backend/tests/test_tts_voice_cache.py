@@ -242,3 +242,40 @@ def test_qwen_info_exposes_cache_stats():
     app = tw.create_app("tts/Qwen/Qwen3-TTS-12Hz-1.7B-Base", [])
     body = TestClient(app).get("/info").json()
     assert set(body["voice_cache"]) == {"hits", "misses", "size", "max_size"}
+
+
+# ---------------------------------------------------------------------------
+# GPU rota: el worker se da de baja para que oCabra lo reinicie (06/12)
+# ---------------------------------------------------------------------------
+
+
+def test_cuda_fatal_errors_are_recognised():
+    from workers._audio_common import is_cuda_fatal
+
+    assert is_cuda_fatal(RuntimeError("CUDA error: device-side assert triggered"))
+    assert not is_cuda_fatal(RuntimeError("Model not loaded"))
+    assert not is_cuda_fatal(ValueError("bad reference"))
+
+
+def test_chatterbox_drops_the_model_after_a_cuda_assert(chatterbox):
+    rt = chatterbox
+
+    def broken(**_kwargs):
+        raise RuntimeError("CUDA error: device-side assert triggered")
+
+    rt.model.generate = broken
+    with pytest.raises(RuntimeError):
+        cw._synthesize(rt, "hola")
+    assert rt.model is None and "GPU" in (rt.error or "")
+
+
+def test_chatterbox_keeps_the_model_after_an_ordinary_error(chatterbox):
+    rt = chatterbox
+
+    def broken(**_kwargs):
+        raise RuntimeError("texto demasiado largo")
+
+    rt.model.generate = broken
+    with pytest.raises(RuntimeError):
+        cw._synthesize(rt, "hola")
+    assert rt.model is not None

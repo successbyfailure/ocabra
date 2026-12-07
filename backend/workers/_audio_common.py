@@ -203,3 +203,16 @@ def split_sentences(text: str) -> list[str]:
         else:
             result.append(buf)
     return result or [text.strip()]
+
+
+def is_cuda_fatal(exc: BaseException) -> bool:
+    """¿Ha dejado este error la GPU del proceso inservible?
+
+    Tras un «device-side assert» (o un «illegal memory access») el contexto
+    CUDA queda roto: todas las peticiones siguientes fallan aunque /health
+    siga diciendo que el modelo está cargado (06/12: 109 errores 500 seguidos
+    en Chatterbox). El worker debe darse de baja para que oCabra lo reinicie.
+    """
+    text = f"{type(exc).__name__}: {exc}"
+    return "CUDA error" in text or "AcceleratorError" in text or "device-side assert" in text
+

@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _audio_common import (  # noqa: E402
     FORMAT_CONTENT_TYPES,
+    is_cuda_fatal,  # noqa: E402
 )
 from _audio_common import (
     encode_audio as _encode_audio,
@@ -444,8 +445,16 @@ def _synthesize(
                 rt.model.conds = cached
             elif not reference and rt.default_conds is not None:
                 rt.model.conds = rt.default_conds
-            with torch.inference_mode():
-                wav = rt.model.generate(**kwargs)
+            try:
+                with torch.inference_mode():
+                    wav = rt.model.generate(**kwargs)
+            except Exception as exc:
+                if is_cuda_fatal(exc):
+                    # GPU inservible: darse de baja para que oCabra reinicie el
+                    # worker (/health pasa a 503) en vez de fallar todo lo demás.
+                    rt.error = f"GPU en mal estado, hay que reiniciar el worker: {exc}"[:500]
+                    rt.model = None
+                raise
             if cache_key and cached is None:
                 rt.voice_cache.put(cache_key, rt.model.conds)
         return _tensor_to_wav(wav, rt.sample_rate)
