@@ -553,6 +553,63 @@ def test_yaml_de_esphome():
 # ── docker-agent caído al arrancar ──
 
 
+def _wire_run(manager, monkeypatch, error):
+    """``_run`` con todo simulado salvo el manejo de errores; ``error`` sale del
+    flujo de la preparación. Devuelve (sets, finals)."""
+    job = SimpleNamespace(id=None, gpu=None, config={})
+    sets: list[dict] = []
+    finals: list[dict] = []
+
+    async def claim(_id):
+        return job
+
+    async def prepare(_job):
+        return manager.root / "jobs"
+
+    async def mint(_job):
+        return "k", uuid.uuid4()
+
+    async def nothing(*a, **k):
+        return None
+
+    async def stream(*a, **k):
+        raise error
+
+    async def record_set(_id, **fields):
+        sets.append(fields)
+        return job
+
+    async def finalize(_id, **kwargs):
+        finals.append(kwargs)
+
+    monkeypatch.setattr(wm, "AGENT_RETRY_S", 0)
+    monkeypatch.setattr(manager, "_claim", claim)
+    monkeypatch.setattr(manager, "prepare_folder", prepare)
+    monkeypatch.setattr(manager, "_mint_job_key", mint)
+    monkeypatch.setattr(manager, "_revoke_key", nothing)
+    monkeypatch.setattr(manager, "_apply_events", nothing)
+    monkeypatch.setattr(manager, "_stream", stream)
+    monkeypatch.setattr(manager, "_set", record_set)
+    monkeypatch.setattr(manager, "_finalize", finalize)
+    return sets, finals
+
+
+async def test_una_preparacion_cortada_vuelve_a_la_cola_hasta_el_tope(manager, monkeypatch):
+    """07/12: al reiniciar el api el flujo se cortó antes de que llegara la
+    cancelación y el trabajo de Turri quedó fallido con 1.975 clones hechos."""
+    from ocabra.core import docker_ops
+
+    cut = docker_ops.AgentUnavailable("docker agent stream for training.run was cut")
+    sets, finals = _wire_run(manager, monkeypatch, cut)
+    job_id = uuid.uuid4()
+    for _ in range(wm.MAX_CUT_RETRIES):
+        await manager._run(job_id)
+    assert finals == []
+    assert sum(1 for f in sets if f.get("status") == "queued") == wm.MAX_CUT_RETRIES
+    await manager._run(job_id)  # un corte que se repite acaba fallando
+    assert len(finals) == 1 and finals[0]["ok"] is False
+
+
 async def test_sin_docker_agent_el_trabajo_vuelve_a_la_cola(manager, monkeypatch):
     """07/12: un despliegue recreó docker-agent justo cuando arrancaba el trabajo
     de otro usuario y falló sin llegar a empezar. Ahora vuelve a la cola."""

@@ -63,6 +63,8 @@ ACTIVE = ("queued", "preparing", "training")
 RUNNING = ("preparing", "training")
 #: Pausa antes de reintentar un trabajo que no pudo arrancar su contenedor.
 AGENT_RETRY_S = 20.0
+#: Veces que una preparación cortada vuelve a la cola antes de darla por fallida.
+MAX_CUT_RETRIES = 3
 FINISHED = ("completed", "failed", "cancelled")
 CURVE_KEYS = ("loss", "eval_loss", "recall", "ambient_faph")
 CURVE_MAX_POINTS = 2000
@@ -449,6 +451,8 @@ class WakewordManager:
         self._pending: dict[uuid.UUID, list[dict]] = {}
         self._set_locks: dict[uuid.UUID, asyncio.Lock] = {}
         self._test_slots = asyncio.Semaphore(TEST_CONCURRENCY)
+        # Preparaciones cortadas y devueltas a la cola, por trabajo (MAX_CUT_RETRIES)
+        self._cut_retries: dict[uuid.UUID, int] = {}
 
     # ── ciclo de vida ──
     async def start(self) -> None:
@@ -1285,14 +1289,17 @@ class WakewordManager:
             gm = getattr(self._app.state, "gpu_manager", None)
             mm = getattr(self._app.state, "model_manager", None)
             locked = False
+            preparing = False
             try:
                 folder = await self.prepare_folder(job)
                 await self._set(job_id, phase="assets")
                 api_key, key_id = await self._mint_job_key(job)
+                preparing = True
                 try:
                     code = await self._stream(job_id, folder, "wakeword-prepare", api_key=api_key)
                 finally:
                     await self._revoke_key(key_id)
+                preparing = False
                 if code != 0:
                     await self._finalize(job_id, ok=False, error=self._failure(folder, code))
                     return
@@ -1325,13 +1332,22 @@ class WakewordManager:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
-                from ocabra.core.docker_ops import AgentNotStarted
+                from ocabra.core.docker_ops import AgentNotStarted, AgentUnavailable
 
-                if isinstance(exc, AgentNotStarted):
-                    # Nada llegó a ejecutarse: docker-agent no contestaba (07/12:
-                    # un despliegue lo recreó justo cuando arrancaba el trabajo de
-                    # otro usuario, que falló sin empezar). Vuelve a la cola y se
-                    # reintenta tras una pausa; lo ya preparado se reutiliza.
+                if isinstance(exc, AgentNotStarted) or (
+                    preparing
+                    and isinstance(exc, AgentUnavailable)
+                    and self._cut_retries.get(job_id, 0) < MAX_CUT_RETRIES
+                ):
+                    # Nada llegó a ejecutarse (docker-agent no contestaba: 07/12,
+                    # un despliegue lo recreó justo cuando arrancaba el trabajo
+                    # de otro usuario) o se cortó la preparación, que es
+                    # reanudable (07/12: al reiniciar el api, el flujo se cortó
+                    # antes de que llegara la cancelación y el trabajo de Turri
+                    # quedó como fallido). Vuelve a la cola y sigue con los
+                    # audios ya generados; un corte que se repite acaba fallando.
+                    if not isinstance(exc, AgentNotStarted):
+                        self._cut_retries[job_id] = self._cut_retries.get(job_id, 0) + 1
                     await self._requeue(job_id, str(exc))
                 else:
                     logger.exception("wakeword_job_failed", job_id=str(job_id))

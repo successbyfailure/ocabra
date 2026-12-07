@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.8 — 2026-12-07
+
+- **Palabras de activación:** si se corta la preparación de un trabajo (por
+  ejemplo, al reiniciar el servidor), el trabajo vuelve a la cola y sigue con
+  los audios ya generados, hasta tres veces. Antes, a veces quedaba como
+  fallido aunque esa fase se pueda reanudar.
+
 ## 0.186.7 — 2026-12-07
 
 - **Claves de fondo:** una petición de fondo que no cabe en la VRAM ya puede
