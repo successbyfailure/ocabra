@@ -332,3 +332,23 @@ def test_casi_palabras_sin_modelo_da_503(setup, monkeypatch):
         headers={"Authorization": "Bearer x"},
     )
     assert r.status_code == 503
+
+
+def test_base_publica_usa_public_url_si_no_hay_otra(monkeypatch):
+    """Sin WAKEWORD_PUBLIC_BASE_URL vale la PUBLIC_URL del servidor; sin ninguna,
+    la de la petición (antes salía http://localhost:8484/…)."""
+    from starlette.requests import Request
+
+    from ocabra.api.internal.wakeword import public_base
+    from ocabra.config import settings
+
+    req = Request({"type": "http", "headers": [(b"host", b"localhost:8484")], "scheme": "http",
+                   "path": "/", "server": ("localhost", 8484), "query_string": b""})
+    monkeypatch.setattr(settings, "wakeword_public_base_url", "")
+    monkeypatch.setattr(settings, "public_url", "https://ocabra.example.org/")
+    assert public_base(req) == "https://ocabra.example.org"
+    monkeypatch.setattr(settings, "wakeword_public_base_url", "https://voz.example.org")
+    assert public_base(req) == "https://voz.example.org"
+    monkeypatch.setattr(settings, "wakeword_public_base_url", "")
+    monkeypatch.setattr(settings, "public_url", "")
+    assert public_base(req) == "http://localhost:8484"

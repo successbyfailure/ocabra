@@ -53,10 +53,13 @@ def _iso(value: Any) -> str | None:
 
 
 def public_base(request: Request) -> str:
-    """Base de las URL públicas: el ajuste, o la que usó quien pregunta."""
+    """Base de las URL públicas para ESPHome: ``WAKEWORD_PUBLIC_BASE_URL``, si
+    no la ``PUBLIC_URL`` del servidor y, en último caso, la que usó quien
+    pregunta (07/12: sin esto salía ``http://localhost:8484/…``, inservible
+    para un dispositivo)."""
     from ocabra.config import settings
 
-    configured = settings.wakeword_public_base_url.strip().rstrip("/")
+    configured = (settings.wakeword_public_base_url or settings.public_url or "").strip().rstrip("/")
     if configured:
         return configured
     proto = request.headers.get("x-forwarded-proto") or request.url.scheme

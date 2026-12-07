@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.184.1 — 2026-12-07
+
+- **Palabras de activación:** la URL para ESPHome usa la dirección pública del
+  servidor (`PUBLIC_URL`). Antes salía con la dirección con la que se
+  consultaba (p. ej. `http://localhost:8484/…`), que un dispositivo no puede
+  alcanzar. Los trabajos ya terminados muestran la URL correcta sin
+  reentrenar.
+- **Palabras de activación:** «sugerir casi palabras» pide otra tanda si salen
+  pocas (antes a veces devolvía 1–4), y «probar con tu voz» ya no cuenta dos
+  veces una misma palabra (espera 2 s entre detecciones).
+
 ## 0.184.0 — 2026-12-07
 
 - **Nuevo: claves de API «de fondo»** (`request_class: "background"` al crear
