@@ -199,3 +199,30 @@ Módulo hermano de los entrenamientos LoRA (no se mete en `TrainingJob`):
    `/wakewords/*` (+ Caddy).
 3. Frontend: pestaña y asistente de 6 pasos; grabador en el navegador.
 4. Tests, versión, changelog (endpoints nuevos) y documentación.
+
+## Segunda tanda (decidida con el usuario el 07/12)
+
+Lecciones del primer trabajo real («Oye Glados», 06–07/12): los clones vía API
+iban a ~0,15 clips/s (Chatterbox recalcula la voz en cada petición y comparte
+la 3060 con producción) y sus cargas expulsaron modelos de producción (Whisper,
+qwen3-embedding:4b), con cortes de 1–2 min.
+
+1. **Clones por la API como trabajo de fondo** (no dentro del contenedor):
+   prioridad baja frente al tráfico de usuarios, sin expulsar modelos de
+   producción (esperar o usar solo VRAM libre), pausa cuando el tráfico
+   compite (como lotes y benchmarks) y elección de la GPU con recursos libres.
+   Las mejoras de velocidad van a la API para que las aprovechen todos.
+2. **Caché de voz en los workers TTS** (Chatterbox y Qwen3-TTS) por huella del
+   audio de referencia.
+3. **«Mejorar» sin regenerar**: reutilizar las muestras generadas entre
+   trabajos de la misma frase/idioma.
+4. **Pods**: dejarlo preparado (empaquetado del trabajo y del caché) para
+   entrenar en RunPod como los LoRA, sin implementarlo aún.
+5. **Casi palabras sugeridas por un LLM** de oCabra.
+6. **Probar el modelo en el navegador** (TFLite WASM + micrófono).
+7. **Grabación guiada** (sesiones por persona, indicaciones, control de calidad
+   de cada toma).
+8. **Tiempos estimados reales** por etapa y GPU (ritmos medidos).
+9. **Guardar el umbral** elegido en el manifiesto servido.
+10. **Log limpio** (sin ruido de onnxruntime; hecho en 27d0f12f).
+
