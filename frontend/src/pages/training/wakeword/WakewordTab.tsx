@@ -181,12 +181,16 @@ export function WakewordTab({
                     title: `«${job.wakeWord}»`,
                     status: job.status,
                     waiting: isActive(job.status) && !!job.progress?.waiting,
-                    subtitle: `${languageLabel(job.language)}${job.name ? ` · ${job.name}` : ""}${isActive(job.status) && stage >= 0 ? ` · ${PHASES[phaseOfStage(STAGES[stage].id)]?.label ?? STAGES[stage].label}` : ""}`,
+                    subtitle: `${languageLabel(job.language)}${shownName(job) ? ` · ${shownName(job)}` : ""}${isActive(job.status) && stage >= 0 ? ` · ${PHASES[phaseOfStage(STAGES[stage].id)]?.label ?? STAGES[stage].label}` : ""}`,
                     meta: job.createdAt ? new Date(job.createdAt).toLocaleDateString() : "",
                     progress: overallProgress(job),
                   }}
                   selected={!compareMode && job.id === current?.id}
-                  onSelect={() => (compareMode ? onCompare(toggleCompare(compare, job.id)) : onSelect(job.id))}
+                  onSelect={() => {
+                    if (compareMode) return onCompare(toggleCompare(compare, job.id))
+                    onSelect(job.id)
+                    revealDetail()
+                  }}
                   compareMode={compareMode}
                   compared={compare.includes(job.id)}
                   compareDisabled={compare.length >= MAX_COMPARE}
@@ -206,6 +210,9 @@ export function WakewordTab({
             />
           ) : (
             current && (
+              <div id="ww-detail" className="scroll-mt-4 space-y-1">
+                {/* En el móvil la ficha va debajo de la lista y parecía otro trabajo con el mismo nombre */}
+                <p className="border-t border-border pt-3 text-xs uppercase tracking-wide text-muted-foreground lg:hidden">Detalle del trabajo seleccionado</p>
               <WakewordJobDetail
                 job={current}
                 onChanged={() => void onRefresh()}
@@ -215,6 +222,7 @@ export function WakewordTab({
                   void onRefresh()
                 }}
               />
+              </div>
             )
           )}
         </div>
@@ -252,4 +260,16 @@ function WakewordCompare({ jobs, label, onClose }: { jobs: WakewordJob[]; label:
       onClose={onClose}
     />
   )
+}
+
+/** El nombre del trabajo, salvo que solo repita la palabra («Oye Pepe · Oye Pepe»). */
+export function shownName(job: Pick<WakewordJob, "name" | "wakeWord">): string {
+  const name = (job.name ?? "").trim()
+  return name && name.toLocaleLowerCase("es") !== job.wakeWord.trim().toLocaleLowerCase("es") ? name : ""
+}
+
+/** En pantallas estrechas la ficha queda debajo de la lista: la acerca al elegir. */
+function revealDetail(): void {
+  if (typeof window === "undefined" || !window.matchMedia?.("(max-width: 1023px)").matches) return
+  window.setTimeout(() => document.getElementById("ww-detail")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50)
 }

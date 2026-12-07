@@ -350,7 +350,7 @@ export function waitingNotice(progress: WakewordProgress | null | undefined, now
     since:
       sinceMs == null || minutes == null
         ? null
-        : `desde las ${clockTime(sinceMs, now)} (${minutes < 1 ? "hace menos de un minuto" : `hace ${formatSeconds(minutes * 60)}`})`,
+        : `${atClock("desde", sinceMs, now)} (${minutes < 1 ? "hace menos de un minuto" : `hace ${formatSeconds(minutes * 60)}`})`,
   }
 }
 
@@ -864,16 +864,32 @@ export function clockTime(ms: number, now = Date.now()): string {
   return `${days[d.getDay()]} ${d.getDate()} ${months[d.getMonth()]} ${hhmm}`
 }
 
+/** La hora con su preposición, en orden natural: «hacia las 15:40»,
+ * «mañana hacia las 02:15», «ayer desde las 23:10», «el lun 8 dic hacia las
+ * 10:00». ``clockTime`` va delante de «las» y quedaba «hacia las mañana 03:58». */
+export function atClock(prep: "hacia" | "desde", ms: number, now = Date.now()): string {
+  const d = new Date(ms)
+  const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const diff = Math.round((day(d) - day(new Date(now))) / 86_400_000)
+  const at = `${prep} las ${hhmm}`
+  if (diff === 0) return at
+  if (diff === 1) return `mañana ${at}`
+  if (diff === -1) return `ayer ${at}`
+  const date = clockTime(ms, now).replace(/ \d\d:\d\d$/, "")
+  return `el ${date} ${at}`
+}
+
 /** «Quedan ≈ 1 h 20 min · acabará hacia las 15:40», o el aviso de espera. */
 export function etaText(eta: Eta | null, now = Date.now()): string | null {
   if (!eta) return null
   if (eta.waiting) {
-    return `Esperando hueco en la GPU (hay tráfico de usuarios)${eta.waiting.sinceMs != null ? ` desde las ${clockTime(eta.waiting.sinceMs, now)}` : ""}`
+    return `Esperando hueco en la GPU (hay tráfico de usuarios)${eta.waiting.sinceMs != null ? ` ${atClock("desde", eta.waiting.sinceMs, now)}` : ""}`
   }
   if (eta.total == null) return null
   const t = `${eta.approx ? "≈ " : ""}${formatSeconds(eta.total)}`
   if (eta.finishAt == null) return `Tardará ${t} cuando empiece`
-  return `Quedan ${t} · acabará hacia las ${clockTime(eta.finishAt, now)}`
+  return `Quedan ${t} · acabará ${atClock("hacia", eta.finishAt, now)}`
 }
 
 // ── Resumen del resultado en lenguaje llano ───────────────────────────────────

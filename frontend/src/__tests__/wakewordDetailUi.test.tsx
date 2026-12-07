@@ -82,7 +82,7 @@ describe("detalle: fases y tiempo restante", () => {
     expect(phases.textContent).toContain("Paso 12.000 de 25.000")
     expect(phases.textContent).toContain("Voces sintéticas")
     expect(phases.textContent).toContain("hecha")
-    await waitFor(() => expect(screen.getByTestId("ww-eta").textContent).toMatch(/Quedan ≈ \d+ min.*acabará hacia las/))
+    await waitFor(() => expect(screen.getByTestId("ww-eta").textContent).toMatch(/Quedan ≈ \d+ min.*acabará (mañana )?hacia las/))
     expect(mocks.estimate).toHaveBeenCalledWith({ config: {}, gpu: null, language: "es" })
     // El detalle técnico (8 etapas) queda detrás del botón.
     expect(screen.queryByLabelText("Etapas")).toBeNull()

@@ -319,3 +319,24 @@ describe("recorte de una prueba para añadirla como toma", async () => {
     expect(wav.getInt16(46, true)).toBe(32767)
   })
 })
+
+describe("hora con preposición", () => {
+  it("pone el día delante: «mañana hacia las 03:58», no «hacia las mañana 03:58»", async () => {
+    const { atClock } = await import("@/pages/training/wakeword/wakewordLogic")
+    const now = new Date(2026, 11, 7, 23, 56).getTime()
+    expect(atClock("hacia", new Date(2026, 11, 8, 3, 58).getTime(), now)).toBe("mañana hacia las 03:58")
+    expect(atClock("hacia", new Date(2026, 11, 7, 23, 59).getTime(), now)).toBe("hacia las 23:59")
+    expect(atClock("desde", new Date(2026, 11, 6, 22, 10).getTime(), now)).toBe("ayer desde las 22:10")
+    expect(atClock("hacia", new Date(2026, 11, 9, 10, 0).getTime(), now)).toBe("el mié 9 dic hacia las 10:00")
+  })
+})
+
+describe("nombre del trabajo en la lista", () => {
+  it("no repite la palabra cuando el nombre es el mismo", async () => {
+    const { shownName } = await import("@/pages/training/wakeword/WakewordTab")
+    expect(shownName({ name: "Oye Pepe", wakeWord: "Oye Pepe" })).toBe("")
+    expect(shownName({ name: "oye pepe ", wakeWord: "Oye Pepe" })).toBe("")
+    expect(shownName({ name: "Verificación 0.186", wakeWord: "Oye Glados" })).toBe("Verificación 0.186")
+    expect(shownName({ name: null, wakeWord: "Oye Glados" })).toBe("")
+  })
+})
