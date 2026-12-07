@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react"
-import { Loader2, Mic, Square, Upload } from "lucide-react"
+import { Check, Loader2, Mic, Plus, Square, Upload } from "lucide-react"
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { pickRecorderMimeType, stopRecorderStream } from "@/lib/chatAudio"
 import type { WakewordTestResult } from "@/types/wakeword"
+import { cropTestTake } from "./takeClip"
 
 export const TEST_MIN_S = 3
 export const TEST_MAX_S = 10
@@ -21,11 +22,35 @@ export function testSummary(result: WakewordTestResult, fallbackCutoff: number |
   return `No se activó: probabilidad máxima ${max.toFixed(2)}${cutoff != null ? ` con el umbral en ${cutoff.toFixed(2)}` : ""}.`
 }
 
+/** Qué ofrecer tras una prueba: si no se activó, guardarla como toma; si se activó, como audio de la casa (por si no era la palabra). */
+export function testFollowUp(result: WakewordTestResult | null): "positive" | "ambient" | null {
+  if (!result) return null
+  return result.detections.length ? "ambient" : "positive"
+}
+
+/** Destino de «Añadir esta toma…»: sube el audio a un conjunto (lo crea si hace falta). */
+export type AddTake = (blob: Blob, filename: string) => Promise<void>
+
 /** «Probar con tu voz»: graba 3–10 s, lo pasa por el modelo y pinta la probabilidad en el tiempo. */
-export function VoiceTestPanel({ jobId, cutoff }: { jobId: string; cutoff: number | null }) {
+export function VoiceTestPanel({
+  jobId,
+  cutoff,
+  onAddPositive,
+  onAddAmbient,
+}: {
+  jobId: string
+  cutoff: number | null
+  /** Añade la prueba (recortada a la palabra) a tus tomas positivas. */
+  onAddPositive?: AddTake
+  /** Añade la prueba entera al audio de la casa (lo que no debe activarlo). */
+  onAddAmbient?: AddTake
+}) {
   const [phase, setPhase] = useState<"idle" | "recording" | "sending">("idle")
   const [seconds, setSeconds] = useState(0)
   const [result, setResult] = useState<WakewordTestResult | null>(null)
+  const [added, setAdded] = useState<"positive" | "ambient" | null>(null)
+  const [adding, setAdding] = useState(false)
+  const lastRef = useRef<Blob | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const timerRef = useRef<number | null>(null)
@@ -47,6 +72,8 @@ export function VoiceTestPanel({ jobId, cutoff }: { jobId: string; cutoff: numbe
 
   const send = async (blob: Blob, filename?: string) => {
     setPhase("sending")
+    lastRef.current = blob
+    setAdded(null)
     try {
       setResult(await api.training.wakeword.jobs.test(jobId, blob, filename))
     } catch (e) {
@@ -95,6 +122,32 @@ export function VoiceTestPanel({ jobId, cutoff }: { jobId: string; cutoff: numbe
     if (recorderRef.current?.state === "recording") recorderRef.current.stop()
   }
 
+  const addTake = async (target: "positive" | "ambient") => {
+    const blob = lastRef.current
+    const add = target === "positive" ? onAddPositive : onAddAmbient
+    if (!blob || !add) return
+    setAdding(true)
+    try {
+      const stamp = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)
+      if (target === "positive") {
+        // Solo el trozo con la palabra: el entrenador se queda con los últimos 3,2 s de cada toma.
+        const take = await cropTestTake(blob, result)
+        await add(take.blob, `prueba-fallada-${stamp}.${take.ext}`)
+        toast.success(take.cropped ? "Toma añadida (recortada a la palabra)" : "Toma añadida (entera: este navegador no permite recortarla)")
+      } else {
+        await add(blob, `prueba-falsa-activacion-${stamp}.${blob.type.includes("wav") ? "wav" : "webm"}`)
+        toast.success("Añadida al audio de la casa")
+      }
+      setAdded(target)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "No se pudo añadir")
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  const followUp = testFollowUp(result)
+  const canAdd = followUp === "positive" ? !!onAddPositive : followUp === "ambient" ? !!onAddAmbient : false
   const effectiveCutoff = result?.cutoff ?? cutoff
   const rows = (result?.probabilities ?? []).map(([t, p]) => ({ t, p }))
 
@@ -167,6 +220,30 @@ export function VoiceTestPanel({ jobId, cutoff }: { jobId: string; cutoff: numbe
           <p className="text-[11px] text-muted-foreground">
             Línea naranja: umbral; verdes: activaciones{result.window ? ` (ventana de ${result.window} pasos)` : ""}.
           </p>
+          {followUp && canAdd && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted/50 p-2 text-xs" data-testid="ww-test-followup">
+              <span className="flex-1">
+                {followUp === "positive"
+                  ? "¿Dijiste la palabra y no se activó? Esas son las tomas que más enseñan al modelo: añádela a tus muestras y reentrena."
+                  : "¿Se activó sin que dijeras la palabra? Añade la grabación al audio de la casa: le enseña lo que no debe activarlo."}
+              </span>
+              {added === followUp ? (
+                <span className="inline-flex items-center gap-1 text-emerald-300">
+                  <Check size={12} /> Añadida
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={adding}
+                  onClick={() => void addTake(followUp)}
+                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:bg-muted disabled:opacity-50"
+                >
+                  {adding ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+                  {followUp === "positive" ? "Añadir esta toma a mis muestras" : "Añadir al audio de la casa"}
+                </button>
+              )}
+            </div>
+          )}
         </>
       )}
     </div>
