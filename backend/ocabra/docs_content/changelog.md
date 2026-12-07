@@ -23,6 +23,10 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
   interactivas. Por eso otras peticiones de fondo de la misma GPU les cedían el
   turno y un proceso de fondo podía frenarse a sí mismo. Ahora conservan su
   clase.
+- **Entrenamientos tras un reinicio:** cuando un despliegue cortaba un
+  entrenamiento (LoRA o palabra de activación), el trabajo pasaba a fallido,
+  pero su contenedor seguía en marcha: ocupaba la GPU o seguía llamando a la
+  API. Ahora se para al arrancar de nuevo.
 
 ## 0.186.2 — 2026-12-07
 

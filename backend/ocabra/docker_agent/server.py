@@ -49,9 +49,17 @@ def _write_token() -> str:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Write a fresh token at startup (a restart rotates it)."""
+    """Write a fresh token at startup (a restart rotates it) and remove the
+    job containers the previous agent left running (see
+    :func:`ops.remove_orphan_jobs`)."""
     global _token
     _token = _write_token()
+    try:
+        removed = await ops.remove_orphan_jobs()
+        if removed:
+            logger.warning("docker_agent_orphan_jobs_removed", containers=removed)
+    except Exception as exc:  # noqa: BLE001 — limpieza; no impide arrancar
+        logger.warning("docker_agent_orphan_cleanup_failed", error=str(exc))
     logger.info("docker_agent_ready", operations=sorted([*ops.OPERATIONS, *ops.STREAM_OPERATIONS]))
     yield
 

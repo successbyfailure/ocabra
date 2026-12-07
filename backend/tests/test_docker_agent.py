@@ -590,3 +590,38 @@ async def test_api_container_only_matches_the_compose_one(monkeypatch):
     ps = next(argv for argv in calls if argv[:2] == ["docker", "ps"])
     assert "label=com.docker.compose.oneoff=False" in ps
     assert "label=com.docker.compose.service=api" in ps
+
+
+def _agent_exec(calls, ps_stdout=""):
+    async def fake_exec(argv, **kwargs):
+        calls.append(list(argv))
+        if argv[:2] == ["docker", "inspect"]:
+            labels = {"com.docker.compose.project": "ocabra"}
+            return {"code": 0, "stdout": json.dumps([{"Config": {"Labels": labels}}])}
+        if argv[:2] == ["docker", "ps"]:
+            return {"code": 0, "stdout": ps_stdout}
+        return {"code": 0, "stdout": ""}
+
+    return fake_exec
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_agent_removes_only_its_stacks_orphan_jobs(monkeypatch):
+    """07/12: un despliegue recreó el agente y la preparación de una palabra de
+    activación siguió clonando voces 20 min sin nadie que la leyera."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(ops, "_exec", _agent_exec(calls, "0123456789ab\nnot-an-id\n"))
+    assert await ops.remove_orphan_jobs() == ["0123456789ab"]
+    ps = next(argv for argv in calls if argv[:2] == ["docker", "ps"])
+    assert f"label={ops.JOB_LABEL}=ocabra" in ps
+    assert calls[-1] == ["docker", "rm", "-f", "0123456789ab"]
+
+
+@pytest.mark.asyncio
+async def test_job_containers_carry_the_agents_label(monkeypatch, tmp_path):
+    calls: list[list[str]] = []
+    monkeypatch.setenv(ops.AGENT_ENV, "1")
+    monkeypatch.setattr(ops, "_exec", _agent_exec(calls))
+    assert await ops._job_label() == ["--label", f"{ops.JOB_LABEL}=ocabra"]
+    monkeypatch.delenv(ops.AGENT_ENV)
+    assert await ops._job_label() == []  # sin agente no hay a quién limpiar

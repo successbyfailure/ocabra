@@ -205,16 +205,22 @@ async def _ollama_recreate(_args: dict[str, Any]) -> dict[str, Any]:
 # ── self-update ──────────────────────────────────────────────────────────────
 
 
-async def _api_container() -> str | None:
-    """The api container: this one, or (from the agent) its compose sibling."""
-    if os.environ.get(AGENT_ENV) != "1":
-        return socket.gethostname()
+async def _own_project() -> str | None:
+    """The compose project of the container running this code (None outside compose)."""
     own = await _exec(["docker", "inspect", socket.gethostname()])
     try:
         labels = (json.loads(own["stdout"])[0].get("Config") or {}).get("Labels") or {}
     except (ValueError, IndexError):
         return None
     project = labels.get("com.docker.compose.project")
+    return project if isinstance(project, str) and _NAME.match(project) else None
+
+
+async def _api_container() -> str | None:
+    """The api container: this one, or (from the agent) its compose sibling."""
+    if os.environ.get(AGENT_ENV) != "1":
+        return socket.gethostname()
+    project = await _own_project()
     if not project:
         return None
     found = await _exec(
@@ -342,6 +348,38 @@ def _trtllm_job(args: dict[str, Any]) -> SimpleNamespace:
     return SimpleNamespace(
         engine_name=engine, source_model=model, dtype=dtype, gpu_indices=gpus, config=config
     )
+
+
+#: Label of the jobs (training, wake words) an agent runs attached; its value is
+#: the agent's compose project. See :func:`remove_orphan_jobs`.
+JOB_LABEL = "ocabra.attached-job"
+
+
+async def remove_orphan_jobs() -> list[str]:
+    """Remove the job containers a previous agent left running.
+
+    A job container lives only while the agent streams it: when the agent
+    stops (a deploy recreates it), its attached ``docker run`` dies but the
+    container carries on, nobody reads it, and the api has already marked the
+    job failed (07/12: a wake-word preparation kept cloning voices with the
+    api for 20 minutes after a deploy; a LoRA would keep its GPU). Called at
+    the agent's startup, before it runs anything. Only containers with this
+    agent's compose project in :data:`JOB_LABEL`, never another stack's.
+    """
+    project = await _own_project()
+    if not project:
+        return []
+    found = await _exec(["docker", "ps", "-aq", "--filter", f"label={JOB_LABEL}={project}"])
+    ids = [i for i in found["stdout"].split() if _CONTAINER_ID.match(i)]
+    if ids:
+        await _exec(["docker", "rm", "-f", *ids], timeout=60)
+    return ids
+
+
+async def _job_label() -> list[str]:
+    """``--label`` for a job container, so a restarted agent can clean it up."""
+    project = await _own_project() if os.environ.get(AGENT_ENV) == "1" else None
+    return ["--label", f"{JOB_LABEL}={project}"] if project else []
 
 
 async def _attached_container(
@@ -654,6 +692,7 @@ async def _training_run(args: dict[str, Any]) -> AsyncIterator[str]:
         gpu = None
     host_root = await _api_mount_source(settings.training_data_dir)
     argv = _training_argv(kind, ident, gpu, host_root)
+    argv = [*argv[:3], *await _job_label(), *argv[3:]]
     env_token = {"HF_TOKEN": settings.hf_token} if settings.hf_token else {}
     async for line in _attached_container(
         argv, f"ocabra-training-{kind}-{ident[:8]}", env=env_token
@@ -728,6 +767,7 @@ async def _wakeword_run(kind: str, ident: str, args: dict[str, Any]) -> AsyncIte
             raise OpError("api container not found")
     host_root = await _api_mount_source(settings.training_data_dir)
     argv = _wakeword_argv(kind, ident, gpu, host_root, api)
+    argv = [*argv[:3], *await _job_label(), *argv[3:]]
     async for line in _attached_container(argv, f"ocabra-{kind}-{ident[:8]}", env=env):
         yield line
 
