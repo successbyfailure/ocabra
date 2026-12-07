@@ -16,13 +16,16 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import hashlib
 import io
 import math
 import os
 import struct
 import sys
 import tempfile
+import threading
 import wave
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -87,6 +90,51 @@ SUPPORTED_LANGUAGES = [
 ]
 
 
+# Voces de referencia preparadas que se guardan (LRU).
+VOICE_CACHE_SIZE = 64
+
+
+class VoiceCache:
+    """LRU de lo que el modelo prepara de una voz de referencia.
+
+    Clave: huella SHA-256 del audio más lo que cambie el resultado. Valor: el
+    ``voice_clone_prompt`` de Qwen3-TTS Base.
+    """
+
+    def __init__(self, max_entries: int = VOICE_CACHE_SIZE) -> None:
+        self.max_entries = max_entries
+        self._items: OrderedDict[Any, Any] = OrderedDict()
+        self._lock = threading.Lock()
+        self.hits = 0
+        self.misses = 0
+
+    def get(self, key: Any) -> Any:
+        with self._lock:
+            value = self._items.get(key)
+            if value is None:
+                self.misses += 1
+                return None
+            self._items.move_to_end(key)
+            self.hits += 1
+            return value
+
+    def put(self, key: Any, value: Any) -> None:
+        with self._lock:
+            self._items[key] = value
+            self._items.move_to_end(key)
+            while len(self._items) > self.max_entries:
+                self._items.popitem(last=False)
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "hits": self.hits,
+                "misses": self.misses,
+                "size": len(self._items),
+                "max_size": self.max_entries,
+            }
+
+
 # ---------------------------------------------------------------------------
 # Runtime state
 # ---------------------------------------------------------------------------
@@ -104,6 +152,7 @@ class TTSRuntime:
         self.bark_processor: Any = None   # AutoProcessor
         self.speakers: list[str] = []
         self.error: str | None = None
+        self.voice_cache = VoiceCache()
 
 
 runtime = TTSRuntime()
@@ -266,6 +315,35 @@ def _decode_audio(reference_audio: str) -> str:
     return tmp.name
 
 
+def _voice_clone_prompt(rt: TTSRuntime, reference_audio: str, reference_text: str | None) -> Any:
+    """``voice_clone_prompt`` de la referencia, preparado una sola vez por voz.
+
+    Se guarda por huella SHA-256 del audio + transcripción + modo x-vector; las
+    siguientes peticiones con la misma voz no vuelven a extraer el x-vector ni
+    los códigos de la referencia.
+    """
+    audio = base64.b64decode(reference_audio)
+    x_vector_only = not reference_text
+    key = (hashlib.sha256(audio).hexdigest(), reference_text or "", x_vector_only)
+    prompt = rt.voice_cache.get(key)
+    if prompt is not None:
+        return prompt
+    ref_path = _decode_audio(reference_audio)
+    try:
+        prompt = rt.qwen_model.create_voice_clone_prompt(
+            ref_audio=ref_path,
+            ref_text=reference_text,
+            x_vector_only_mode=x_vector_only,
+        )
+    finally:
+        try:
+            os.unlink(ref_path)
+        except OSError:
+            pass
+    rt.voice_cache.put(key, prompt)
+    return prompt
+
+
 def _synthesize_qwen(
     rt: TTSRuntime,
     text: str,
@@ -298,24 +376,15 @@ def _synthesize_qwen(
                 "for voice cloning. Use a CustomVoice model variant for speaker-based "
                 "synthesis without a reference audio."
             )
-        else:
-            ref_path = _decode_audio(reference_audio)
-            try:
-                # Sin transcripción, solo el timbre (x-vector): el modo ICL la
-                # exige y antes la petición acababa en 400.
-                wavs, sr = rt.qwen_model.generate_voice_clone(
-                    text=text,
-                    language=language or "Auto",
-                    ref_audio=ref_path,
-                    ref_text=reference_text or None,
-                    x_vector_only_mode=not reference_text,
-                    **gen_kwargs,
-                )
-            finally:
-                try:
-                    os.unlink(ref_path)
-                except OSError:
-                    pass
+        # Sin transcripción, solo el timbre (x-vector): el modo ICL la
+        # exige y antes la petición acababa en 400.
+        prompt = _voice_clone_prompt(rt, reference_audio, reference_text or None)
+        wavs, sr = rt.qwen_model.generate_voice_clone(
+            text=text,
+            language=language or "Auto",
+            voice_clone_prompt=prompt,
+            **gen_kwargs,
+        )
     else:
         raise RuntimeError(f"Unknown Qwen TTS model type: {rt.qwen_type}")
 
@@ -512,6 +581,7 @@ def create_app(model_id: str, gpu_indices: list[int]) -> FastAPI:
             "gpu_indices": runtime.gpu_indices,
             "device": runtime.device,
             "loaded": _is_loaded(),
+            "voice_cache": runtime.voice_cache.stats(),
             "error": runtime.error,
         })
 
