@@ -16,6 +16,38 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.184.0 — 2026-12-07
+
+- **Nuevo: claves de API «de fondo»** (`request_class: "background"` al crear
+  una clave; también se puede cambiar con `PATCH /ocabra/auth/keys/{id}`).
+  Pensadas para procesos masivos que no deben molestar a las personas:
+  - Ceden el turno a las peticiones interactivas del mismo modelo o GPU.
+  - Nunca expulsan un modelo cargado. Si el suyo no está cargado, solo lo
+    cargan en VRAM libre.
+  - Cuando tienen que esperar, responden **503** con el código
+    `background_waiting` y `Retry-After`.
+
+  **Acción:** si usas una clave de fondo, reintenta ese 503 respetando
+  `Retry-After`. Las claves existentes siguen siendo interactivas y no cambian.
+- **TTS, Chatterbox y Qwen3-TTS con voz clonada:** la voz de referencia se
+  prepara una vez y se reutiliza (caché por huella del audio). Las peticiones
+  que repiten voz van más rápidas y el resultado no cambia.
+- **TTS, arreglos:**
+  - Si un worker de Chatterbox o Qwen3-TTS sufría un error de GPU («device-side
+    assert»), fallaba todas las peticiones siguientes con 500 hasta que alguien
+    lo reiniciaba. Ahora se da de baja y oCabra lo vuelve a cargar solo.
+  - Chatterbox: una petición sin voz de referencia ya no hereda la última voz
+    clonada por otra petición.
+- **Palabras de activación:**
+  - Funciones nuevas: sugerencias de casi palabras, tiempo estimado por etapa,
+    guardar el umbral en el manifiesto que descarga ESPHome
+    (`PATCH …/jobs/{id}/cutoff`), «Probar con tu voz» (`POST …/jobs/{id}/test`)
+    y reutilización de muestras al mejorar un modelo.
+  - La preparación usa una clave de fondo: ya no expulsa modelos de producción.
+  - Corregida la evaluación por fuente: medía cada clip con el estado del
+    anterior y daba cifras engañosas (optimistas en voces, pesimistas en casi
+    palabras).
+
 ## 0.183.3 — 2026-12-06
 
 - **Palabras de activación:** la preparación llama a la API con una clave
