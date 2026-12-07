@@ -16,6 +16,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.185.0 — 2026-12-07
+
+- Sin cambios en la API. Versión de la interfaz de palabras de activación:
+  fases en lenguaje llano con tiempo restante, mejorar el modelo con tus
+  tomas desde el propio trabajo y resumen del resultado sin jerga.
+
 ## 0.184.1 — 2026-12-07
 
 - **Palabras de activación:** la URL para ESPHome usa la dirección pública del
