@@ -233,6 +233,7 @@ def test_inferencia_con_el_modelo_real():
 def test_detecciones_con_periodo_refractario():
     from ocabra.core.wakeword_inference import detections
 
-    times = [0.0, 0.03, 0.06, 0.5, 1.07, 1.1]
-    probs = [0.1, 0.99, 0.99, 0.99, 0.99, 0.2]
-    assert detections(times, probs, 0.98) == [0.03, 1.07]
+    # 2 s de espera tras detectar: una sola palabra no cuenta dos veces (07/12).
+    times = [0.0, 0.03, 0.06, 0.5, 1.07, 1.1, 2.1]
+    probs = [0.1, 0.99, 0.99, 0.99, 0.99, 0.2, 0.99]
+    assert detections(times, probs, 0.98) == [0.03, 2.1]

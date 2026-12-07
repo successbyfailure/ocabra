@@ -32,7 +32,9 @@ STRIDE = 3
 # Medio segundo de silencio a cada lado, como ``wakeword_eval._score``: el
 # estado del modelo arranca en silencio y la palabra al final no se corta.
 PAD_SAMPLES = 8000
-REFRACTORY_S = 1.0
+# Tras una detección, cuánto no se cuenta otra: con 1 s una sola palabra salía
+# dos veces (la media móvil sigue alta un rato, 07/12).
+REFRACTORY_S = 2.0
 WARMUP_SAMPLES = SAMPLE_RATE
 
 

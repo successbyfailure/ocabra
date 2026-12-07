@@ -1390,7 +1390,6 @@ class WakewordManager:
     ) -> dict[str, Any]:
         """Casi palabras sugeridas por un LLM de oCabra, con las credenciales
         de quien pregunta (``auth_headers``)."""
-        import httpx
 
         from ocabra.core.wakeword_planning import (
             clean_suggestions,
@@ -1416,6 +1415,22 @@ class WakewordManager:
             "reasoning_effort": "off",
             "stream": False,
         }
+        # El LLM repite mucho (12 propuestas → 4–7 distintas, 07/12): si salen
+        # pocas se pide otra tanda, más variada, y se juntan.
+        found: list[str] = []
+        for attempt in range(3):
+            text = await self._suggest_once(model, body, auth_headers)
+            found = clean_suggestions(found + parse_suggestions(text), phrase, variants)
+            if len(found) >= 8:
+                break
+            body = {**body, "temperature": min(1.2, 0.8 + 0.2 * (attempt + 1))}
+        return {"suggestions": found, "model": model}
+
+    async def _suggest_once(
+        self, model: str, body: dict[str, Any], auth_headers: dict[str, str]
+    ) -> str:
+        import httpx
+
         try:
             async with httpx.AsyncClient(
                 base_url=API_URL,
@@ -1440,11 +1455,9 @@ class WakewordManager:
             )
         try:
             message = response.json()["choices"][0]["message"]
-            text = message.get("content") or ""
+            return message.get("content") or ""
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
             raise WakewordError(f"Respuesta inesperada del modelo {model}", 502) from exc
-        suggestions = clean_suggestions(parse_suggestions(text), phrase, variants)
-        return {"suggestions": suggestions, "model": model}
 
     async def _history(self) -> list[dict[str, Any]]:
         """Trabajos terminados con tiempos por etapa, del más reciente al más viejo."""
