@@ -6,6 +6,7 @@ import { ConfirmDialog } from "@/components/common/ConfirmDialog"
 import type { WakewordSampleFile, WakewordSampleKind, WakewordSampleSet } from "@/types/wakeword"
 import { ConfirmAction } from "../common/ConfirmAction"
 import { GuidedRecorder } from "./GuidedRecorder"
+import { InlineName } from "./InlineName"
 import { SampleRecorder } from "./SampleRecorder"
 
 const ACCEPT = ".wav,.mp3,.ogg,.webm,.zip,audio/*,application/zip"
@@ -217,6 +218,11 @@ export function SampleSetPanel({
     }
   }
 
+  const rename = async (set: WakewordSampleSet, name: string) => {
+    await api.training.wakeword.sampleSets.rename(set.id, name)
+    onSetsChanged()
+  }
+
   const removeSet = async (set: WakewordSampleSet) => {
     try {
       await api.training.wakeword.sampleSets.remove(set.id)
@@ -238,9 +244,11 @@ export function SampleSetPanel({
             className={`flex flex-wrap items-center gap-2 rounded-md border px-2 py-1.5 text-sm ${openId === s.id ? "border-primary bg-primary/5" : "border-border"}`}
           >
             <input type="checkbox" checked={selected.includes(s.id)} onChange={() => toggle(s.id)} aria-label={`Usar ${s.name}`} />
-            <button type="button" className="flex-1 truncate text-left hover:underline" onClick={() => setOpenId(openId === s.id ? null : s.id)}>
-              {s.name}
-            </button>
+            <InlineName value={s.name} ariaLabel={`Cambiar el nombre de ${s.name}`} onSave={(name) => rename(s, name)} className="flex-1">
+              <button type="button" className="min-w-0 truncate text-left hover:underline" onClick={() => setOpenId(openId === s.id ? null : s.id)}>
+                {s.name}
+              </button>
+            </InlineName>
             <span className="text-xs text-muted-foreground">
               {s.sampleCount} {kind === "positive" ? "tomas" : "clips"} · {Math.round(s.totalSeconds / 60)} min
               {s.speakers.length ? ` · ${s.speakers.length} persona${s.speakers.length === 1 ? "" : "s"}` : ""}

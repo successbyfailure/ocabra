@@ -67,6 +67,14 @@ export interface WakewordRocPoint {
   faph: number
 }
 
+/** Un caso de la evaluación para escucharlo: positivas que fallan o casi palabras que se cuelan. */
+export interface WakewordSourceExample {
+  /** ``"<carpeta>/<nombre>"`` dentro de ``samples/`` del trabajo (holdout | adversarial). */
+  file: string
+  /** Puntuación (0–1) del clip: media móvil máxima de la ventana. */
+  score: number
+}
+
 export interface WakewordSourceResult {
   source: string
   /** Aciertos (0–1) en clips limpios al umbral elegido. */
@@ -74,6 +82,8 @@ export interface WakewordSourceResult {
   count: number | null
   /** Para casi palabras: cuántas se cuelan (0–1). */
   false_accept?: number | null
+  /** Peores casos (vacío en trabajos antiguos). */
+  examples?: WakewordSourceExample[]
   extra?: Record<string, unknown>
 }
 

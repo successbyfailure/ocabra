@@ -20,6 +20,7 @@ import type {
   WakewordSampleFile,
   WakewordSampleKind,
   WakewordSampleSet,
+  WakewordSourceExample,
   WakewordSourceResult,
   WakewordUploadResult,
   WakewordConfig,
@@ -76,6 +77,13 @@ export function normalizeRoc(raw: unknown): WakewordRocPoint[] {
     .sort((a, b) => a.cutoff - b.cutoff)
 }
 
+/** Peores casos de la evaluación (``[{file: "<carpeta>/<nombre>", score}]``); los trabajos antiguos no los traen. */
+function sourceExamples(raw: unknown): WakewordSourceExample[] {
+  return records(raw)
+    .map((x) => ({ file: String(x.file ?? ""), score: Number(x.score) }))
+    .filter((x) => /^(seen|holdout|adversarial)\/[^/]+$/.test(x.file) && Number.isFinite(x.score))
+}
+
 function sourceResult(source: string, raw: unknown): WakewordSourceResult {
   if (typeof raw === "number") return { source, recall: raw, count: null }
   const r = isRecord(raw) ? raw : {}
@@ -85,6 +93,7 @@ function sourceResult(source: string, raw: unknown): WakewordSourceResult {
     recall,
     count: numOrNull(r, "count") ?? numOrNull(r, "clips") ?? numOrNull(r, "total"),
     false_accept: numOrNull(r, "false_accept") ?? numOrNull(r, "false_accept_rate"),
+    examples: sourceExamples(r.examples),
     extra: r,
   }
 }
@@ -315,6 +324,8 @@ export const wakewordApi = {
     get: (id: string) => request<unknown>("GET", `${BASE_PATH}/sample-sets/${enc(id)}`).then(normalizeSampleSet),
     create: (data: { name: string; kind: WakewordSampleKind; language: string; phrase?: string | null }) =>
       request<unknown>("POST", `${BASE_PATH}/sample-sets`, data).then(normalizeSampleSet),
+    rename: (id: string, name: string) =>
+      request<unknown>("PATCH", `${BASE_PATH}/sample-sets/${enc(id)}`, { name }).then(normalizeSampleSet),
     remove: (id: string) => request<void>("DELETE", `${BASE_PATH}/sample-sets/${enc(id)}`),
     files: (id: string) =>
       request<unknown>("GET", `${BASE_PATH}/sample-sets/${enc(id)}/files`).then((r) => unwrap(r, "files").map(normalizeSampleFile)),
@@ -336,6 +347,8 @@ export const wakewordApi = {
     list: () => request<unknown>("GET", `${BASE_PATH}/jobs`).then((r) => unwrap(r, "jobs").map(normalizeJob)),
     get: (id: string) => request<unknown>("GET", `${BASE_PATH}/jobs/${enc(id)}`).then(normalizeJob),
     create: (data: WakewordJobCreate) => request<unknown>("POST", `${BASE_PATH}/jobs`, data).then(normalizeJob),
+    rename: (id: string, name: string) =>
+      request<unknown>("PATCH", `${BASE_PATH}/jobs/${enc(id)}`, { name }).then(normalizeJob),
     cancel: (id: string) => request<unknown>("POST", `${BASE_PATH}/jobs/${enc(id)}/cancel`).then(normalizeJob),
     remove: (id: string) => request<void>("DELETE", `${BASE_PATH}/jobs/${enc(id)}`),
     log: (id: string, tail = 300) =>
@@ -347,6 +360,11 @@ export const wakewordApi = {
       request<unknown>("POST", `${BASE_PATH}/jobs/${enc(id)}/iterate`, data).then(normalizeJob),
     downloadUrl: (id: string, kind: "tflite" | "json" | "zip") =>
       remotePath(`${BASE_PATH}/jobs/${enc(id)}/download/${kind}`),
+    /** Clip del trabajo (``file`` = ``"<carpeta>/<nombre>"``, como en ``examples``); la cookie de sesión autentica el <audio>. */
+    sampleUrl: (id: string, file: string) => {
+      const [folder, name] = file.split("/", 2)
+      return remotePath(`${BASE_PATH}/jobs/${enc(id)}/samples/${enc(folder)}/${enc(name ?? "")}`)
+    },
     /** Guarda el umbral en el manifiesto servido (ESPHome lo lee de la URL). */
     setCutoff: (id: string, data: { probability_cutoff: number; sliding_window_size?: number | null }) =>
       request<unknown>("PATCH", `${BASE_PATH}/jobs/${enc(id)}/cutoff`, data).then(normalizeJob),
