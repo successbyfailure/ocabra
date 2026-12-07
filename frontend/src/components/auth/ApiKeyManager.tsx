@@ -2,7 +2,8 @@ import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { formatDate } from "@/lib/format"
-import type { ApiKey } from "@/types"
+import type { ApiKey, ApiKeyRequestClass } from "@/types"
+import { RequestClassPicker, requestClassLabel } from "./RequestClassPicker"
 
 function keyStatus(key: ApiKey): "active" | "revoked" | "expired" {
   if (key.isRevoked) return "revoked"
@@ -48,6 +49,7 @@ interface NewKeyDialogProps {
 function NewKeyDialog({ onClose, onCreated }: NewKeyDialogProps) {
   const [name, setName] = useState("")
   const [expiryDays, setExpiryDays] = useState<number | null>(180)
+  const [requestClass, setRequestClass] = useState<ApiKeyRequestClass>("interactive")
   const [saving, setSaving] = useState(false)
 
   const handleCreate = async () => {
@@ -58,7 +60,7 @@ function NewKeyDialog({ onClose, onCreated }: NewKeyDialogProps) {
     }
     setSaving(true)
     try {
-      const result = await api.auth.createKey(trimmed, expiryDays)
+      const result = await api.auth.createKey(trimmed, expiryDays, requestClass)
       onCreated(result)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "No se pudo crear la API key")
@@ -102,6 +104,8 @@ function NewKeyDialog({ onClose, onCreated }: NewKeyDialogProps) {
               ))}
             </div>
           </fieldset>
+
+          <RequestClassPicker value={requestClass} onChange={setRequestClass} />
         </div>
 
         <div className="mt-5 flex justify-end gap-2">
@@ -332,7 +336,14 @@ export function ApiKeyManager() {
                 const status = keyStatus(key)
                 return (
                   <tr key={key.id} className="border-t border-border">
-                    <td className="px-3 py-2 font-medium">{key.name}</td>
+                    <td className="px-3 py-2 font-medium">
+                      {key.name}
+                      {key.requestClass === "background" && (
+                        <span className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-normal text-amber-300" title="Cede el turno a los usuarios y no expulsa modelos">
+                          {requestClassLabel(key.requestClass)}
+                        </span>
+                      )}
+                    </td>
                     <td className="px-3 py-2 font-mono text-xs text-muted-foreground">
                       {key.keyPrefix}…
                     </td>

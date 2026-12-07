@@ -1,40 +1,33 @@
 import { useEffect, useMemo, useState } from "react"
-import { Ban, Check, Copy, Download, Sparkles, Trash2 } from "lucide-react"
-import {
-  CartesianGrid,
-  Legend,
-  Line,
-  LineChart,
-  ReferenceDot,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts"
+import { AlertTriangle, Ban, Clock, Download, Loader2, Save, Sparkles, Trash2 } from "lucide-react"
+import { CartesianGrid, Line, LineChart, ReferenceDot, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { toast } from "sonner"
 import { api } from "@/api/client"
-import { ConfirmDialog } from "@/components/common/ConfirmDialog"
 import type { WakewordJob, WakewordSourceResult } from "@/types/wakeword"
-import { elapsed } from "../trainingFormat"
-import { ACTIVE_WAKEWORD, WakewordStatusBadge, formatBytes, languageLabel, pct } from "./wakewordFormat"
-import { STAGES, cutoffRange, esphomeYaml, interpolateRoc, publicJsonUrl, stageIndex, stageProgressPct } from "./wakewordLogic"
+import { ConfirmAction } from "../common/ConfirmAction"
+import { CurveChart, seriesFromCurve } from "../common/CurveChart"
+import { CopyButton, Hint } from "../common/fields"
+import { elapsed, formatBytes, pct } from "../common/format"
+import { LogViewer } from "../common/LogViewer"
+import { MetricCards } from "../common/MetricCards"
+import { StageLadder } from "../common/StageLadder"
+import { StatusBadge } from "../common/StatusBadge"
+import { VoiceTestPanel } from "./VoiceTestPanel"
+import { languageLabel } from "./wakewordFormat"
+import {
+  STAGES,
+  cutoffRange,
+  esphomeYaml,
+  interpolateRoc,
+  manifestCutoff,
+  publicJsonUrl,
+  sourceLabel,
+  stageIndex,
+  stageProgressPct,
+  waitingNotice,
+} from "./wakewordLogic"
 
-const SOURCE_LABELS: Record<string, string> = {
-  synthetic: "Sintéticas no vistas",
-  synthetic_unseen: "Sintéticas no vistas",
-  piper: "Piper no vistas",
-  holdout: "Sintéticas no vistas",
-  clones: "Clones no vistos",
-  clones_unseen: "Clones no vistos",
-  user: "Tus grabaciones",
-  user_recordings: "Tus grabaciones",
-  near_misses: "Casi palabras",
-  adversarial: "Casi palabras",
-}
-
-export function sourceLabel(source: string): string {
-  return SOURCE_LABELS[source] ?? source
-}
+export { sourceLabel }
 
 /** Filas de la curva por paso: todas las series que mande el backend. */
 export function curveRows(curve: WakewordJob["curve"]): { rows: Record<string, number>[]; keys: string[] } {
@@ -52,31 +45,18 @@ export function curveRows(curve: WakewordJob["curve"]): { rows: Record<string, n
   return { rows: [...rows.values()].sort((a, b) => a.step - b.step), keys }
 }
 
-const SERIES: Record<string, { name: string; color: string; axis: "left" | "right" }> = {
-  loss: { name: "loss", color: "#60a5fa", axis: "left" },
-  eval_loss: { name: "loss (eval)", color: "#f59e0b", axis: "left" },
-  recall: { name: "acierto", color: "#34d399", axis: "right" },
-  ambient_faph: { name: "FA/h", color: "#f87171", axis: "right" },
-}
-
-function CopyButton({ text, label }: { text: string; label: string }) {
-  const [done, setDone] = useState(false)
+/** Aviso de espera de GPU (clase «de fondo»): el trabajo cede el turno al tráfico de usuarios. */
+export function WaitingNotice({ job, now }: { job: WakewordJob; now?: number }) {
+  const w = waitingNotice(job.progress, now)
+  if (!w) return null
   return (
-    <button
-      type="button"
-      onClick={() =>
-        void navigator.clipboard
-          .writeText(text)
-          .then(() => {
-            setDone(true)
-            window.setTimeout(() => setDone(false), 1500)
-          })
-          .catch(() => toast.error("No se pudo copiar"))
-      }
-      className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted"
-    >
-      {done ? <Check size={12} /> : <Copy size={12} />} {label}
-    </button>
+    <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-200" role="status" data-testid="ww-waiting">
+      <Clock size={14} className="mt-0.5 shrink-0" />
+      <div>
+        <p>{w.title}</p>
+        {(w.detail || w.since) && <p className="mt-0.5 text-amber-300/80">{[w.detail, w.since].filter(Boolean).join(" · ")}</p>}
+      </div>
+    </div>
   )
 }
 
@@ -91,10 +71,12 @@ export function WakewordJobDetail({
 }) {
   // La lista no trae la curva ROC: se pide el detalle.
   const [detail, setDetail] = useState<WakewordJob | null>(null)
-  const [lines, setLines] = useState<string[]>([])
-  const [confirm, setConfirm] = useState<"cancel" | "delete" | null>(null)
-  const job = detail?.id === summary.id ? { ...summary, report: detail.report ?? summary.report, publicUrl: detail.publicUrl ?? summary.publicUrl, esphomeYaml: detail.esphomeYaml ?? summary.esphomeYaml } : summary
-  const active = ACTIVE_WAKEWORD.includes(job.status)
+  const [saving, setSaving] = useState(false)
+  const job: WakewordJob =
+    detail?.id === summary.id
+      ? { ...summary, report: detail.report ?? summary.report, curve: detail.curve ?? summary.curve, publicUrl: detail.publicUrl ?? summary.publicUrl, esphomeYaml: detail.esphomeYaml ?? summary.esphomeYaml }
+      : summary
+  const active = ["queued", "preparing", "training"].includes(job.status)
 
   useEffect(() => {
     let alive = true
@@ -107,44 +89,46 @@ export function WakewordJobDetail({
     }
   }, [summary.id, summary.status])
 
-  useEffect(() => {
-    let alive = true
-    const load = () =>
-      api.training.wakeword.jobs
-        .log(summary.id, 200)
-        .then((l) => alive && setLines(l))
-        .catch(() => undefined)
-    void load()
-    const timer = active ? window.setInterval(load, 5000) : undefined
-    return () => {
-      alive = false
-      if (timer) window.clearInterval(timer)
-    }
-  }, [summary.id, active])
-
   const report = job.report
   const roc = useMemo(() => report?.roc ?? [], [report])
   const [lo, hi] = cutoffRange(roc)
-  const chosen = report?.probability_cutoff ?? null
+  const served = manifestCutoff(report)
   const [cutoff, setCutoff] = useState<number | null>(null)
   useEffect(() => setCutoff(null), [job.id])
-  const current = cutoff ?? chosen ?? hi
+  const current = cutoff ?? served ?? hi
   const at = interpolateRoc(roc, current)
-  const curve = curveRows(job.curve)
   const stage = stageIndex(job.phase)
   const stagePct = stageProgressPct(job.progress)
   const url = publicJsonUrl(job, window.location.origin)
-  const moved = cutoff != null && chosen != null && Math.abs(cutoff - chosen) >= 0.005
-  const yaml = url ? (moved || !job.esphomeYaml ? esphomeYaml(url, cutoff, chosen) : job.esphomeYaml) : null
+  const moved = cutoff != null && served != null && Math.abs(cutoff - served) >= 0.005
+  const yaml = url ? (moved || !job.esphomeYaml ? esphomeYaml(url, cutoff, served) : job.esphomeYaml) : null
   const rocRows = roc.filter((p) => p.cutoff < 1).map((p) => ({ faph: p.faph, frr: p.frr * 100, cutoff: p.cutoff }))
 
-  const run = async (what: "cancel" | "delete") => {
+  const act = async (what: "cancel" | "delete") => {
     try {
       if (what === "cancel") await api.training.wakeword.jobs.cancel(job.id)
       else await api.training.wakeword.jobs.remove(job.id)
       onChanged()
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Error")
+    }
+  }
+
+  const saveCutoff = async () => {
+    if (cutoff == null) return
+    setSaving(true)
+    try {
+      const updated = await api.training.wakeword.jobs.setCutoff(job.id, { probability_cutoff: Math.round(cutoff * 100) / 100 })
+      // El backend anota report.served_cutoff; si no lo devuelve, se refleja igualmente.
+      const report = updated.report ?? job.report
+      setDetail({ ...updated, report: report ? { ...report, served_cutoff: report.served_cutoff ?? Math.round(cutoff * 100) / 100 } : report })
+      setCutoff(null)
+      toast.success("Umbral guardado: ESPHome lo cogerá al volver a compilar")
+      onChanged()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "No se pudo guardar el umbral")
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -157,122 +141,112 @@ export function WakewordJobDetail({
             {languageLabel(job.language)}
             {job.gpu != null ? ` · GPU ${job.gpu}` : ""}
             {job.config.train?.steps ? ` · ${job.config.train.steps.toLocaleString()} pasos` : ""}
-            {job.config.target_faph != null ? ` · meta ${job.config.target_faph} FA/h` : ""}
+            {job.config.target_faph != null ? ` · meta ${job.config.target_faph} falsas activaciones/h` : ""}
             {job.startedAt ? ` · ${elapsed(job.startedAt, job.finishedAt)}` : ""}
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <WakewordStatusBadge status={job.status} />
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge status={job.status} waiting={active && !!job.progress?.waiting} />
           {!active && (
-            <button type="button" onClick={() => onImprove(job)} className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground">
+            <button type="button" onClick={() => onImprove(job)} className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground"
+              title="Crea un trabajo nuevo a partir de este (más muestras, más pasos…), reutilizando las muestras generadas">
               <Sparkles size={12} /> Mejorar
             </button>
           )}
           {active ? (
-            <button type="button" onClick={() => setConfirm("cancel")} className="inline-flex items-center gap-1 rounded-md border border-red-500/40 px-2 py-1 text-xs text-red-200 hover:bg-red-500/20">
+            <ConfirmAction
+              title="Cancelar el entrenamiento"
+              description="Se para el contenedor y se libera la GPU. Las etapas terminadas se conservan: «Mejorar» puede reutilizar las muestras ya generadas."
+              confirmLabel="Cancelar entrenamiento"
+              onConfirm={() => act("cancel")}
+              className="inline-flex items-center gap-1 rounded-md border border-red-500/40 px-2 py-1 text-xs text-red-200 hover:bg-red-500/20"
+            >
               <Ban size={12} /> Cancelar
-            </button>
+            </ConfirmAction>
           ) : (
-            <button type="button" onClick={() => setConfirm("delete")} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted">
+            <ConfirmAction
+              title="Borrar la palabra de activación"
+              description="Se borran la carpeta del trabajo y sus ficheros; la URL de ESPHome dejará de funcionar. Tus grabaciones no se borran."
+              confirmLabel="Borrar"
+              onConfirm={() => act("delete")}
+            >
               <Trash2 size={12} /> Borrar
-            </button>
+            </ConfirmAction>
           )}
         </div>
       </div>
 
-      {/* Etapas */}
-      <ol className="grid grid-cols-4 gap-1 text-[11px] lg:grid-cols-8" aria-label="Etapas">
-        {STAGES.map((s, i) => {
-          const done = job.status === "completed" || (stage >= 0 && i < stage)
-          const now = active && i === stage
-          return (
-            <li key={s.id} className={`rounded px-1.5 py-1 text-center ${done ? "bg-emerald-500/15 text-emerald-300" : now ? "bg-blue-500/20 text-blue-200" : "bg-muted text-muted-foreground"}`}>
-              {s.label}
-              {now && stagePct != null ? ` ${stagePct} %` : ""}
-            </li>
-          )
-        })}
-      </ol>
+      {active && <WaitingNotice job={job} />}
+
+      <StageLadder stages={STAGES} current={stage} completed={job.status === "completed"} active={active} currentPct={stagePct} failed={job.status === "failed"} />
       {active && stagePct != null && (
         <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-          <div className="h-full bg-primary transition-all" style={{ width: `${stagePct}%` }} />
+          <div className={`h-full transition-all ${job.progress?.waiting ? "bg-amber-400" : "bg-primary"}`} style={{ width: `${stagePct}%` }} />
         </div>
       )}
 
       {job.error && <pre className="whitespace-pre-wrap rounded-md bg-red-500/10 p-2 text-xs text-red-200">{job.error}</pre>}
 
-      {curve.rows.length > 1 && (
+      {seriesFromCurve(job.curve).length > 0 && (
         <div>
           <p className="mb-1 text-xs font-medium text-muted-foreground">Entrenamiento</p>
-          <div className="h-52">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={curve.rows} margin={{ top: 5, right: 10, bottom: 5, left: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                <XAxis dataKey="step" fontSize={11} />
-                <YAxis yAxisId="left" fontSize={11} domain={["auto", "auto"]} />
-                <YAxis yAxisId="right" orientation="right" fontSize={11} domain={["auto", "auto"]} />
-                <Tooltip />
-                <Legend />
-                {curve.keys.map((key, i) => {
-                  const s = SERIES[key] ?? { name: key, color: ["#a78bfa", "#2dd4bf", "#fb923c"][i % 3], axis: "right" as const }
-                  return (
-                    <Line key={key} yAxisId={s.axis} type="monotone" dataKey={key} name={s.name} stroke={s.color} dot={false} connectNulls isAnimationActive={false} />
-                  )
-                })}
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+          <CurveChart series={seriesFromCurve(job.curve)} height={208} />
         </div>
       )}
 
       {report && (
-        <div className="grid gap-2 text-xs sm:grid-cols-4">
-          {[
-            ["Umbral elegido", chosen != null ? chosen.toFixed(2) : "—"],
-            ["FA/h esperadas", report.expected_faph != null ? report.expected_faph.toFixed(2) : "—"],
-            ["Rechazos esperados", pct(report.expected_frr, 1)],
-            ["Tamaño", formatBytes(report.tflite_bytes)],
-          ].map(([k, v]) => (
-            <div key={k} className="rounded-md bg-muted/30 px-2 py-1.5">
-              <p className="text-muted-foreground">{k}</p>
-              <p className="font-mono">{v}</p>
-            </div>
-          ))}
-        </div>
+        <MetricCards
+          columns={4}
+          items={[
+            { label: "Umbral servido", value: served != null ? served.toFixed(2) : "—", hint: "Probabilidad a partir de la cual se activa. Más alto = menos falsas activaciones y más rechazos." },
+            { label: "Falsas activaciones/h", value: report.expected_faph != null ? report.expected_faph.toFixed(2) : "—", hint: "Veces por hora que se activaría sin que nadie diga la palabra (medido con habla y ruido)." },
+            { label: "Rechazos esperados", value: pct(report.expected_frr, 1), hint: "Veces que dices la palabra y no se activa (en clips limpios)." },
+            { label: "Tamaño", value: formatBytes(report.tflite_bytes) },
+          ]}
+        />
       )}
 
       {rocRows.length > 1 && (
         <div className="space-y-2 rounded-md border border-border p-3">
-          <p className="text-xs font-medium text-muted-foreground">Falsas activaciones por hora ↔ rechazos</p>
+          <p className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+            Falsas activaciones por hora ↔ rechazos
+            <Hint text="Cada punto es un umbral: hacia la izquierda se activa menos sin querer pero te ignora más veces." />
+          </p>
           <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={rocRows} margin={{ top: 5, right: 10, bottom: 15, left: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                <XAxis dataKey="faph" type="number" fontSize={11} domain={[0, "auto"]} label={{ value: "FA/h", position: "insideBottom", offset: -8, fontSize: 11 }} />
+                <XAxis dataKey="faph" type="number" fontSize={11} domain={[0, "auto"]} label={{ value: "falsas activaciones/h", position: "insideBottom", offset: -8, fontSize: 11 }} />
                 <YAxis dataKey="frr" type="number" fontSize={11} unit=" %" domain={[0, "auto"]} />
-                <Tooltip formatter={(v: number, n: string) => (n === "frr" ? `${v.toFixed(1)} %` : v)} labelFormatter={(v: number) => `${v} FA/h`} />
+                <Tooltip formatter={(v: number, n: string) => (n === "rechazos" ? `${v.toFixed(1)} %` : v)} labelFormatter={(v: number) => `${v} FA/h`} />
                 <Line type="monotone" dataKey="frr" name="rechazos" stroke="#60a5fa" dot={{ r: 2 }} isAnimationActive={false} />
                 {at && <ReferenceDot x={at.faph} y={at.frr * 100} r={5} fill="#f59e0b" stroke="none" />}
               </LineChart>
             </ResponsiveContainer>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <label className="text-xs text-muted-foreground" htmlFor="ww-cutoff">Umbral</label>
-            <input
-              id="ww-cutoff"
-              type="range"
-              min={lo}
-              max={hi}
-              step={0.01}
-              value={current}
-              onChange={(e) => setCutoff(Number(e.target.value))}
-              className="flex-1"
-            />
+            <label className="text-xs text-muted-foreground" htmlFor={`ww-cutoff-${job.id}`}>Umbral</label>
+            <input id={`ww-cutoff-${job.id}`} type="range" min={lo} max={hi} step={0.01} value={current} onChange={(e) => setCutoff(Number(e.target.value))} className="flex-1" />
             <span className="font-mono text-sm">{current.toFixed(2)}</span>
             {moved && (
-              <button type="button" onClick={() => setCutoff(null)} className="text-xs text-muted-foreground underline">
-                volver a {chosen?.toFixed(2)}
-              </button>
+              <>
+                <button type="button" onClick={() => setCutoff(null)} className="text-xs text-muted-foreground underline">
+                  volver a {served?.toFixed(2)}
+                </button>
+                {job.status === "completed" && (
+                  <ConfirmAction
+                    title="Guardar el umbral"
+                    description={`El manifiesto servido pasará a usar ${current.toFixed(2)} en lugar de ${served?.toFixed(2)}. Los dispositivos lo cogen al volver a compilar el YAML de ESPHome.`}
+                    confirmLabel="Guardar"
+                    variant="default"
+                    disabled={saving}
+                    onConfirm={saveCutoff}
+                    className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground disabled:opacity-50"
+                  >
+                    {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />} Guardar umbral
+                  </ConfirmAction>
+                )}
+              </>
             )}
           </div>
           {at && (
@@ -335,33 +309,22 @@ export function WakewordJobDetail({
               </div>
               <p className="text-[11px] text-muted-foreground">
                 ESPHome descarga el modelo de esa URL al compilar (no lleva autenticación: el token de la ruta la hace no
-                adivinable). {moved ? "El YAML incluye el umbral que has elegido con el deslizador." : ""}
+                adivinable). El manifiesto lleva el umbral {served?.toFixed(2) ?? ""}
+                {report?.served_cutoff != null ? " que guardaste" : " elegido al entrenar"}.
+                {moved ? " El YAML añade el umbral del deslizador; guárdalo para no tener que ponerlo en el YAML." : ""}
               </p>
             </>
           ) : (
-            <p className="text-xs text-muted-foreground">El servidor no ha devuelto la URL pública todavía.</p>
+            <p className="flex items-center gap-1 text-xs text-muted-foreground">
+              <AlertTriangle size={12} /> El servidor no ha devuelto la URL pública todavía.
+            </p>
           )}
         </div>
       )}
 
-      <details>
-        <summary className="cursor-pointer text-xs text-muted-foreground">Log ({lines.length} líneas)</summary>
-        <pre className="mt-2 max-h-80 overflow-auto rounded-md bg-black/40 p-2 text-[11px] leading-tight">{lines.join("\n")}</pre>
-      </details>
+      {job.status === "completed" && <VoiceTestPanel jobId={job.id} cutoff={served} />}
 
-      <ConfirmDialog
-        open={confirm !== null}
-        onOpenChange={(open) => !open && setConfirm(null)}
-        title={confirm === "cancel" ? "Cancelar el entrenamiento" : "Borrar la palabra de activación"}
-        description={
-          confirm === "cancel"
-            ? "Se para el contenedor y se libera la GPU."
-            : "Se borran la carpeta del trabajo y sus ficheros; la URL de ESPHome dejará de funcionar. Tus grabaciones no se borran."
-        }
-        variant="danger"
-        confirmLabel={confirm === "cancel" ? "Cancelar entrenamiento" : "Borrar"}
-        onConfirm={() => confirm && void run(confirm)}
-      />
+      <LogViewer load={() => api.training.wakeword.jobs.log(job.id, 300)} active={active} sourceKey={job.id} />
     </div>
   )
 }

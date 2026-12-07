@@ -49,9 +49,15 @@ export interface WakewordConfig {
     steps: number
     negative_class_weight?: number
     adversarial_weight?: number
+    /** free_only (defecto): espera VRAM libre sin expulsar; make_room: hace sitio descargando modelos. */
+    gpu_policy?: WakewordGpuPolicy
   }
   target_faph: number
+  /** Trabajo cuyas muestras generadas se reutilizan («Mejorar» sin regenerar). */
+  reuse_samples_from?: string | null
 }
+
+export type WakewordGpuPolicy = "free_only" | "make_room"
 
 export interface WakewordRocPoint {
   cutoff: number
@@ -80,6 +86,8 @@ export interface WakewordReport {
   by_source: WakewordSourceResult[]
   tflite_bytes: number | null
   seconds: number | null
+  /** Umbral guardado en el manifiesto servido (PATCH jobs/{id}/cutoff), si se cambió. */
+  served_cutoff: number | null
   raw: Record<string, unknown>
 }
 
@@ -91,7 +99,25 @@ export interface WakewordProgress {
   total?: number
   loss?: number
   pct?: number
+  /** Esperando hueco en la GPU (tráfico de usuarios o VRAM ocupada); se borra al reanudar. */
+  waiting?: { reason?: string; since?: number } | null
   [key: string]: unknown
+}
+
+/** POST estimate → tiempo por etapa con los ritmos medidos en esa GPU. */
+export interface WakewordEstimate {
+  stages: { stage: string; seconds: number }[]
+  totalSeconds: number | null
+  /** «measured» / «default» o texto libre del backend. */
+  basis: string | null
+}
+
+/** POST jobs/{id}/test → probabilidad en el tiempo para una grabación. */
+export interface WakewordTestResult {
+  probabilities: [number, number][]
+  detections: number[]
+  cutoff: number | null
+  window: number | null
 }
 
 export interface WakewordJob {

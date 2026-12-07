@@ -1,46 +1,20 @@
-import { useCallback, useEffect, useState } from "react"
-import { AudioLines, Plus } from "lucide-react"
-import { toast } from "sonner"
+import { useEffect, useMemo, useState } from "react"
 import { api } from "@/api/client"
+import { AudioLines, GitCompare, Plus } from "lucide-react"
 import { EmptyState } from "@/components/common/EmptyState"
 import type { WakewordJob } from "@/types/wakeword"
+import { ComparePanel } from "../common/ComparePanel"
+import { overlaySeries } from "../common/CurveChart"
+import { EMPTY_FILTER, JobFilters, JobRow, filterJobs, type JobFilterState } from "../common/JobList"
+import { isActive } from "../common/StatusBadge"
+import { MAX_COMPARE, toggleCompare } from "../common/urlState"
 import { WakewordJobDetail } from "./WakewordJobDetail"
-import { WakewordWizard } from "./WakewordWizard"
-import { ACTIVE_WAKEWORD, WakewordStatusBadge, languageLabel } from "./wakewordFormat"
-import { STAGES, stageIndex, stageProgressPct } from "./wakewordLogic"
-
-function JobRow({ job, selected, onSelect }: { job: WakewordJob; selected: boolean; onSelect: () => void }) {
-  const active = ACTIVE_WAKEWORD.includes(job.status)
-  const stage = stageIndex(job.phase)
-  const stagePct = stageProgressPct(job.progress)
-  // Progreso global aproximado: etapas hechas + parte de la actual.
-  const overall = job.status === "completed" ? 100 : stage >= 0 ? Math.round(((stage + (stagePct ?? 0) / 100) / STAGES.length) * 100) : null
-  return (
-    <button
-      type="button"
-      onClick={onSelect}
-      className={`w-full rounded-lg border p-3 text-left hover:bg-muted/30 ${selected ? "border-primary bg-primary/5" : "border-border bg-card"}`}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate font-medium">«{job.wakeWord}»</span>
-        <WakewordStatusBadge status={job.status} />
-      </div>
-      <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
-        <span className="truncate">
-          {languageLabel(job.language)}
-          {job.name ? ` · ${job.name}` : ""}
-          {active && stage >= 0 ? ` · ${STAGES[stage].label}` : ""}
-        </span>
-        <span className="ml-auto shrink-0">{job.createdAt ? new Date(job.createdAt).toLocaleDateString() : ""}</span>
-      </div>
-      {active && (
-        <div className="mt-2 h-1 overflow-hidden rounded-full bg-muted">
-          <div className="h-full bg-primary" style={{ width: `${overall ?? 3}%` }} />
-        </div>
-      )}
-    </button>
-  )
-}
+import { WIZARD_DRAFT_KEY, WakewordWizard, readWizardDraft } from "./WakewordWizard"
+import { ConfirmAction } from "../common/ConfirmAction"
+import { clearDraft } from "../common/draft"
+import { WIZARD_STEPS } from "./wakewordLogic"
+import { languageLabel } from "./wakewordFormat"
+import { STAGES, stageIndex, stageProgressPct, wakewordCompareRows } from "./wakewordLogic"
 
 /** El api responde 403 ``zero_data_mode`` en nodos que no guardan nada. */
 export function isZeroDataError(e: unknown): boolean {
@@ -48,40 +22,49 @@ export function isZeroDataError(e: unknown): boolean {
   return status === 403 && e instanceof Error && /zero-data/i.test(e.message)
 }
 
-/** Pestaña «Palabras de activación»: lista, detalle y asistente. */
-export function WakewordTab({ onCount }: { onCount?: (n: number) => void }) {
-  const [jobs, setJobs] = useState<WakewordJob[]>([])
-  const [selected, setSelected] = useState<string | null>(null)
-  const [wizard, setWizard] = useState<{ base: WakewordJob | null } | null>(null)
-  const [zeroData, setZeroData] = useState(false)
+/** Progreso global aproximado: etapas hechas + parte de la actual. */
+export function overallProgress(job: WakewordJob): number | null {
+  if (job.status === "completed") return 100
+  const stage = stageIndex(job.phase)
+  if (stage < 0) return null
+  return Math.round(((stage + (stageProgressPct(job.progress) ?? 0) / 100) / STAGES.length) * 100)
+}
 
-  const refresh = useCallback(async () => {
-    try {
-      const list = await api.training.wakeword.jobs.list()
-      setJobs(list)
-      onCount?.(list.length)
-    } catch (e) {
-      if (isZeroDataError(e)) {
-        setZeroData(true)
-        onCount?.(0)
-        return
-      }
-      toast.error(e instanceof Error ? e.message : "No se pudieron leer las palabras de activación")
-    }
-  }, [onCount])
-
+/** Pestaña «Palabras de activación»: lista, detalle, comparación y asistente. */
+export function WakewordTab({
+  jobs,
+  zeroData,
+  onRefresh,
+  selected,
+  compare,
+  wizard,
+  onSelect,
+  onCompare,
+  onWizard,
+}: {
+  jobs: WakewordJob[]
+  zeroData: boolean
+  onRefresh: () => Promise<void> | void
+  selected: string | null
+  compare: string[]
+  /** «new», el id del trabajo que se mejora, o null (cerrado). */
+  wizard: string | null
+  onSelect: (id: string) => void
+  onCompare: (ids: string[]) => void
+  onWizard: (wizard: string | null, job?: string) => void
+}) {
+  const [filter, setFilter] = useState<JobFilterState>(EMPTY_FILTER)
+  const [compareMode, setCompareMode] = useState(compare.length > 0)
+  const [draft, setDraft] = useState(() => readWizardDraft())
+  // Al volver del asistente puede haber (o no) un borrador nuevo.
   useEffect(() => {
-    void refresh()
-  }, [refresh])
+    if (!wizard) setDraft(readWizardDraft())
+  }, [wizard])
 
-  const busy = jobs.some((j) => ACTIVE_WAKEWORD.includes(j.status))
-  useEffect(() => {
-    if (!busy) return
-    const timer = window.setInterval(() => void refresh(), 5000)
-    return () => window.clearInterval(timer)
-  }, [busy, refresh])
-
-  const current = jobs.find((j) => j.id === selected) ?? jobs[0]
+  const kinds = useMemo(
+    () => [...new Set(jobs.map((j) => j.language))].sort().map((code) => ({ value: code, label: languageLabel(code) })),
+    [jobs],
+  )
 
   if (zeroData) {
     return (
@@ -96,18 +79,31 @@ export function WakewordTab({ onCount }: { onCount?: (n: number) => void }) {
   }
 
   if (wizard) {
+    const base = wizard === "new" ? null : (jobs.find((j) => j.id === wizard) ?? null)
+    if (wizard !== "new" && !base) {
+      return <p className="py-6 text-center text-sm text-muted-foreground">Cargando el trabajo de partida…</p>
+    }
     return (
       <WakewordWizard
-        baseJob={wizard.base}
-        onClose={() => setWizard(null)}
+        key={wizard}
+        baseJob={base}
+        onClose={() => onWizard(null)}
         onCreated={(job) => {
-          setWizard(null)
-          setSelected(job.id)
-          void refresh()
+          onWizard(null, job.id)
+          void onRefresh()
         }}
       />
     )
   }
+
+  const visible = filterJobs(jobs, filter, (j) => ({
+    status: j.status,
+    kind: j.language,
+    text: `${j.wakeWord} ${j.name ?? ""} ${(j.config.phrases ?? []).join(" ")}`,
+  }))
+  const current = jobs.find((j) => j.id === selected) ?? visible[0]
+  const compared = compare.map((id) => jobs.find((j) => j.id === id)).filter((j): j is WakewordJob => !!j)
+  const label = (j: WakewordJob) => `«${j.wakeWord}»${j.name ? ` ${j.name}` : ""}`
 
   return (
     <div className="space-y-3">
@@ -116,14 +112,53 @@ export function WakewordTab({ onCount }: { onCount?: (n: number) => void }) {
           Modelos microWakeWord para ESPHome: voces sintéticas, locutores clonados y tus grabaciones; el resultado se descarga
           o se enlaza desde el YAML del dispositivo.
         </p>
-        <button
-          type="button"
-          onClick={() => setWizard({ base: null })}
-          className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground"
-        >
-          <Plus size={14} /> Nueva palabra
-        </button>
+        <div className="flex gap-2">
+          {jobs.length > 1 && (
+            <button
+              type="button"
+              aria-pressed={compareMode}
+              onClick={() => {
+                if (compareMode) onCompare([])
+                setCompareMode(!compareMode)
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm ${compareMode ? "border-primary bg-primary/10" : "border-border hover:bg-muted"}`}
+            >
+              <GitCompare size={14} /> Comparar
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onWizard("new")}
+            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground"
+          >
+            <Plus size={14} /> Nueva palabra
+          </button>
+        </div>
       </div>
+      {draft && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/40 bg-primary/5 px-3 py-2 text-sm" data-testid="ww-draft">
+          <span>
+            Tienes un borrador sin lanzar{draft.state.wakeWord ? ` de «${draft.state.wakeWord}»` : ""}
+            {draft.base !== "new" ? " (mejora de otro trabajo)" : ""} en el paso «{WIZARD_STEPS[draft.step] ?? ""}».
+          </span>
+          <span className="flex gap-2">
+            <button type="button" onClick={() => onWizard(draft.base)} className="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground">
+              Continuar
+            </button>
+            <ConfirmAction
+              title="Descartar el borrador"
+              description="Se pierde la configuración del asistente que no llegaste a lanzar. Tus grabaciones subidas no se borran."
+              confirmLabel="Descartar"
+              onConfirm={() => {
+                clearDraft(WIZARD_DRAFT_KEY)
+                setDraft(null)
+              }}
+            >
+              Descartar
+            </ConfirmAction>
+          </span>
+        </div>
+      )}
       {jobs.length === 0 ? (
         <EmptyState
           icon={<AudioLines size={18} />}
@@ -133,15 +168,78 @@ export function WakewordTab({ onCount }: { onCount?: (n: number) => void }) {
       ) : (
         <div className="grid gap-3 lg:grid-cols-[minmax(260px,1fr)_2fr]">
           <div className="space-y-2">
-            {jobs.map((job) => (
-              <JobRow key={job.id} job={job} selected={job.id === current?.id} onSelect={() => setSelected(job.id)} />
-            ))}
+            <JobFilters value={filter} onChange={setFilter} kinds={kinds} kindLabel="Todos los idiomas" placeholder="Buscar por palabra o nombre" />
+            {compareMode && <p className="text-xs text-muted-foreground">Marca hasta {MAX_COMPARE} trabajos para compararlos.</p>}
+            {visible.length === 0 && <p className="py-4 text-center text-sm text-muted-foreground">Ningún trabajo coincide con el filtro.</p>}
+            {visible.map((job) => {
+              const stage = stageIndex(job.phase)
+              return (
+                <JobRow
+                  key={job.id}
+                  row={{
+                    id: job.id,
+                    title: `«${job.wakeWord}»`,
+                    status: job.status,
+                    waiting: isActive(job.status) && !!job.progress?.waiting,
+                    subtitle: `${languageLabel(job.language)}${job.name ? ` · ${job.name}` : ""}${isActive(job.status) && stage >= 0 ? ` · ${STAGES[stage].label}` : ""}`,
+                    meta: job.createdAt ? new Date(job.createdAt).toLocaleDateString() : "",
+                    progress: overallProgress(job),
+                  }}
+                  selected={!compareMode && job.id === current?.id}
+                  onSelect={() => (compareMode ? onCompare(toggleCompare(compare, job.id)) : onSelect(job.id))}
+                  compareMode={compareMode}
+                  compared={compare.includes(job.id)}
+                  compareDisabled={compare.length >= MAX_COMPARE}
+                  onToggleCompare={() => onCompare(toggleCompare(compare, job.id))}
+                />
+              )
+            })}
           </div>
-          {current && (
-            <WakewordJobDetail job={current} onChanged={() => void refresh()} onImprove={(job) => setWizard({ base: job })} />
+          {compareMode ? (
+            <WakewordCompare
+              jobs={compared}
+              label={label}
+              onClose={() => {
+                onCompare([])
+                setCompareMode(false)
+              }}
+            />
+          ) : (
+            current && <WakewordJobDetail job={current} onChanged={() => void onRefresh()} onImprove={(job) => onWizard(job.id)} />
           )}
         </div>
       )}
     </div>
+  )
+}
+
+/** Comparación: pide el detalle de cada trabajo (la lista no siempre trae el informe completo). */
+function WakewordCompare({ jobs, label, onClose }: { jobs: WakewordJob[]; label: (j: WakewordJob) => string; onClose: () => void }) {
+  const [details, setDetails] = useState<Record<string, WakewordJob>>({})
+  const ids = jobs.map((j) => j.id).join(",")
+  useEffect(() => {
+    let alive = true
+    for (const id of ids.split(",").filter(Boolean)) {
+      api.training.wakeword.jobs
+        .get(id)
+        .then((d) => alive && setDetails((prev) => ({ ...prev, [id]: d })))
+        .catch(() => undefined)
+    }
+    return () => {
+      alive = false
+    }
+  }, [ids])
+  const full = jobs.map((j) => {
+    const d = details[j.id]
+    return d ? { ...j, report: d.report ?? j.report, curve: d.curve ?? j.curve, config: { ...j.config, ...d.config } } : j
+  })
+  return (
+    <ComparePanel
+      names={full.map(label)}
+      series={overlaySeries(full.map((j) => ({ name: label(j), curve: j.curve })), ["recall", "ambient_faph"])}
+      rows={wakewordCompareRows(full)}
+      note="Línea continua: acierto durante el entrenamiento; discontinua: falsas activaciones por hora. El acierto por fuente es en clips limpios no vistos."
+      onClose={onClose}
+    />
   )
 }

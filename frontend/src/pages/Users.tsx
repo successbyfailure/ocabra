@@ -5,7 +5,8 @@ import { ChevronDown, ChevronUp, Plus, X, KeyRound, RotateCcw, Pencil, Trash2, S
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { formatDate } from "@/lib/format"
-import type { AdminUser, ApiKey, UserRole } from "@/types"
+import type { AdminUser, ApiKey, ApiKeyRequestClass, UserRole } from "@/types"
+import { RequestClassPicker } from "@/components/auth/RequestClassPicker"
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -522,13 +523,14 @@ interface CreateKeyForUserModalProps {
 function CreateKeyForUserModal({ user, onClose }: CreateKeyForUserModalProps) {
   const [name, setName] = useState("")
   const [expiresInDays, setExpiresInDays] = useState("")
+  const [requestClass, setRequestClass] = useState<ApiKeyRequestClass>("interactive")
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [createdKey, setCreatedKey] = useState<string | null>(null)
 
   useEffect(() => {
     if (!user) return
-    setName(""); setExpiresInDays(""); setErr(null); setCreatedKey(null)
+    setName(""); setExpiresInDays(""); setRequestClass("interactive"); setErr(null); setCreatedKey(null)
   }, [user])
 
   async function handleSubmit(e: FormEvent) {
@@ -542,6 +544,7 @@ function CreateKeyForUserModal({ user, onClose }: CreateKeyForUserModalProps) {
         name: name.trim(),
         expiresInDays: expiresInDays ? Number(expiresInDays) : null,
         groupId: null,
+        requestClass,
       })
       setCreatedKey(result.key)
     } catch (e) {
@@ -630,6 +633,7 @@ function CreateKeyForUserModal({ user, onClose }: CreateKeyForUserModalProps) {
                   placeholder="30"
                 />
               </div>
+              <RequestClassPicker value={requestClass} onChange={setRequestClass} name="ck-request-class" />
               <p className="text-xs text-muted-foreground">
                 La key heredará los grupos y permisos del usuario.
               </p>

@@ -21,7 +21,11 @@ export interface ApiKey {
   isRevoked: boolean;
   createdAt: string;
   groupId?: string | null;
+  /** interactive (defecto) | background: cede el turno y no expulsa modelos. */
+  requestClass?: ApiKeyRequestClass;
 }
+
+export type ApiKeyRequestClass = "interactive" | "background";
 
 // An API key as seen by an admin in the "all keys" view, including its owner.
 export interface AdminApiKey extends ApiKey {

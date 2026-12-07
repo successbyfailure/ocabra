@@ -7,6 +7,7 @@ import type {
   AdminApiKey,
   AdminUser,
   ApiKey,
+  ApiKeyRequestClass,
   AuthUser,
   CreateGroupPayload,
   CreateUserPayload,
@@ -75,6 +76,7 @@ export function toApiKey(raw: unknown): ApiKey {
     lastUsedAt: (d.last_used_at ?? d.lastUsedAt ?? null) as string | null,
     isRevoked: Boolean(d.is_revoked ?? d.isRevoked ?? false),
     createdAt: String(d.created_at ?? d.createdAt ?? ""),
+    requestClass: (d.request_class ?? d.requestClass) === "background" ? "background" : "interactive",
   };
 }
 
@@ -119,6 +121,7 @@ export const authApiModule = {
     createKey: async (
       name: string,
       expiresInDays?: number | null,
+      requestClass: ApiKeyRequestClass = "interactive",
     ): Promise<ApiKey & { key: string }> => {
       const raw = await request<Record<string, unknown>>(
         "POST",
@@ -126,6 +129,7 @@ export const authApiModule = {
         {
           name,
           expires_in_days: expiresInDays ?? null,
+          request_class: requestClass,
         },
       );
       return { ...toApiKey(raw), key: String(raw.key ?? "") };
@@ -190,6 +194,7 @@ export const authApiModule = {
         name: string;
         expiresInDays?: number | null;
         groupId?: string | null;
+        requestClass?: ApiKeyRequestClass;
       },
     ) =>
       request<{
@@ -204,6 +209,7 @@ export const authApiModule = {
         name: payload.name,
         expires_in_days: payload.expiresInDays ?? null,
         group_id: payload.groupId ?? null,
+        request_class: payload.requestClass ?? "interactive",
       }),
     // Admin "all keys" view + bulk reassignment.
     listAllKeys: async (): Promise<AdminApiKey[]> =>

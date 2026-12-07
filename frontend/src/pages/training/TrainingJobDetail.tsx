@@ -1,12 +1,18 @@
 import { useEffect, useState } from "react"
 import { Link } from "react-router"
-import { Ban, BarChart3, Loader2, RotateCcw, Sparkles, Trash2 } from "lucide-react"
-import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
+import { Ban, BarChart3, Copy as CopyIcon, Info, Loader2, RotateCcw, Sparkles, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
-import { ConfirmDialog } from "@/components/common/ConfirmDialog"
-import type { TrainingJob } from "@/types"
-import { ACTIVE_JOB, StatusBadge, elapsed, jobProgressPct } from "./trainingFormat"
+import type { TrainingDataset, TrainingJob } from "@/types"
+import { ConfirmAction } from "./common/ConfirmAction"
+import { CurveChart, seriesFromCurve } from "./common/CurveChart"
+import { CopyButton } from "./common/fields"
+import { LogViewer } from "./common/LogViewer"
+import { MetricCards, type Metric } from "./common/MetricCards"
+import { StageLadder } from "./common/StageLadder"
+import { StatusBadge } from "./common/StatusBadge"
+import { benchmarkUrl, cancelDescription, resumeDescription, usedConfig } from "./loraLogic"
+import { ACTIVE_JOB, LORA_STAGES, elapsed, jobProgressPct, loraStageIndex } from "./trainingFormat"
 
 /** Puntos de la gráfica: loss de entrenamiento y de evaluación por paso. */
 export function curveRows(curve: TrainingJob["curve"]): { step: number; loss?: number; eval_loss?: number }[] {
@@ -60,51 +66,51 @@ export function liveEstimate(job: TrainingJob, now = Date.now()): string | null 
   return parts.length ? parts.join(" · ") : null
 }
 
-const REPORT_KEYS: [string, string, (v: unknown) => string][] = [
-  ["train_loss", "Loss final", (v) => String(v)],
-  ["eval_loss", "Loss de evaluación", (v) => String(v)],
+const REPORT_KEYS: [string, string, (v: unknown) => string, string?][] = [
+  ["train_loss", "Loss final", (v) => String(v), "Error medio en los datos de entrenamiento al acabar: más bajo = se ajusta más."],
+  ["eval_loss", "Loss de evaluación", (v) => String(v), "Lo mismo en ejemplos reservados que no se entrenaron: si sube mientras la otra baja, se está sobreajustando."],
   ["peak_vram_gib", "Pico de VRAM", (v) => `${v} GiB`],
   ["train_s", "Entrenamiento", (v) => `${(Number(v) / 60).toFixed(1)} min`],
   ["load_s", "Carga del modelo", (v) => `${v} s`],
   ["gguf_mb", "LoRA GGUF", (v) => `${v} MiB`],
 ]
 
-export function TrainingJobDetail({ job, onChanged }: { job: TrainingJob; onChanged: () => void }) {
-  const [lines, setLines] = useState<string[]>([])
+export function reportMetrics(job: TrainingJob): Metric[] {
+  const report = job.report ?? {}
+  const out: Metric[] = REPORT_KEYS.filter(([key]) => report[key] != null || (key === "gguf_mb" && job.artifacts?.gguf_mb)).map(
+    ([key, label, fmt, hint]) => ({ label, value: fmt(key === "gguf_mb" ? job.artifacts?.gguf_mb : report[key]), hint }),
+  )
+  return [...out, ...reportFacts(report).map(([label, value]) => ({ label, value }))]
+}
+
+export function TrainingJobDetail({
+  job,
+  datasets = [],
+  onChanged,
+  onDuplicate,
+}: {
+  job: TrainingJob
+  datasets?: TrainingDataset[]
+  onChanged: () => void
+  onDuplicate?: (job: TrainingJob) => void
+}) {
   const [profileId, setProfileId] = useState("")
   const [busy, setBusy] = useState(false)
-  const [confirm, setConfirm] = useState<"cancel" | "delete" | null>(null)
   const active = ACTIVE_JOB.includes(job.status)
-
-  useEffect(() => {
-    let alive = true
-    const load = () =>
-      api.training.jobs
-        .log(job.id, 200)
-        .then((r) => alive && setLines(r.lines))
-        .catch(() => undefined)
-    void load()
-    const timer = active ? window.setInterval(load, 5000) : undefined
-    return () => {
-      alive = false
-      if (timer) window.clearInterval(timer)
-    }
-  }, [job.id, active])
 
   useEffect(() => {
     const model = (job.servedModelId ?? "").split("/").pop() ?? ""
     setProfileId(`${model}-${job.name}`.toLowerCase().replace(/[^a-z0-9._:-]+/g, "-").slice(0, 100))
   }, [job.id, job.name, job.servedModelId])
 
-  const rows = curveRows(job.curve)
+  const series = seriesFromCurve(job.curve)
   const pct = jobProgressPct(job)
-  const report = job.report ?? {}
 
   const createProfile = async () => {
     setBusy(true)
     try {
       const r = await api.training.jobs.createProfile(job.id, { profile_id: profileId })
-      toast.success(`Perfil ${r.profileId} creado: dale acceso en Grupos para usarlo sin ser admin`)
+      toast.success(`Perfil ${r.profileId} creado`)
       onChanged()
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "No se pudo crear el perfil")
@@ -113,15 +119,23 @@ export function TrainingJobDetail({ job, onChanged }: { job: TrainingJob; onChan
     }
   }
 
-  const run = async (what: "cancel" | "delete") => {
+  const act = async (what: "cancel" | "delete" | "resume") => {
     try {
       if (what === "cancel") await api.training.jobs.cancel(job.id)
-      else await api.training.jobs.remove(job.id)
+      else if (what === "resume") {
+        await api.training.jobs.resume(job.id)
+        toast.success("Reanudando desde el checkpoint")
+      } else await api.training.jobs.remove(job.id)
       onChanged()
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Error")
     }
   }
+
+  const artifacts = [
+    ["LoRA GGUF", job.artifacts?.gguf],
+    ["Adaptador (safetensors)", job.artifacts?.adapter],
+  ].filter((a): a is [string, string] => typeof a[1] === "string" && !!a[1])
 
   return (
     <div className="space-y-4 rounded-lg border border-border bg-card p-4">
@@ -130,29 +144,50 @@ export function TrainingJobDetail({ job, onChanged }: { job: TrainingJob; onChan
           <h3 className="font-semibold">{job.name}</h3>
           <p className="text-xs text-muted-foreground">
             {job.baseModel} → {job.servedModelId ?? "sin modelo servido"} ·{" "}
-            {job.target === "local" ? `GPU ${job.targetSpec.gpu}` : `Pod ${job.targetSpec.gpu_type_id ?? ""} (${job.targetSpec.cloud ?? ""})`}
+            {job.target === "local" ? `GPU ${job.targetSpec.gpu}` : `Pod ${job.targetSpec.gpu_type_id ?? ""}`}
             {job.costPerHr ? ` · ${job.costPerHr.toFixed(2)} $/h` : ""}
+            {job.createdAt ? ` · ${new Date(job.createdAt).toLocaleString()}` : ""}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <StatusBadge status={job.status} />
+          {onDuplicate && (
+            <button type="button" onClick={() => onDuplicate(job)} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted">
+              <CopyIcon size={12} /> Duplicar con cambios
+            </button>
+          )}
           {active ? (
-            <button type="button" onClick={() => setConfirm("cancel")} className="inline-flex items-center gap-1 rounded-md border border-red-500/40 px-2 py-1 text-xs text-red-200 hover:bg-red-500/20">
+            <ConfirmAction
+              title="Cancelar el entrenamiento"
+              description={cancelDescription(job)}
+              confirmLabel="Cancelar entrenamiento"
+              onConfirm={() => act("cancel")}
+              className="inline-flex items-center gap-1 rounded-md border border-red-500/40 px-2 py-1 text-xs text-red-200 hover:bg-red-500/20"
+            >
               <Ban size={12} /> Cancelar
-            </button>
+            </ConfirmAction>
           ) : (
-            <button type="button" onClick={() => setConfirm("delete")} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted">
+            <ConfirmAction
+              title="Borrar el entrenamiento"
+              description="Se borra la carpeta del trabajo. El LoRA copiado a models/loras y el perfil, si lo creaste, se quedan."
+              confirmLabel="Borrar"
+              onConfirm={() => act("delete")}
+            >
               <Trash2 size={12} /> Borrar
-            </button>
+            </ConfirmAction>
           )}
         </div>
       </div>
+
+      {active && (
+        <StageLadder stages={LORA_STAGES} current={loraStageIndex(job)} completed={false} active currentPct={job.status === "running" ? pct : null} />
+      )}
 
       {(active || pct !== null) && (
         <div>
           <div className="mb-1 flex justify-between text-xs text-muted-foreground">
             <span>
-              {job.phase ?? job.status}
+              {job.phase ?? ""}
               {job.progress?.step != null && job.progress?.total_steps ? ` · paso ${job.progress.step}/${job.progress.total_steps}` : ""}
               {job.progress?.loss != null ? ` · loss ${job.progress.loss.toFixed(4)}` : ""}
               {job.progress?.vram_gib != null ? ` · ${job.progress.vram_gib} GiB` : ""}
@@ -165,21 +200,7 @@ export function TrainingJobDetail({ job, onChanged }: { job: TrainingJob; onChan
         </div>
       )}
 
-      {rows.length > 1 && (
-        <div className="h-56">
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={rows} margin={{ top: 5, right: 10, bottom: 5, left: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-              <XAxis dataKey="step" fontSize={11} />
-              <YAxis fontSize={11} domain={["auto", "auto"]} />
-              <Tooltip />
-              <Legend />
-              <Line type="monotone" dataKey="loss" name="loss" stroke="#60a5fa" dot={false} isAnimationActive={false} />
-              <Line type="monotone" dataKey="eval_loss" name="eval" stroke="#f59e0b" connectNulls isAnimationActive={false} />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-      )}
+      <CurveChart series={series} height={224} />
 
       {job.artifacts?.checkpoint && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-xs">
@@ -188,88 +209,70 @@ export function TrainingJobDetail({ job, onChanged }: { job: TrainingJob; onChan
             {new Date(job.artifacts.checkpoint.at).toLocaleString()}
           </span>
           {(job.status === "failed" || job.status === "cancelled") && (
-            <button
-              type="button"
-              onClick={() =>
-                void api.training.jobs
-                  .resume(job.id)
-                  .then(() => {
-                    toast.success("Reanudando desde el checkpoint")
-                    onChanged()
-                  })
-                  .catch((e: unknown) => toast.error(e instanceof Error ? e.message : "No se pudo reanudar"))
-              }
+            <ConfirmAction
+              title={job.target === "pod" ? "Reanudar en un pod nuevo" : "Reanudar el entrenamiento"}
+              description={resumeDescription(job)}
+              confirmLabel={job.target === "pod" ? "Lanzar el pod" : "Reanudar"}
+              variant="default"
+              onConfirm={() => act("resume")}
               className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-primary-foreground"
             >
               <RotateCcw size={12} /> Reanudar desde el paso {job.artifacts.checkpoint.step}
-            </button>
+            </ConfirmAction>
           )}
         </div>
       )}
 
       {job.error && <pre className="whitespace-pre-wrap rounded-md bg-red-500/10 p-2 text-xs text-red-200">{job.error}</pre>}
 
-      <div className="grid gap-2 text-xs sm:grid-cols-3">
-        {REPORT_KEYS.filter(([key]) => report[key] != null || (key === "gguf_mb" && job.artifacts?.gguf_mb)).map(([key, text, fmt]) => (
-          <div key={key} className="rounded-md bg-muted/30 px-2 py-1.5">
-            <p className="text-muted-foreground">{text}</p>
-            <p className="font-mono">{fmt(key === "gguf_mb" ? job.artifacts?.gguf_mb : report[key])}</p>
-          </div>
-        ))}
-      </div>
+      <MetricCards items={reportMetrics(job)} />
 
-      {reportFacts(report).length > 0 && (
-        <div className="grid gap-2 text-xs sm:grid-cols-3">
-          {reportFacts(report).map(([text, value]) => (
-            <div key={text} className="rounded-md bg-muted/30 px-2 py-1.5">
-              <p className="text-muted-foreground">{text}</p>
-              <p className="font-mono">{value}</p>
+      {job.status === "completed" && (artifacts.length > 0 || job.artifacts?.gguf) && (
+        <div className="space-y-2 rounded-md border border-border p-3">
+          {artifacts.map(([label, path]) => (
+            <div key={label} className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-muted-foreground">{label}:</span>
+              <code className="min-w-0 flex-1 truncate rounded bg-black/40 px-2 py-1">{path}</code>
+              <CopyButton text={path} label="Copiar ruta" />
             </div>
           ))}
-        </div>
-      )}
-
-      {job.status === "completed" && job.artifacts?.gguf && (
-        <div className="space-y-2 rounded-md border border-border p-3">
-          <p className="text-xs text-muted-foreground">LoRA: <span className="font-mono">{job.artifacts.gguf}</span></p>
+          <p className="text-[11px] text-muted-foreground">
+            Los ficheros están en el servidor (carpeta de entrenamientos); el servidor aún no ofrece descargarlos desde aquí.
+          </p>
           {job.profileId ? (
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <span>Servido como perfil <span className="font-mono">{job.profileId}</span>.</span>
-              <Link to="/benchmarks" className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted">
-                <BarChart3 size={12} /> Medirlo en Benchmarks
-              </Link>
+            <div className="space-y-2 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>Servido como perfil <span className="font-mono">{job.profileId}</span>.</span>
+                <Link to={benchmarkUrl(job.profileId)} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted">
+                  <BarChart3 size={12} /> Medir en Benchmarks
+                </Link>
+              </div>
+              <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                <Info size={13} className="mt-0.5 shrink-0" />
+                Solo los administradores lo ven hasta que le des acceso a un grupo en{" "}
+                <Link to="/groups" className="underline">Grupos</Link>.
+              </p>
             </div>
-          ) : (
+          ) : job.artifacts?.gguf ? (
             <div className="flex flex-wrap items-center gap-2">
-              <input className="min-w-64 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm" value={profileId} onChange={(e) => setProfileId(e.target.value)} />
+              <label className="sr-only" htmlFor={`profile-${job.id}`}>Id del perfil</label>
+              <input id={`profile-${job.id}`} className="min-w-64 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm" value={profileId} onChange={(e) => setProfileId(e.target.value)} />
               <button type="button" disabled={busy || !profileId} onClick={() => void createProfile()} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50">
                 {busy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />} Crear perfil con el LoRA
               </button>
             </div>
-          )}
+          ) : null}
         </div>
       )}
 
       <details>
-        <summary className="cursor-pointer text-xs text-muted-foreground">Log ({lines.length} líneas)</summary>
-        <pre className="mt-2 max-h-80 overflow-auto rounded-md bg-black/40 p-2 text-[11px] leading-tight">{lines.join("\n")}</pre>
+        <summary className="cursor-pointer text-xs text-muted-foreground">Configuración usada</summary>
+        <div className="mt-2">
+          <MetricCards items={usedConfig(job, datasets)} />
+        </div>
       </details>
 
-      <ConfirmDialog
-        open={confirm !== null}
-        onOpenChange={(open) => !open && setConfirm(null)}
-        title={confirm === "cancel" ? "Cancelar el entrenamiento" : "Borrar el entrenamiento"}
-        description={
-          confirm === "cancel"
-            ? job.target === "pod"
-              ? "Se termina el pod y se pierde lo entrenado hasta ahora."
-              : "Se para el contenedor y se libera la GPU; se pierde lo entrenado hasta ahora."
-            : "Se borra la carpeta del trabajo. El LoRA copiado a models/loras y el perfil, si lo creaste, se quedan."
-        }
-        variant="danger"
-        confirmLabel={confirm === "cancel" ? "Cancelar entrenamiento" : "Borrar"}
-        onConfirm={() => confirm && void run(confirm)}
-      />
+      <LogViewer load={() => api.training.jobs.log(job.id, 300).then((r) => r.lines)} active={active} sourceKey={job.id} />
     </div>
   )
 }

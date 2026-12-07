@@ -4,6 +4,7 @@ import {
   Clipboard, Clock3, Copy, Cpu, CalendarDays, Gauge, GitCommit, ListChecks, Loader2, Pause, Play, Plus,
   RefreshCw, RotateCcw, Save, Search, Server, Star, Terminal, Trash2, X, XCircle,
 } from "lucide-react"
+import { useSearchParams } from "react-router"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { formatDateTime, formatDurationBetween, podReadinessParts } from "@/lib/format"
@@ -308,6 +309,24 @@ export function Benchmarks() {
   const [busyId, setBusyId] = useState<string | null>(null)
   const [logs, setLogs] = useState<Record<string, string[]>>({})
   const [openLogs, setOpenLogs] = useState<Set<string>>(new Set())
+  // ?profile=<id> (p. ej. «Medir en Benchmarks» desde Entrenamiento): abre «Lanzar» con ese perfil elegido.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const preselectProfile = searchParams.get("profile")
+  useEffect(() => {
+    if (loading || !preselectProfile) return
+    if (profiles.some((item) => item.profileId === preselectProfile)) {
+      setView("launch")
+      setModels([preselectProfile])
+      toast.info(`Perfil ${preselectProfile} elegido: escoge la prueba y lánzala`)
+    } else {
+      toast.warning(`El perfil ${preselectProfile} no está disponible (¿desactivado o sin crear?)`)
+    }
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      next.delete("profile")
+      return next
+    }, { replace: true })
+  }, [loading, preselectProfile, profiles, setSearchParams])
   const [runSearch, setRunSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState<"all" | BenchmarkRunStatus>("all")
   const [appFilter, setAppFilter] = useState("all")
