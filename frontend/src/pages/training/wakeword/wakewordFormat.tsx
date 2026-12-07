@@ -1,14 +1,5 @@
 import { Play } from "lucide-react"
 import { useRef } from "react"
-import type { WakewordJobStatus } from "@/types/wakeword"
-import { StatusBadge } from "../common/StatusBadge"
-
-export const ACTIVE_WAKEWORD: WakewordJobStatus[] = ["queued", "preparing", "training"]
-
-/** Alias del badge común (mismo lenguaje que los LoRA). */
-export function WakewordStatusBadge({ status, waiting }: { status: WakewordJobStatus; waiting?: boolean }) {
-  return <StatusBadge status={status} waiting={waiting} />
-}
 
 /** Idiomas: el español es el probado; el resto, experimental. */
 export const LANGUAGES: { code: string; label: string }[] = [

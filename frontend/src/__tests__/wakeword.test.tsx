@@ -162,6 +162,7 @@ describe("lógica de palabras de activación", () => {
 
 describe("asistente", () => {
   beforeEach(() => {
+    window.sessionStorage.clear()
     mocks.resources.mockResolvedValue(normalizeResources({ piper: { voices: [] }, corpora: [], clone_engines: [] }))
     mocks.sampleSetsList.mockResolvedValue([])
     mocks.options.mockResolvedValue({ gpus: [{ index: 1, name: "RTX 3060", totalVramMb: 12288, freeVramMb: 8000 }], baseModels: [], defaults: {}, image: "", pods: { available: false, reason: null } })
