@@ -365,6 +365,96 @@ async def test_vision_gives_up_when_the_gate_owner_is_draining_this_model():
     await gate
 
 
+@pytest.mark.asyncio
+async def test_vision_borrows_the_gate_when_the_owner_drains_this_model_to_evict_it():
+    """GLados, gemma4:26b, 01/12 and 06/12: a benchmark load on the same card
+    drained gemma4:26b to evict it while an image request on it needed the
+    projector; the request gave up and the client got «Another model's load
+    is changing the memory…». The drain before an eviction lends the gate:
+    the owner measures nothing meanwhile and the eviction frees the
+    projector too, so the request loads it and goes on."""
+    mm, backend = _vision_mm(free_mb=5000)
+    _loaded(mm, "vlm")
+    release = asyncio.Event()
+    held = asyncio.Event()
+
+    async def evicting_load():
+        async with mm._acquire_load_gate():
+            with mm._arbiter.waiting_on("vlm", lendable=True):
+                held.set()
+                await release.wait()
+
+    gate = asyncio.create_task(evicting_load())
+    await asyncio.wait_for(held.wait(), timeout=2)
+
+    await asyncio.wait_for(mm.make_room_for_vision("vlm", {"messages": []}), timeout=2)
+    assert backend.active
+    assert not mm._arbiter.lent_for("vlm")  # the loan ends with the projector
+    release.set()
+    await gate
+
+
+@pytest.mark.asyncio
+async def test_eviction_drain_does_not_resume_while_a_loan_is_out():
+    """The owner's drain must not move on (and change VRAM) while the request
+    is still loading its projector on the borrowed gate."""
+    mm, _ = _mm()
+    _loaded(mm, "vlm")
+    mm.is_busy = lambda model_id: False  # drained already
+    lent = asyncio.Event()
+    give_back = asyncio.Event()
+    drained = asyncio.Event()
+
+    async def owner():
+        async with mm._acquire_load_gate():
+            await mm._wait_drained("loader", "vlm", 5)
+            drained.set()
+
+    async def borrower():
+        for _ in range(200):
+            if mm._arbiter.can_lend("vlm"):
+                break
+            await asyncio.sleep(0.01)
+        with mm._arbiter.lend("vlm") as ok:
+            assert ok and mm._arbiter.held_by_current()
+            lent.set()
+            await give_back.wait()
+
+    mm.is_busy = lambda model_id: not lent.is_set() or not give_back.is_set()
+    o = asyncio.create_task(owner())
+    b = asyncio.create_task(borrower())
+    await asyncio.wait_for(lent.wait(), timeout=2)
+    mm.is_busy = lambda model_id: False
+    assert await _not_within(drained), "the drain ended with the loan out"
+    give_back.set()
+    await asyncio.wait_for(b, timeout=2)
+    await asyncio.wait_for(o, timeout=2)
+    assert drained.is_set()
+
+
+def test_arbiter_lends_only_eviction_drains():
+    arbiter = VramArbiter()
+
+    async def scenario():
+        async with arbiter.hold(timeout_s=1, purpose="load"):
+            with arbiter.waiting_on("resized"):
+                assert not arbiter.can_lend("resized")  # a resize of that worker
+            with arbiter.waiting_on("evicted", lendable=True):
+                assert not arbiter.can_lend("evicted")  # not to the owner itself
+
+                async def other():
+                    assert arbiter.can_lend("evicted")
+                    with arbiter.lend("evicted") as ok:
+                        assert ok and arbiter.held_by_current() and arbiter.lent_for("evicted")
+                        assert not arbiter.can_lend("evicted")  # one loan at a time
+                    assert not arbiter.lent_for("evicted")
+
+                await asyncio.create_task(other())
+            assert not arbiter.can_lend("evicted")
+
+    asyncio.run(scenario())
+
+
 # --------------------------------------------------- make_room_for_whisper
 
 

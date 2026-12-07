@@ -575,12 +575,16 @@ class ModelManager:
         """The gate for a VRAM change made on behalf of a request in flight on
         ``model_id`` (vision projector, whisper growth). Yields whether held.
 
-        Waits like a load would, except that it gives up (``False``) as soon
-        as the gate's owner is waiting for ``model_id``'s requests to drain:
-        this request is one of them, so waiting on would only hold both until
-        the timeouts. The wait is bounded by
-        ``pressure_eviction_drain_timeout_s`` — no longer than a load would
-        wait for this request — and running out also yields ``False``.
+        Waits like a load would, except when the gate's owner is waiting for
+        ``model_id``'s requests to drain: this request is one of them, so
+        waiting on would only hold both until the timeouts. If that drain is
+        the one before evicting ``model_id``, the request borrows the arbiter
+        (``VramArbiter.lend``) and goes ahead: the owner measures nothing
+        while it drains and the eviction gives back whatever this took. Any
+        other drain (a live resize of this same worker) still yields
+        ``False``. The wait is bounded by ``pressure_eviction_drain_timeout_s``
+        — no longer than a load would wait for this request — and running out
+        also yields ``False``.
         """
         if self._holds_load_gate():
             yield True
@@ -591,7 +595,13 @@ class ModelManager:
             abort_if=lambda: self._arbiter.is_waiting_on(model_id),
             timeout_yields_false=True,
         ) as held:
-            yield held
+            if held:
+                yield True
+                return
+        with self._arbiter.lend(model_id) as lent:
+            if lent:
+                logger.info("vram_arbiter_lent", model_id=model_id, purpose=purpose)
+            yield lent
 
     def _holds_load_gate(self) -> bool:
         return self._arbiter.held_by_current()
@@ -1590,11 +1600,19 @@ class ModelManager:
         """
         self._eviction_wait_for[requesting_model_id] = candidate_id
         try:
-            with self._arbiter.waiting_on(candidate_id):
+            # Lendable: a request on the candidate may borrow the arbiter for
+            # its own VRAM change (vision projector) instead of giving up.
+            with self._arbiter.waiting_on(candidate_id, lendable=True):
                 for _ in range(int(timeout_s * 2)):
                     if not self.is_busy(candidate_id):
                         break
                     await asyncio.sleep(0.5)
+                # Never resume while a loan is out: the borrower is changing
+                # this card. A loan is one shrink plus one projector load.
+                for _ in range(600):  # 120 s at most
+                    if not self._arbiter.lent_for(candidate_id):
+                        break
+                    await asyncio.sleep(0.2)
         finally:
             self._eviction_wait_for.pop(requesting_model_id, None)
         return not self.is_busy(candidate_id)

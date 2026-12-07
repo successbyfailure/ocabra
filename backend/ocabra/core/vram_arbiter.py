@@ -20,6 +20,14 @@ Lo que añade a un ``asyncio.Lock``:
   el drenado de las peticiones de un modelo o la gracia de un servicio. Un
   camino que espera el árbitro mientras tiene una petición en ese modelo (o
   es ese servicio) se rinde en vez de formar un ciclo con el dueño.
+* Préstamo (``lend``): mientras el dueño espera a que un modelo se vacíe para
+  **desalojarlo** (``waiting_on(..., lendable=True)``), una petición en ese
+  modelo puede tomar prestado el árbitro para su propio cambio de VRAM
+  (proyector de visión, crecimiento de whisper). Es seguro: el dueño no mide
+  nada durante la espera y vuelve a leer la tarjeta al acabar, y el desalojo
+  devuelve también lo que tomó la petición. Antes la petición se rendía y el
+  cliente recibía «Another model's load is changing the memory…» (GLados,
+  gemma4:26b, 01/12 y 06/12, con una carga de benchmark en la misma tarjeta).
 """
 
 from __future__ import annotations
@@ -227,12 +235,17 @@ class VramArbiter:
         # Keys (model ids, ``service:<id>``) the owner is passively waiting
         # for, with a count so nested registrations unwind correctly.
         self._waiting_on: dict[str, int] = {}
+        # Subset of ``_waiting_on`` whose wait is an eviction drain: those keys
+        # can borrow the arbiter (``lend``).
+        self._lendable: dict[str, int] = {}
+        self._borrower: asyncio.Task | None = None
+        self._borrowed_for: str | None = None
 
     # ---------------------------------------------------------------- state
 
     def held_by_current(self) -> bool:
         current = asyncio.current_task()
-        return current is not None and self._owner is current
+        return current is not None and (self._owner is current or self._borrower is current)
 
     def locked(self) -> bool:
         return self.lock.locked()
@@ -310,27 +323,68 @@ class VramArbiter:
             # A waiting_on left behind by a cancelled owner must not make the
             # next owner's waiters give up.
             self._waiting_on.clear()
+            self._lendable.clear()
             self.lock.release()
 
     # ------------------------------------------------------- passive waits
 
     @contextmanager
-    def waiting_on(self, key: str) -> Iterator[None]:
+    def waiting_on(self, key: str, *, lendable: bool = False) -> Iterator[None]:
         """Mark that the owner is waiting for ``key`` (a model's requests to
         drain, a service's generation to end). No-op for a non-owner: only
-        the owner's waits can close a cycle through the arbiter."""
+        the owner's waits can close a cycle through the arbiter.
+
+        ``lendable``: the wait is the drain before evicting ``key``, so a
+        request on it may borrow the arbiter meanwhile (``lend``). Not for a
+        drain before changing ``key`` itself (a live context resize): the
+        borrower would change the same worker at the same time."""
         if not self.held_by_current():
             yield
             return
         self._waiting_on[key] = self._waiting_on.get(key, 0) + 1
+        if lendable:
+            self._lendable[key] = self._lendable.get(key, 0) + 1
         try:
             yield
         finally:
-            remaining = self._waiting_on.get(key, 0) - 1
-            if remaining > 0:
-                self._waiting_on[key] = remaining
-            else:
-                self._waiting_on.pop(key, None)
+            for registry, registered in ((self._waiting_on, True), (self._lendable, lendable)):
+                if not registered:
+                    continue
+                remaining = registry.get(key, 0) - 1
+                if remaining > 0:
+                    registry[key] = remaining
+                else:
+                    registry.pop(key, None)
+
+    def can_lend(self, key: str) -> bool:
+        """The owner is draining ``key`` to evict it and nobody borrows yet."""
+        return (
+            self.lock.locked()
+            and self._lendable.get(key, 0) > 0
+            and self._borrower is None
+            and not self.held_by_current()
+        )
+
+    @contextmanager
+    def lend(self, key: str) -> Iterator[bool]:
+        """Let the current task act as the owner while the owner drains
+        ``key`` to evict it; yields whether the loan was granted. The owner's
+        drain (``ModelManager._wait_drained``) does not end while a loan for
+        its key is out (``lent_for``)."""
+        if not self.can_lend(key):
+            yield False
+            return
+        self._borrower = asyncio.current_task()
+        self._borrowed_for = key
+        try:
+            yield True
+        finally:
+            self._borrower = None
+            self._borrowed_for = None
+
+    def lent_for(self, key: str) -> bool:
+        """A request on ``key`` has the arbiter on loan right now."""
+        return self._borrower is not None and self._borrowed_for == key
 
     def is_waiting_on(self, key: str) -> bool:
         return self.lock.locked() and key in self._waiting_on

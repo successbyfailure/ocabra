@@ -16,6 +16,18 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.2 — 2026-12-07
+
+- **Peticiones con imagen que fallaban con «Another model's load is changing
+  the memory of the card … the vision projector cannot be loaded right now».**
+  Pasaba con la primera imagen enviada a un modelo de llama.cpp cuyo
+  proyector de visión aún no estaba cargado, cuando otra carga en la misma
+  tarjeta (por ejemplo, de un benchmark) esperaba a que ese modelo terminara
+  sus peticiones para desalojarlo. La petición se rendía y en streaming
+  llegaba como error 500.
+  Ahora la petición carga el proyector durante esa espera y se responde con
+  normalidad; la otra carga continúa cuando la petición termina.
+
 ## 0.186.1 — 2026-12-07
 
 - **TTS:** las estimaciones de VRAM de Qwen3-TTS 1.7B (8 → 5 GB) y Chatterbox
