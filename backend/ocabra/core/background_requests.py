@@ -22,7 +22,10 @@ espere a que molestar al tráfico de los usuarios. Contrato en
   excepción: puede descargar los modelos ociosos que solo ha usado el tráfico
   de fondo (los cargó una petición de fondo y nadie más los ha tocado), p. ej.
   el motor de voz anterior de un trabajo de palabras de activación
-  (``ModelManager._make_room_for_background``).
+  (``ModelManager._make_room_for_background``), y los ``on_demand``/``warm``
+  que lleven :data:`BACKGROUND_EVICT_IDLE_S` sin peticiones (un ``warm`` solo
+  se va por presión: sin esto el trabajo podía esperar para siempre). Nunca
+  los PIN ni uno con peticiones en curso.
 * **Si no puede, espera fuera.** Responde 503 ``background_waiting`` con
   ``Retry-After``; el cliente reintenta (el entrenador de palabras de
   activación lo hace sin límite de tiempo).
@@ -52,6 +55,10 @@ WAITING_CODE = "background_waiting"
 RETRY_AFTER_COMPETING_S = 15
 RETRY_AFTER_NO_VRAM_S = 30
 RETRY_AFTER_BUSY_S = 10
+
+#: Un modelo on_demand/warm sin peticiones desde hace tanto puede descargarlo
+#: una carga de fondo que no cabe (se recarga en su siguiente petición).
+BACKGROUND_EVICT_IDLE_S = 15 * 60
 
 #: Cuánto espera en la admisión una petición de fondo a que se libere uno de
 #: los slots que ocupan otras de fondo, antes de devolver 503.

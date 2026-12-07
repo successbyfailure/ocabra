@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.7 — 2026-12-07
+
+- **Claves de fondo:** una petición de fondo que no cabe en la VRAM ya puede
+  descargar los modelos `on_demand` y `warm` que lleven 15 minutos sin
+  peticiones; se recargan en su siguiente petición. Antes, un modelo `warm`
+  ocioso (solo se descarga por presión de memoria) podía dejar esperando sin
+  límite a un entrenamiento de palabras de activación. Nunca toca los modelos
+  `pin` ni uno con peticiones en curso.
+
 ## 0.186.6 — 2026-12-07
 
 - **Chatterbox multilingüe ya no inutiliza su worker CUDA al generar un token

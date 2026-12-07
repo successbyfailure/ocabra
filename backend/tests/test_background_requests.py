@@ -543,8 +543,10 @@ async def test_la_carga_de_fondo_quita_el_motor_que_solo_usaba_ella():
 
 @pytest.mark.asyncio
 async def test_nunca_quita_uno_que_ha_tocado_un_usuario_o_que_esta_en_uso():
+    from datetime import UTC, datetime
+
     mm, target, unloaded = _room_mm(fits_after=99)
-    _add_loaded_model(mm, "mock/chatterbox")
+    _add_loaded_model(mm, "mock/chatterbox", last_request_at=datetime.now(UTC))
     _add_loaded_model(mm, "mock/ocupado", in_flight=1)
     mm._background_only.update({"mock/chatterbox", "mock/ocupado"})
     # Una petición interactiva sobre chatterbox lo saca del conjunto para siempre
@@ -562,3 +564,42 @@ async def test_una_peticion_de_fondo_no_lo_saca_del_conjunto():
     request_id = mm.try_begin_request("mock/chatterbox", 0, request_class="background")
     mm.end_request("mock/chatterbox", request_id)
     assert "mock/chatterbox" in mm._background_only
+
+
+@pytest.mark.asyncio
+async def test_descarga_un_warm_ocioso_pero_no_uno_reciente_ni_un_pin():
+    """07/12: un embedding «warm» usado una vez a las 21:47 tuvo parado más de
+    una hora un trabajo de palabras de activación."""
+    from datetime import UTC, datetime, timedelta
+
+    mm, target, unloaded = _room_mm(fits_after=99)
+    now = datetime.now(UTC)
+    _add_loaded_model(
+        mm, "mock/embedding", load_policy="warm", last_request_at=now - timedelta(hours=1)
+    )
+    _add_loaded_model(
+        mm, "mock/reciente", load_policy="warm", last_request_at=now - timedelta(minutes=5)
+    )
+    _add_loaded_model(mm, "mock/fijo", load_policy="pin", last_request_at=now - timedelta(days=1))
+    _add_loaded_model(
+        mm,
+        "mock/en-uso",
+        load_policy="on_demand",
+        last_request_at=now - timedelta(hours=2),
+        in_flight=1,
+    )
+    assert await mm._make_room_for_background(target) == ["mock/embedding"]
+
+
+@pytest.mark.asyncio
+async def test_primero_los_suyos_y_para_en_cuanto_cabe():
+    from datetime import UTC, datetime, timedelta
+
+    mm, target, unloaded = _room_mm(fits_after=1)
+    now = datetime.now(UTC)
+    _add_loaded_model(
+        mm, "mock/embedding", load_policy="warm", last_request_at=now - timedelta(days=1)
+    )
+    _add_loaded_model(mm, "mock/chatterbox", last_request_at=now)
+    mm._background_only.add("mock/chatterbox")
+    assert await mm._make_room_for_background(target) == ["mock/chatterbox"]

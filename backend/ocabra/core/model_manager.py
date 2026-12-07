@@ -3746,53 +3746,81 @@ class ModelManager:
         )
 
     async def _make_room_for_background(self, state: "ModelState") -> list[str]:
-        """Unload idle models only background traffic has used, until a
-        background load of ``state`` fits.
+        """Unload idle models until a background load of ``state`` fits.
 
-        A background load never evicts (``core/background_requests.py``), but
-        that rule is there to protect the users' models, not the job's own:
-        a wake-word job switching TTS engines (07/12) waited ~5 min each time
-        for the previous engine, which only it had used, to idle out. Only
-        models in ``_background_only`` (loaded by a background load and never
-        touched by any other class since), ``LOADED`` and with nothing in
-        flight are candidates, least recently used first. Best effort: any
-        failure leaves the plain no-eviction path to decide.
+        A background load never evicts the users' models while they are in
+        use (``core/background_requests.py``), but two kinds of idle model
+        may go, in this order and least recently used first:
+
+        1. Models only background traffic has used (``_background_only``:
+           loaded by a background load, never touched by any other class
+           since). 07/12: a wake-word job switching TTS engines waited ~5 min
+           each time for the previous one, which only it used, to idle out.
+        2. ``on_demand``/``warm`` models without a request for
+           ``BACKGROUND_EVICT_IDLE_S``. 07/12: a warm embedding model used
+           once at 21:47 sat on the 3060 and a wake-word job waited over an
+           hour; warm models only leave under pressure, so it would have
+           waited for ever. They reload on their next request.
+
+        Never PIN (or permanent) models, a model with requests in flight or a
+        model being loaded. Best effort: any failure leaves the plain
+        no-eviction path to decide.
         """
+        from ocabra.core.background_requests import BACKGROUND_EVICT_IDLE_S
+
         picker = getattr(self._gpu_scheduler, "pick_background_gpu", None)
-        if picker is None or not self._background_only:
+        if picker is None:
             return []
         unloaded: list[str] = []
+        floor = datetime.min.replace(tzinfo=UTC)
+
+        def last_used(m: "ModelState") -> datetime:
+            return m.last_request_at or m.loaded_at or floor
+
+        def evictable(mid: str, other: "ModelState") -> bool:
+            return (
+                mid != state.model_id
+                and other.status == ModelStatus.LOADED
+                and bool(other.current_gpu)
+                and mid not in self._load_in_progress
+                and self.inflight_count(mid) == 0
+                and self.inflight_count(self._canonical_runtime_model_id(mid)) == 0
+            )
+
         try:
             backend = await self._worker_pool.get_backend(state.backend_type)
             vram_needed, _validated = await self._estimate_load_footprint(state, backend)
             while await picker(int(vram_needed or 0), None) is None:
-                candidates = [
+                idle_before = datetime.now(UTC) - timedelta(seconds=BACKGROUND_EVICT_IDLE_S)
+                own = [
                     other
                     for mid in list(self._background_only)
-                    if mid != state.model_id
-                    and (other := self._states.get(mid)) is not None
-                    and other.status == ModelStatus.LOADED
-                    and other.current_gpu
-                    and self.inflight_count(mid) == 0
-                    and self.inflight_count(self._canonical_runtime_model_id(mid)) == 0
+                    if (other := self._states.get(mid)) is not None and evictable(mid, other)
                 ]
+                stale = [
+                    other
+                    for mid, other in list(self._states.items())
+                    if mid not in self._background_only
+                    and evictable(mid, other)
+                    and other.load_policy in (LoadPolicy.ON_DEMAND, LoadPolicy.WARM)
+                    and not other.pin_permanent
+                    and last_used(other) < idle_before
+                ]
+                candidates = own or stale
                 if not candidates:
                     break
-                oldest = min(
-                    candidates,
-                    key=lambda m: (
-                        m.last_request_at or m.loaded_at or datetime.min.replace(tzinfo=UTC)
-                    ),
-                )
-                self._background_only.discard(oldest.model_id)
+                victim = min(candidates, key=last_used)
+                self._background_only.discard(victim.model_id)
                 logger.info(
-                    "background_unload_own_model",
-                    model_id=oldest.model_id,
+                    "background_unload_idle_model",
+                    model_id=victim.model_id,
+                    only_background=bool(own),
+                    last_used=last_used(victim).isoformat(),
                     for_model=state.model_id,
                     vram_needed_mb=vram_needed,
                 )
-                await self.unload(oldest.model_id, reason="background_make_room")
-                unloaded.append(oldest.model_id)
+                await self.unload(victim.model_id, reason="background_make_room")
+                unloaded.append(victim.model_id)
         except Exception as exc:  # noqa: BLE001 - the no-eviction path still applies
             logger.warning("background_make_room_failed", model_id=state.model_id, error=str(exc))
         return unloaded
