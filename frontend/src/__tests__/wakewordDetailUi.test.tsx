@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   upload: vi.fn(),
   test: vi.fn(),
+  rename: vi.fn(),
+  renameSet: vi.fn(),
 }))
 
 vi.mock("@/api/client", () => ({
@@ -18,7 +20,7 @@ vi.mock("@/api/client", () => ({
     training: {
       wakeword: {
         estimate: mocks.estimate,
-        sampleSets: { list: mocks.list, files: vi.fn().mockResolvedValue([]), create: mocks.create, upload: mocks.upload, fileUrl: () => "" },
+        sampleSets: { list: mocks.list, files: vi.fn().mockResolvedValue([]), create: mocks.create, upload: mocks.upload, fileUrl: () => "", rename: mocks.renameSet },
         jobs: {
           get: mocks.jobsGet,
           log: vi.fn().mockResolvedValue([]),
@@ -28,6 +30,8 @@ vi.mock("@/api/client", () => ({
           iterate: mocks.iterate,
           test: mocks.test,
           downloadUrl: (id: string, kind: string) => `/dl/${id}/${kind}`,
+          sampleUrl: (id: string, file: string) => `/s/${id}/${file}`,
+          rename: mocks.rename,
         },
       },
     },
@@ -179,5 +183,85 @@ describe("detalle: resultado y mejora", () => {
     expect(blobs).toHaveLength(1)
     expect(speaker).toBe("pruebas")
     expect(filename).toMatch(/^prueba-fallada-/)
+  })
+})
+
+describe("detalle: escuchar los fallos y renombrar", () => {
+  const evaluated = {
+    status: "completed",
+    config: {},
+    report: {
+      probability_cutoff: 0.9,
+      by_source: {
+        synthetic_unseen: { recall: 0.8, count: 50, examples: [{ file: "holdout/hold_00001.wav", score: 0.12 }, { file: "holdout/hold_00002.wav", score: 0.93 }] },
+        near_misses: { false_accept: 0.1, count: 30, examples: [{ file: "adversarial/adv_00003.wav", score: 0.97 }] },
+        clones_unseen: { recall: 0.9, count: 40 },
+      },
+    },
+  }
+
+  it("cada fila con ejemplos se despliega con reproductor, puntuación y qué hacer", async () => {
+    await renderDetail({ ...evaluated, id: "j-ex" })
+    const buttons = screen.getAllByText("Escuchar los fallos")
+    // clones_unseen (trabajo sin ejemplos en esa fuente): sin botón
+    expect(buttons).toHaveLength(2)
+    fireEvent.click(buttons[0])
+    const box = screen.getByTestId("ww-examples-synthetic_unseen")
+    const audios = box.querySelectorAll("audio")
+    expect(audios).toHaveLength(2)
+    expect(audios[0].getAttribute("src")).toBe("/s/j-ex/holdout/hold_00001.wav")
+    expect(box.textContent).toContain("12 %")
+    expect(box.textContent).toContain("no lo activa")
+    expect(box.textContent).toContain("por poco")
+    expect(box.textContent).toContain("graba tus propias tomas")
+    fireEvent.click(screen.getAllByText("Escuchar los fallos")[1])
+    const near = screen.getByTestId("ww-examples-near_misses")
+    expect(near.textContent).toContain("97 %")
+    expect(near.textContent).toContain("se cuela")
+    expect(screen.queryByTestId("ww-examples-synthetic_unseen")).toBeNull()
+  })
+
+  it("trabajos antiguos sin ejemplos: no se ofrece escuchar", async () => {
+    await renderDetail({ ...evaluated, id: "j-old", report: { by_source: { synthetic_unseen: { recall: 0.8, count: 50 } } } })
+    expect(screen.queryByText("Escuchar los fallos")).toBeNull()
+  })
+
+  it("renombra el trabajo en el sitio: Intro guarda, Esc cancela", async () => {
+    const job = await renderDetail({ ...evaluated, id: "j-name", name: "viejo" })
+    mocks.rename.mockResolvedValue({ ...job, name: "nuevo" })
+    fireEvent.click(screen.getByLabelText("Cambiar el nombre del trabajo"))
+    let box = screen.getByRole("textbox", { name: "Cambiar el nombre del trabajo" })
+    fireEvent.change(box, { target: { value: "otro" } })
+    fireEvent.keyDown(box, { key: "Escape" })
+    expect(mocks.rename).not.toHaveBeenCalled()
+    expect(screen.getByText("viejo")).toBeTruthy()
+    fireEvent.click(screen.getByLabelText("Cambiar el nombre del trabajo"))
+    box = screen.getByRole("textbox", { name: "Cambiar el nombre del trabajo" })
+    fireEvent.change(box, { target: { value: "  nuevo  " } })
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" })
+    })
+    expect(mocks.rename).toHaveBeenCalledWith("j-name", "nuevo")
+    await waitFor(() => expect(screen.getByText("nuevo")).toBeTruthy())
+  })
+})
+
+describe("conjuntos de muestras: renombrar", () => {
+  it("el lápiz cambia el nombre del conjunto y recarga la lista", async () => {
+    const { SampleSetPanel } = await import("@/pages/training/wakeword/SampleSetPanel")
+    const set = normalizeSampleSet({ id: "s1", name: "familia", kind: "positive", sample_count: 3 })
+    mocks.renameSet.mockResolvedValue({ ...set, name: "casa" })
+    const onSetsChanged = vi.fn()
+    render(
+      <SampleSetPanel kind="positive" language="es" phrase="oye cabra" sets={[set]} selected={[]} onSelectedChange={vi.fn()} onSetsChanged={onSetsChanged} />,
+    )
+    fireEvent.click(screen.getByLabelText("Cambiar el nombre de familia"))
+    const box = screen.getByRole("textbox", { name: "Cambiar el nombre de familia" })
+    fireEvent.change(box, { target: { value: "casa" } })
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" })
+    })
+    expect(mocks.renameSet).toHaveBeenCalledWith("s1", "casa")
+    expect(onSetsChanged).toHaveBeenCalled()
   })
 })

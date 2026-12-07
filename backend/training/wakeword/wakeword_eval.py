@@ -23,6 +23,8 @@ SOURCES = (
     ("adversarial", "adv-", "near_misses", False),
 )
 MAX_PER_SOURCE = 400
+# Peores casos que se guardan por fuente para escucharlos desde la UI
+MAX_EXAMPLES = 20
 
 
 def _fresh_model(tflite: Path) -> Any:
@@ -64,21 +66,26 @@ def _score(model: Any, path: Path, window: int) -> float:
 
 
 def evaluate(tflite: Path, samples: Path, cutoff: float, window: int = 5) -> dict[str, Any]:
-    """``{fuente: {count, recall, recall_at_0_5, median}}`` para las positivas
-    y ``{count, false_accept, false_accept_at_0_5, median}`` para las casi
-    palabras (cuanto más baja, mejor). Claves y campos los lee la UI.
+    """``{fuente: {count, recall, recall_at_0_5, median, examples}}`` para las
+    positivas y ``{count, false_accept, false_accept_at_0_5, median, examples}``
+    para las casi palabras (cuanto más baja, mejor). ``examples`` son los peores
+    casos (``[{file, score}]``, ver ``_worst_examples``). Claves y campos los
+    lee la UI.
     """
     import numpy as np
 
     scores: dict[str, list[float]] = {}
+    files_by_source: dict[str, list[str]] = {}
     positive: dict[str, bool] = {}
     for folder, prefix, source, is_positive in SOURCES:
         files = sorted((samples / folder).glob(f"{prefix}*.wav"))
         bucket = scores.setdefault(source, [])
+        names = files_by_source.setdefault(source, [])
         room = MAX_PER_SOURCE - len(bucket)
         step = max(1, len(files) // max(room, 1)) if room > 0 else 0
         for path in files[::step][:room] if step else []:
             bucket.append(_score(_fresh_model(tflite), path, window))
+            names.append(f"{folder}/{path.name}")
         positive[source] = is_positive
     report: dict[str, Any] = {}
     for source, values in scores.items():
@@ -93,5 +100,18 @@ def evaluate(tflite: Path, samples: Path, cutoff: float, window: int = 5) -> dic
             name: rate,
             f"{name}_at_0_5": rate_05,
             "median": round(float(np.median(arr)), 4),
+            "examples": _worst_examples(files_by_source[source], values, positive[source]),
         }
     return report
+
+
+def _worst_examples(
+    names: list[str], values: list[float], is_positive: bool
+) -> list[dict[str, Any]]:
+    """Los peores casos de una fuente, para escucharlos: las positivas con la
+    puntuación más baja (perdidas o casi) y las casi palabras con la más alta
+    (las que lo activan). ``file`` es ``<carpeta>/<nombre>`` dentro de
+    ``samples/``.
+    """
+    pairs = sorted(zip(names, values, strict=True), key=lambda p: p[1], reverse=not is_positive)
+    return [{"file": name, "score": round(float(score), 4)} for name, score in pairs[:MAX_EXAMPLES]]

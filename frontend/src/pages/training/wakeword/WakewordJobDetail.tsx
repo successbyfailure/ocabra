@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react"
-import { AlertTriangle, Ban, CheckCircle2, Clock, Download, ListChecks, Loader2, Save, Settings2, Trash2 } from "lucide-react"
+import { Fragment, useEffect, useMemo, useState } from "react"
+import { AlertTriangle, Ban, CheckCircle2, ChevronDown, ChevronRight, Clock, Download, Headphones, ListChecks, Loader2, Save, Settings2, Trash2 } from "lucide-react"
 import { CartesianGrid, Line, LineChart, ReferenceDot, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { toast } from "sonner"
 import { api } from "@/api/client"
@@ -12,7 +12,9 @@ import { LogViewer } from "../common/LogViewer"
 import { MetricCards } from "../common/MetricCards"
 import { StatusBadge } from "../common/StatusBadge"
 import { ImproveWithVoice, useImproveSets } from "./ImproveWithVoice"
+import { InlineName } from "./InlineName"
 import { PhaseTimeline } from "./PhaseTimeline"
+import { SourceExamples } from "./SourceExamples"
 import { VoiceTestPanel } from "./VoiceTestPanel"
 import { languageLabel } from "./wakewordFormat"
 import {
@@ -144,9 +146,10 @@ export function WakewordJobDetail({
   // La lista no trae la curva ROC: se pide el detalle.
   const [detail, setDetail] = useState<WakewordJob | null>(null)
   const [saving, setSaving] = useState(false)
+  const [openExamples, setOpenExamples] = useState<string | null>(null)
   const job: WakewordJob =
     detail?.id === summary.id
-      ? { ...summary, report: detail.report ?? summary.report, curve: detail.curve ?? summary.curve, publicUrl: detail.publicUrl ?? summary.publicUrl, esphomeYaml: detail.esphomeYaml ?? summary.esphomeYaml }
+      ? { ...summary, name: detail.name, report: detail.report ?? summary.report, curve: detail.curve ?? summary.curve, publicUrl: detail.publicUrl ?? summary.publicUrl, esphomeYaml: detail.esphomeYaml ?? summary.esphomeYaml }
       : summary
   const active = ["queued", "preparing", "training"].includes(job.status)
 
@@ -186,6 +189,12 @@ export function WakewordJobDetail({
     }
   }
 
+  const rename = async (name: string) => {
+    const updated = await api.training.wakeword.jobs.rename(job.id, name)
+    setDetail((d) => ({ ...(d?.id === job.id ? d : job), ...updated, report: updated.report ?? d?.report ?? job.report, curve: updated.curve ?? d?.curve ?? job.curve }))
+    onChanged()
+  }
+
   const saveCutoff = async () => {
     if (cutoff == null) return
     setSaving(true)
@@ -208,7 +217,12 @@ export function WakewordJobDetail({
     <div className="space-y-4 rounded-lg border border-border bg-card p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 className="font-semibold">«{job.wakeWord}»{job.name ? <span className="ml-2 text-sm font-normal text-muted-foreground">{job.name}</span> : null}</h3>
+          <h3 className="flex flex-wrap items-baseline gap-x-2 font-semibold">
+            «{job.wakeWord}»
+            <InlineName value={job.name ?? ""} placeholder="Nombre del trabajo" ariaLabel="Cambiar el nombre del trabajo" onSave={rename} className="text-sm font-normal text-muted-foreground">
+              {job.name ? <span className="truncate">{job.name}</span> : <span className="italic">sin nombre</span>}
+            </InlineName>
+          </h3>
           <p className="text-xs text-muted-foreground">
             {languageLabel(job.language)}
             {job.gpu != null ? ` · GPU ${job.gpu}` : ""}
@@ -349,17 +363,44 @@ export function WakewordJobDetail({
               <th className="py-1">Tomas medidas</th>
               <th className="py-1" title="De cada 100 veces que se dice la palabra, cuántas se activa">Se activa</th>
               <th className="py-1" title="Casi palabras que lo activan por error">Se cuelan</th>
+              <th className="py-1" />
             </tr>
           </thead>
           <tbody>
-            {report.by_source.map((r: WakewordSourceResult) => (
-              <tr key={r.source} className="border-t border-border">
-                <td className="py-1">{sourceLabel(r.source)}</td>
-                <td className="py-1">{r.count ?? "—"}</td>
-                <td className="py-1">{pct(r.recall, 1)}</td>
-                <td className="py-1">{pct(r.false_accept, 1)}</td>
-              </tr>
-            ))}
+            {report.by_source.map((r: WakewordSourceResult) => {
+              const open = openExamples === r.source
+              const hasExamples = (r.examples?.length ?? 0) > 0
+              return (
+                <Fragment key={r.source}>
+                  <tr className="border-t border-border">
+                    <td className="py-1">{sourceLabel(r.source)}</td>
+                    <td className="py-1">{r.count ?? "—"}</td>
+                    <td className="py-1">{pct(r.recall, 1)}</td>
+                    <td className="py-1">{pct(r.false_accept, 1)}</td>
+                    <td className="py-1 text-right">
+                      {hasExamples && (
+                        <button
+                          type="button"
+                          onClick={() => setOpenExamples(open ? null : r.source)}
+                          aria-expanded={open}
+                          className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline"
+                        >
+                          {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                          <Headphones size={12} /> Escuchar los fallos
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                  {open && hasExamples && (
+                    <tr>
+                      <td colSpan={5} className="pb-2">
+                        <SourceExamples jobId={job.id} result={r} cutoff={report.probability_cutoff} />
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              )
+            })}
           </tbody>
         </table>
         </div>

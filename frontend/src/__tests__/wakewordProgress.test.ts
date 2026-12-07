@@ -20,6 +20,8 @@ import {
   remainingTime,
   resultSummary,
   stageDetail,
+  stageFraction,
+  stageProgressPct,
 } from "@/pages/training/wakeword/wakewordLogic"
 
 const NOW = new Date(2026, 11, 7, 12, 0, 0).getTime()
@@ -145,6 +147,42 @@ describe("tiempo restante", () => {
     expect(remainingTime(j, ESTIMATE, NOW, slow)!.current).toBe(18000)
     // Lectura de otra subtarea: no vale.
     expect(remainingTime(j, ESTIMATE, NOW, { ...slow, key: "x" })!.current).toBe(3500)
+  })
+
+  it("con la subtarea de la etapa: fracción exacta y tiempo por ritmo", () => {
+    // 2 de 3, a mitad: (1 + 0,5) / 3 = 0,5 de la etapa en 600 s → quedan 600 s.
+    const p = { stage: "clones", done: 60, total: 120, task: 2, tasks: 3, task_label: "Clones de prueba", stage_current: "clones", stage_started_at: S - 600 }
+    expect(stageFraction(p)).toBe(0.5)
+    expect(stageProgressPct(p)).toBe(50)
+    const j = job({ phase: "clones", progress: p })
+    const eta = remainingTime(j, ESTIMATE, NOW)!
+    expect(eta.basis).toBe("rate")
+    // 400 s por subtarea: 200 de esta + 400 de la que falta.
+    expect(eta.current).toBe(600)
+    // Ritmo medido de la subtarea en curso: 1 s por clip × 60 = 60 s + 400.
+    const sample = { key: progressKey(p)!, done: 40, at: NOW - 20_000 }
+    expect(remainingTime(j, ESTIMATE, NOW, sample)!.current).toBe(460)
+    expect(stageDetail("clones", p, true)).toBe("Clonando locutores reales (2 de 3: clones de prueba): 60 de 120")
+    expect(stageDetail("generating", { stage: "generating", source: "libritts", task: 2, tasks: 4, task_label: "LibriTTS" }, true)).toBe(
+      "Generando con voces LibriTTS (inglés adaptado) (2 de 4: LibriTTS)",
+    )
+  })
+
+  it("subtarea sin done/total o recién empezada: cuenta lo hecho y, si es muy poco, la estimación", () => {
+    expect(stageFraction({ stage: "features", task: 3, tasks: 4, done: 0, total: null })).toBe(0.5)
+    // Fuera de las etapas con subtareas o con datos raros: nada
+    expect(stageFraction({ stage: "training", task: 1, tasks: 2 })).toBeNull()
+    expect(stageFraction({ stage: "clones", task: 4, tasks: 3 })).toBeNull()
+    expect(stageFraction({ stage: "clones", done: 5, total: 10 })).toBeNull()
+    const j = job({ phase: "clones", progress: { stage: "clones", done: 0, total: null, task: 1, tasks: 3, stage_current: "clones", stage_started_at: S - 600 } })
+    const eta = remainingTime(j, ESTIMATE, NOW)!
+    expect(eta.basis).toBe("estimate")
+    expect(eta.current).toBe(3000)
+  })
+
+  it("la clave de la subtarea cambia con task", () => {
+    const a = progressKey({ stage: "clones", done: 1, total: 10, task: 1 })
+    expect(a).not.toBe(progressKey({ stage: "clones", done: 1, total: 10, task: 2 }))
   })
 
   it("esperando GPU no da cuenta atrás", () => {

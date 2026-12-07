@@ -37,10 +37,18 @@ def test_load_job_maps_the_api_schema(tmp_path):
                 "sources": {
                     "piper": {"enabled": True, "count": 1200, "voices": ["es_ES-davefx-medium"]},
                     "libritts": {"enabled": False},
-                    "clones": {"enabled": True, "engines": ["qwen3-tts-1.7b-base"], "corpora": ["mls"]},
+                    "clones": {
+                        "enabled": True,
+                        "engines": ["qwen3-tts-1.7b-base"],
+                        "corpora": ["mls"],
+                    },
                     "user_holdout_share": 0.25,
                 },
-                "negatives": {"official": False, "speech_language": True, "adversarial_per_speaker": 4},
+                "negatives": {
+                    "official": False,
+                    "speech_language": True,
+                    "adversarial_per_speaker": 4,
+                },
                 "stt_filter": True,
                 "train": {"preset": "a_fondo", "adversarial_weight": 10},
                 "target_faph": 0.25,
@@ -171,3 +179,89 @@ def test_stt_filter_skips_what_already_passed(tmp_path):
     assert stats == {"piper": {"kept": 1, "rejected": 1}}
     assert (folder / ".stt_kept").read_text().split() == ["piper_00000.wav", "piper_00001.wav"]
     assert (tmp_path / "seen_rechazadas" / "piper_00002.wav").exists()
+
+
+def test_evaluate_keeps_the_worst_cases_per_source(tmp_path, monkeypatch):
+    import wakeword_eval as we
+
+    holdout = tmp_path / "holdout"
+    adversarial = tmp_path / "adversarial"
+    holdout.mkdir()
+    adversarial.mkdir()
+    scores = {}
+    for i in range(25):
+        name = f"hold_{i:03d}.wav"
+        (holdout / name).write_bytes(b"")
+        scores[name] = i / 25
+    for i in range(3):
+        name = f"adv_{i}.wav"
+        (adversarial / name).write_bytes(b"")
+        scores[name] = [0.1, 0.9, 0.5][i]
+    monkeypatch.setattr(we, "_fresh_model", lambda tflite: None)
+    monkeypatch.setattr(we, "_score", lambda model, path, window: scores[path.name])
+    report = we.evaluate(tmp_path / "m.tflite", tmp_path, cutoff=0.5)
+    synthetic = report["synthetic_unseen"]["examples"]
+    # Positivas: las 20 que menos puntúan, de peor a mejor
+    assert len(synthetic) == we.MAX_EXAMPLES
+    assert synthetic[0] == {"file": "holdout/hold_000.wav", "score": 0.0}
+    assert [e["score"] for e in synthetic] == sorted(e["score"] for e in synthetic)
+    # Casi palabras: las que más puntúan primero (las que lo activan)
+    near = report["near_misses"]["examples"]
+    assert [e["file"] for e in near] == [
+        "adversarial/adv_1.wav",
+        "adversarial/adv_2.wav",
+        "adversarial/adv_0.wav",
+    ]
+    assert report["near_misses"]["false_accept"] == round(2 / 3, 4)
+
+
+def _events(capsys) -> list[dict]:
+    return [
+        json.loads(line[3:])
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("@@ ")
+    ]
+
+
+def test_progress_carries_the_stage_subtask(capsys):
+    wt.phase("clones")
+    begin = wt.stage_tasks("clones", wt.clone_tasks({"adversarial_per_speaker": 6}, ["cabra"]))
+    begin(wt.TASK_CLONES_HOLDOUT)
+    wt.emit("progress", stage="clones", done=50, total=120)
+    # Otra etapa (o un evento que no es de progreso) no lleva la subtarea
+    wt.emit("progress", stage="training", step=10)
+    wt.emit("metric", clones={"seen": 1})
+    wt.phase("filtering")
+    wt.emit("progress", stage="clones", done=1, total=2)
+    events = _events(capsys)
+    start, progress, training, metric, _phase, after = events[1:]
+    assert start == {
+        "event": "progress",
+        "stage": "clones",
+        "done": 0,
+        "total": None,
+        "task": 2,
+        "tasks": 3,
+        "task_label": "Clones de prueba",
+    }
+    assert progress["task"] == 2 and progress["tasks"] == 3 and progress["done"] == 50
+    assert "task" not in training and "task" not in metric
+    assert "task" not in after  # la fase nueva borra la subtarea
+
+
+def test_stage_subtasks_follow_the_config():
+    job = {"piper_samples": 1000, "holdout_samples": 142, "adversarial_samples": 500}
+    assert wt.generating_tasks(job, True, ["cabra"]) == [
+        "Voces Piper",
+        "LibriTTS",
+        "Voces Piper de prueba",
+        "Casi palabras",
+    ]
+    no_piper = {"piper_samples": 0, "holdout_samples": 0, "adversarial_samples": 0}
+    assert wt.generating_tasks(no_piper, True, ["cabra"]) == ["LibriTTS"]
+    assert wt.generating_tasks(job, False, []) == ["Voces Piper", "Voces Piper de prueba"]
+    assert wt.clone_tasks({"adversarial_per_speaker": 0}, ["cabra"]) == [
+        "Clones para entrenar",
+        "Clones de prueba",
+    ]
+    assert wt.feature_tasks(False, True, True, False) == ["Casi palabras", "Habla real"]
