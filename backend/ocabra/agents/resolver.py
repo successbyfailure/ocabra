@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from ocabra.api._deps_auth import UserContext
+from ocabra.api._deps_auth import ALL_MODELS_ACCESS, UserContext
 from ocabra.db.agents import Agent, AgentMCPServer
 from ocabra.db.mcp import MCPServer
 
@@ -81,6 +81,11 @@ def _is_accessible(agent_group_id: UUID | None, user: UserContext) -> bool:
     if user.is_admin:
         return True
     if agent_group_id is None:
+        return True
+    # A group that grants every model (``all``) grants every agent too: an
+    # agent is used as a model (``agent/<slug>``). Until 0.186.18 a key in
+    # ``all`` got model_not_found for agents of groups it was not in.
+    if ALL_MODELS_ACCESS in (user.accessible_model_ids or ()):
         return True
     return str(agent_group_id) in (user.group_ids or [])
 

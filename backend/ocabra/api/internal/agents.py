@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import selectinload
 
 from ocabra.agents.mcp_registry import MCPRegistry, get_registry
-from ocabra.api._deps_auth import UserContext, require_role
+from ocabra.api._deps_auth import ALL_MODELS_ACCESS, UserContext, require_role
 from ocabra.database import AsyncSessionLocal
 from ocabra.db.agents import Agent, AgentMCPServer
 from ocabra.db.mcp import MCPServer
@@ -81,6 +81,9 @@ def _is_agent_accessible(agent: Agent, user: UserContext) -> bool:
         return True
     if agent.group_id is None:
         # A group_id=NULL agent is considered public (available to any caller).
+        return True
+    if ALL_MODELS_ACCESS in (user.accessible_model_ids or ()):
+        # A group granting every model (``all``) grants every agent too.
         return True
     agent_group = str(agent.group_id)
     return agent_group in (user.group_ids or [])

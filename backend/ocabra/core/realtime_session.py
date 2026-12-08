@@ -1398,6 +1398,20 @@ class RealtimeSession:
         if "transcribe_user_audio" in session_cfg:
             self._transcribe_user_audio = bool(session_cfg["transcribe_user_audio"])
 
+        # What the client asked for (settings only, never content): enough to
+        # tell why a session spoke with another voice than expected.
+        logger.info(
+            "realtime_session_configured",
+            session_id=self._session_id,
+            keys=sorted(k for k in session_cfg if k not in ("instructions", "tools")),
+            voice=self.voice,
+            tts_model=self.tts_model_id,
+            stt_model=self.stt_model_id,
+            reasoning_effort=self.reasoning_effort,
+            thinking_audio=self.thinking_audio,
+            thinking_sound=self.thinking_sound,
+        )
+
         # Auto-load changed models. Mirror the cold-start strategy from
         # ``run()``: STT is only on the critical path for the classic
         # Whisper -> text -> LLM flow. With a native-audio LLM, STT (when

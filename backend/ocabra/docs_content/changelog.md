@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.18 — 2026-12-08
+
+- **Agentes y el grupo «all».** Una clave de un grupo con acceso a todos los
+  modelos recibía `model_not_found` al usar `agent/<slug>` con agentes de
+  otro grupo. Ahora ese grupo da acceso también a todos los agentes, y el
+  listado de `/ocabra/agents` los muestra.
+
 ## 0.186.17 — 2026-12-08
 
 - **Realtime ya no carga modelos sin perfil habilitado.** Con un id canónico

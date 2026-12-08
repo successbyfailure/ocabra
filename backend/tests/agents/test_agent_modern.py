@@ -594,3 +594,34 @@ async def test_realtime_session_runs_agent_loop_and_returns_only_session_functio
     assert [(c["id"], c["name"]) for c in calls] == [("c2", "luz")]
     assert events[-1] == {"type": "finish", "reason": "tool_calls"}
     assert session._session_snapshot_beta()["model"] == "agent/bot"
+
+
+# ── Acceso con el grupo «all» (08/12) ─────────────────────────
+
+
+def test_a_group_granting_every_model_grants_every_agent():
+    """Glados-box3 (groups all + default) got model_not_found for
+    agent/glados-mks, an agent of the Makers group."""
+    from ocabra.agents.resolver import _is_accessible
+    from ocabra.api._deps_auth import ALL_MODELS_ACCESS
+
+    makers = uuid.uuid4()
+    all_models = UserContext(
+        user_id="u",
+        username="makespace",
+        role="user",
+        group_ids=[str(uuid.uuid4())],
+        accessible_model_ids={ALL_MODELS_ACCESS},
+        is_anonymous=False,
+    )
+    other = UserContext(
+        user_id="v",
+        username="otro",
+        role="user",
+        group_ids=[str(uuid.uuid4())],
+        accessible_model_ids={"gemma4:26b"},
+        is_anonymous=False,
+    )
+    assert _is_accessible(makers, all_models)
+    assert not _is_accessible(makers, other)
+    assert _is_accessible(None, other)  # public agent
