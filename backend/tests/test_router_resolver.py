@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -457,3 +458,44 @@ class TestFeatureFlag:
         t1 = _FakeProfile("t1", "vllm/a")
         resolver, _, _ = _make_resolver(router, t1)
         assert resolver.is_router(router) is False
+
+
+class TestServiceReservedPreferredGpu:
+    """2026-12-08: with the 3060 reserved by a wake-word training,
+    ``recomendado-stt`` skipped its first two whispers (preferred GPU 0) and
+    cold-loaded the third on the 3090, though the first one fits there."""
+
+    class _GM:
+        def __init__(self, locked: set[int]) -> None:
+            self._states = {0: object(), 1: object()}
+            self._locked = locked
+
+        def has_service_lock(self, index: int) -> bool:
+            return index in self._locked
+
+    def _resolver(self, locked: set[int]) -> RouterResolver:
+        resolver, _, _ = _make_resolver(_FakeProfile("g", "x", routing_targets=[]))
+        resolver._gpu_manager = self._GM(locked)  # noqa: SLF001
+        return resolver
+
+    def test_other_free_gpu_means_not_blocked(self):
+        state = SimpleNamespace(preferred_gpu=0, extra_config={})
+        assert not self._resolver({0})._service_blocks(state)  # noqa: SLF001
+
+    def test_blocked_when_no_other_gpu_is_usable(self):
+        resolver = self._resolver({0})
+        disabled = SimpleNamespace(
+            preferred_gpu=0, extra_config={"whisper": {"disabled_gpus": [1]}}
+        )
+        assert resolver._service_blocks(disabled)  # noqa: SLF001
+        assert self._resolver({0, 1})._service_blocks(  # noqa: SLF001
+            SimpleNamespace(preferred_gpu=0, extra_config={})
+        )
+
+    def test_no_reservation_or_no_preference_never_blocks(self):
+        assert not self._resolver(set())._service_blocks(  # noqa: SLF001
+            SimpleNamespace(preferred_gpu=0, extra_config={})
+        )
+        assert not self._resolver({0})._service_blocks(  # noqa: SLF001
+            SimpleNamespace(preferred_gpu=None, extra_config={})
+        )

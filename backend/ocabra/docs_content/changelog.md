@@ -32,6 +32,10 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
   faltaran 1-2 GB. Ahora el modelo arranca con el contexto que cabe y crece
   después si hace falta y hay sitio. Si la petición necesita más contexto
   del que cabe, falla como antes.
+- **Routers con la GPU preferida de un modelo reservada por un servicio:** el
+  router ya no descarta ese modelo si puede cargarse en otra tarjeta. Antes,
+  con la 3060 ocupada por un entrenamiento, `recomendado-stt` saltaba sus dos
+  primeros whisper y cargaba el tercero, aunque el primero cabía en la 3090.
 
 ## 0.186.10 — 2026-12-08
 

@@ -139,6 +139,35 @@ class RouterResolver:
         kind = getattr(profile, "profile_kind", None)
         return kind == "router" or (isinstance(targets, list) and len(targets) > 0)
 
+    def _service_blocks(self, state) -> bool:
+        """The target's preferred GPU is reserved by a service *and* it has no
+        other GPU to load on.
+
+        The preferred GPU is a preference, not a requirement: with the 3060
+        reserved by a wake-word training, ``recomendado-stt`` skipped its first
+        two whispers (preferred GPU 0) and loaded the third on the 3090, though
+        the first one loads there fine (the PIN autoload put it there twice
+        that same night, 2026-12-08). Only a target with nowhere else to go
+        (one GPU, or every other GPU disabled for it or reserved too) is
+        skipped.
+        """
+        gm = self._gpu_manager
+        if gm is None or state is None or state.preferred_gpu is None:
+            return False
+        preferred = int(state.preferred_gpu)
+        if not gm.has_service_lock(preferred):
+            return False
+        extra = state.extra_config if isinstance(getattr(state, "extra_config", None), dict) else {}
+        disabled: set[int] = set()
+        for section in extra.values():
+            if isinstance(section, dict) and isinstance(section.get("disabled_gpus"), list):
+                disabled.update(int(g) for g in section["disabled_gpus"])
+        known = list(getattr(gm, "_states", {}) or {})
+        return not any(
+            int(g) != preferred and int(g) not in disabled and not gm.has_service_lock(int(g))
+            for g in known
+        )
+
     async def pick(
         self,
         router: ModelProfile,
@@ -350,12 +379,7 @@ class RouterResolver:
             # outside of ModelManager's own bookkeeping (see
             # ServiceManager.reserve_gpu_vram). Skip to the next candidate
             # instead of racing that service for VRAM or force-evicting it.
-            if (
-                self._gpu_manager is not None
-                and state is not None
-                and state.preferred_gpu is not None
-                and self._gpu_manager.has_service_lock(state.preferred_gpu)
-            ):
+            if self._service_blocks(state):
                 audit.append(CandidateAudit(target.profile_id, "gpu_reserved_by_service"))
                 continue
 
