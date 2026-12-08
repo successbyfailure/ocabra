@@ -726,6 +726,16 @@ def _unmovable_mb_on_gpu(model_manager: Any, gpu: int, gpu_states: list[Any]) ->
     if gpu_state is None:
         return 0
     used = int(getattr(gpu_state, "used_vram_mb", 0) or 0)
+    # hw-monitor's "used" includes what the driver keeps for itself (399 MiB on
+    # the 3090) and a few MiB of contexts; the probe's ``limit_mb`` already
+    # leaves both out, so counting them here cut ornith's start from 229k to
+    # 196k on a card with nothing unmovable (2026-12-08).
+    from ocabra.core.gpu_manager import _CEILING_SLACK_MB
+
+    gpu_manager = getattr(model_manager, "gpu_manager", None)
+    reader = getattr(gpu_manager, "_read_reserved_mb", None)
+    reserved = reader(gpu) if callable(reader) else None
+    used -= int(reserved or 0) + _CEILING_SLACK_MB
     by_pid = {
         int(getattr(p, "pid", 0) or 0): int(getattr(p, "used_vram_mb", 0) or 0)
         for p in (getattr(gpu_state, "processes", None) or [])

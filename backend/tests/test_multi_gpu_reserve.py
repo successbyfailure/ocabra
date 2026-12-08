@@ -406,3 +406,27 @@ def test_one_gpu_preset_untouched_when_everything_can_be_evicted_or_request_is_b
         required_tokens=200_000,  # does not fit the smaller start: fail as before
     )
     assert "launch_ctx_size" not in overrides["llama_cpp"]
+
+
+def test_driver_reserved_memory_is_not_counted_as_unmovable():
+    """hw-monitor's «used» folds in the driver's reservation (399 MiB on the
+    3090); the probe's limit already leaves it out. With only an evictable
+    model on the card nothing is unmovable and the preset keeps its maximum."""
+    from types import SimpleNamespace
+
+    from ocabra.core.runtime_coordinator import _apply_resident_reserve
+
+    gemma = _resident("gemma4", policy="pin", pin_permanent=False, pid=350, vram=23600)
+    manager = _manager(gemma)
+    manager.gpu_manager = SimpleNamespace(_read_reserved_mb=lambda gpu: 399)
+    overrides = _ornith_overrides()
+    _apply_resident_reserve(
+        overrides,
+        {"context_probe": {"normal": _ORNITH_NORMAL_PROBE}},
+        "normal",
+        (1,),
+        model_manager=manager,
+        gpu_states=[_gpu(1, 23322, [(350, 22900)])],
+        required_tokens=8000,
+    )
+    assert "launch_ctx_size" not in overrides["llama_cpp"]

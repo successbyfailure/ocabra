@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.13 — 2026-12-08
+
+- **El arranque con contexto reducido de la 0.186.11 se aplicaba de más.**
+  Contaba como ocupada la memoria que el driver reserva en cada tarjeta
+  (unos 400 MB en una RTX 3090), así que un modelo que llena la tarjeta
+  arrancaba con menos contexto aunque no hubiera nada más en ella (ornith:
+  196k en vez de 229k). Ahora solo cuenta lo que de verdad no se puede
+  desalojar.
+
 ## 0.186.12 — 2026-12-08
 
 - `GET /ocabra/gpus` (y el evento de GPUs del WebSocket) añade
