@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.187.0 — 2026-12-09
+
+- **Palabras de activación: grabar con una placa ESP.** Nuevas rutas
+  `/ocabra/training/wakeword/devices/*` para dar de alta una placa (por ahora la
+  ESP32-S3-BOX-3), descargar su firmware grabadora y la partición NVS con el WiFi
+  y un token propio, encender el medidor de nivel del micrófono y grabar audio
+  con él (`POST /devices/{id}/capture` devuelve un WAV de 16 kHz). La placa se
+  conecta sola a `wss://…/ocabra/training/wakeword/devices/ws` con su token. Solo
+  quien la instaló (o un administrador) puede hacerla grabar. En un nodo en modo
+  0 data no está disponible.
+
 ## 0.186.23 — 2026-12-08
 
 - **Realtime con un agente sobre un router: respuestas de 50-77 s
