@@ -1,3 +1,16 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# FIRST TIME? Do not start this file directly: run the installer first.
+#
+#   curl -fsSL https://raw.githubusercontent.com/successbyfailure/ocabra/main/install.sh | bash
+#
+# or, inside this checkout:   bash setup.sh
+#
+# It writes the .env this compose needs (models folder, admin user, GPU, ports,
+# published images vs. local build) and starts the stack. From then on,
+# `docker compose up -d` is enough; re-running setup.sh is safe (it keeps the
+# values already in .env and only fills in what is missing).
+# ─────────────────────────────────────────────────────────────────────────────
+
 # Log rotation (INF-06). Docker's json-file driver keeps every line forever
 # by default: a busy api filled the disk at the pace of its logs. The api and
 # docker-agent keep more history (it's what incidents are diagnosed from).
