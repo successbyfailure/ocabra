@@ -238,7 +238,9 @@ class ServiceManager:
         state = self._require(service_id)
         if self._gpu_manager is None or state.preferred_gpu is None:
             return
-        await self._gpu_manager.lock_vram(state.preferred_gpu, vram_mb, f"service:{service_id}")
+        await self._gpu_manager.lock_vram(
+            state.preferred_gpu, vram_mb, f"service:{service_id}", label=state.display_name
+        )
         state.vram_reserved_at = datetime.now(UTC)
 
     async def release_gpu_vram(self, service_id: str) -> None:

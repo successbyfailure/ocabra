@@ -1330,7 +1330,9 @@ class WakewordManager:
                             raise WakewordError(
                                 f"No se pudieron liberar {need} MB en la GPU {gpu}: {exc}"
                             ) from exc
-                    await gm.lock_vram(gpu, need, lock_key)
+                    await gm.lock_vram(
+                        gpu, need, lock_key, label=f"Entrenamiento de palabra «{job.wake_word}»"
+                    )
                     locked = True
                 code = await self._stream(job_id, folder, "wakeword-train", gpu=gpu)
                 await self._finalize(

@@ -75,6 +75,19 @@ describe("dashboard en vivo", () => {
     expect(screen.getByText("20.9/30.2 GB")).toBeTruthy()
   })
 
+  it("dice quién reserva la VRAM (un entrenamiento no es un modelo)", () => {
+    const g: GPUState = {
+      ...gpu(0, 12288),
+      usedVramMb: 10500,
+      lockedVramMb: 7680,
+      reservations: [{ key: "service:wakeword-x", label: "Entrenamiento de palabra «Oye Pepe»", vramMb: 7680 }],
+    }
+    render(<GpuWidget gpu={g} models={[]} activity={{}} />)
+    const list = screen.getByTestId("gpu-reservations")
+    expect(list.textContent).toContain("Entrenamiento de palabra «Oye Pepe»")
+    expect(list.textContent).toContain("7.5 GB")
+  })
+
   it("ordena la cola por arranque previsto y explica el adelantamiento por KV", () => {
     const queued = (id: string, user: string, pos: number, start: number) =>
       req({

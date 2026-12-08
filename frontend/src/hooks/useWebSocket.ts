@@ -8,6 +8,7 @@ import { useBackendsStore } from "@/stores/backendsStore"
 import { useAgentsStore } from "@/stores/agentsStore"
 import { useMCPStore } from "@/stores/mcpStore"
 import { api } from "@/api/client"
+import { toGpuReservations } from "@/api/gpus"
 import { getRemoteNode } from "@/lib/remoteNode"
 
 const REMOTE_POLL_MS = 5_000
@@ -33,6 +34,7 @@ function normalizeGpuStats(rawData: unknown): GPUState[] | null {
       powerDrawW: Number(data.power_draw_w ?? data.powerDrawW ?? 0),
       powerLimitW: Number(data.power_limit_w ?? data.powerLimitW ?? 0),
       lockedVramMb: Number(data.locked_vram_mb ?? data.lockedVramMb ?? 0),
+      reservations: toGpuReservations(data.reservations),
       processes: Array.isArray(data.processes)
         ? data.processes.map((processRaw) => {
             const process = (processRaw ?? {}) as Record<string, unknown>

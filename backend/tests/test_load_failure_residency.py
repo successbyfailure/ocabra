@@ -28,7 +28,7 @@ class _GPUs:
     def __init__(self) -> None:
         self.locks: dict[int, dict[str, int]] = {}
 
-    async def lock_vram(self, gpu: int, mb: int, model_id: str) -> None:
+    async def lock_vram(self, gpu: int, mb: int, model_id: str, label=None) -> None:
         self.locks.setdefault(gpu, {})[model_id] = mb
 
     async def unlock_vram(self, gpu: int, model_id: str) -> None:

@@ -357,3 +357,27 @@ async def test_physical_free_vram_ignores_inflated_model_locks() -> None:
 
     assert physical == 9_000 - 1_000 - settings.vram_buffer_mb
     assert scheduled < physical
+
+
+    assert scheduled < physical
+
+
+@pytest.mark.asyncio
+async def test_las_reservas_de_servicios_llevan_su_nombre():
+    """08/12: el entrenamiento de una palabra de activación reservaba 8 GB de la
+    3060 y el panel solo decía «VRAM bloqueada: 8 GB», sin de quién."""
+    gm = GPUManager()
+    await gm.lock_vram(0, 7680, "service:wakeword-abc", label="Entrenamiento de palabra «Oye Pepe»")
+    await gm.lock_vram(0, 2000, "service:comfyui")
+    await gm.lock_vram(0, 3000, "whisper/large")  # un modelo: no es una reserva
+    assert gm.reservations(0) == [
+        {"key": "service:comfyui", "label": "comfyui", "vram_mb": 2000},
+        {
+            "key": "service:wakeword-abc",
+            "label": "Entrenamiento de palabra «Oye Pepe»",
+            "vram_mb": 7680,
+        },
+    ]
+    await gm.unlock_vram(0, "service:wakeword-abc")
+    assert [r["key"] for r in gm.reservations(0)] == ["service:comfyui"]
+    assert "service:wakeword-abc" not in gm._lock_labels

@@ -198,9 +198,11 @@ class FakeGPUManager(GPUManager):
         self._sync()
         return await super().get_free_vram_if_released(gpu_index, released)
 
-    async def lock_vram(self, gpu_index: int, amount_mb: int, model_id: str) -> None:
+    async def lock_vram(
+        self, gpu_index: int, amount_mb: int, model_id: str, label: str | None = None
+    ) -> None:
         await self.faults.point("gpu.lock_vram")
-        await super().lock_vram(gpu_index, amount_mb, model_id)
+        await super().lock_vram(gpu_index, amount_mb, model_id, label=label)
 
     async def unlock_vram(self, gpu_index: int, model_id: str) -> None:
         await self.faults.point("gpu.unlock_vram")

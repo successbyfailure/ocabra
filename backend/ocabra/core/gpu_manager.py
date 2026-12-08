@@ -34,6 +34,10 @@ class GPUState:
     power_limit_w: float
     locked_vram_mb: int = 0
     processes: list[GPUProcessInfo] = field(default_factory=list)
+    #: Reservas de servicios y trabajos (``service:*``) en esta GPU, con nombre
+    #: legible: ``[{key, label, vram_mb}]``. El panel las pinta como consumidores
+    #: (antes solo salía «VRAM bloqueada: 8 GB» sin decir de quién).
+    reservations: list[dict] = field(default_factory=list)
 
 
 #: Kept below the computed ceiling of a GPU: CUDA contexts and allocator
@@ -63,6 +67,7 @@ class GPUManager:
         # every figure fell back to the estimate. See adopt_new_processes().
         self._pid_alias: dict[int, int] = {}
         self._locks: dict[int, dict[str, int]] = {}  # gpu_index → {model_id: vram_mb}
+        self._lock_labels: dict[str, str] = {}  # lock key → nombre para el panel
         self._poll_task: asyncio.Task | None = None
         self._running: bool = False
         self._hw_monitor_active: bool = False
@@ -168,6 +173,7 @@ class GPUManager:
         if isinstance(name, bytes):
             name = name.decode()
         locked = sum(self._locks.get(index, {}).values())
+        reservations = self.reservations(index)
         processes = self._read_gpu_processes(handle)
         return GPUState(
             index=index,
@@ -181,6 +187,7 @@ class GPUManager:
             power_limit_w=power_limit_w,
             locked_vram_mb=locked,
             processes=processes,
+            reservations=reservations,
         )
 
     def _read_gpu_processes(self, handle) -> list[GPUProcessInfo]:
@@ -550,6 +557,7 @@ class GPUManager:
                         power_limit_w=state.power_limit_w,
                         locked_vram_mb=locked,
                         processes=processes,
+                        reservations=self.reservations(i),
                     )
                     self._states[i] = state
                     states.append(asdict(state))
@@ -710,13 +718,35 @@ class GPUManager:
             raise KeyError(f"GPU {index} not found")
         return self._states[index]
 
-    async def lock_vram(self, gpu_index: int, amount_mb: int, model_id: str) -> None:
+    async def lock_vram(
+        self, gpu_index: int, amount_mb: int, model_id: str, label: str | None = None
+    ) -> None:
         self._locks.setdefault(gpu_index, {})[model_id] = amount_mb
+        if label:
+            self._lock_labels[model_id] = label
         logger.debug("vram_locked", gpu=gpu_index, model=model_id, mb=amount_mb)
 
     async def unlock_vram(self, gpu_index: int, model_id: str) -> None:
         self._locks.get(gpu_index, {}).pop(model_id, None)
+        if not any(model_id in locks for locks in self._locks.values()):
+            self._lock_labels.pop(model_id, None)
         logger.debug("vram_unlocked", gpu=gpu_index, model=model_id)
+
+    def reservations(self, gpu_index: int) -> list[dict]:
+        """Reservas ``service:*`` de una GPU para el panel: ``[{key, label, vram_mb}]``.
+
+        ``label`` es el nombre que dio quien reservó (``lock_vram(label=...)``)
+        o, si no dio ninguno, la clave sin el prefijo.
+        """
+        return [
+            {
+                "key": key,
+                "label": self._lock_labels.get(key) or key.removeprefix("service:"),
+                "vram_mb": int(mb),
+            }
+            for key, mb in sorted(self._locks.get(gpu_index, {}).items())
+            if key.startswith("service:")
+        ]
 
     def locks_snapshot(self, gpu_index: int) -> dict[str, int]:
         """Copy of the VRAM reservations on one GPU, keyed by model or service."""

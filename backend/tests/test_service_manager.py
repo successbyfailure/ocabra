@@ -12,7 +12,7 @@ class _FakeGPUManager:
     def __init__(self) -> None:
         self.locks: dict[tuple[int, str], int] = {}
 
-    async def lock_vram(self, gpu_index: int, amount_mb: int, owner: str) -> None:
+    async def lock_vram(self, gpu_index: int, amount_mb: int, owner: str, label=None) -> None:
         self.locks[(gpu_index, owner)] = amount_mb
 
     async def unlock_vram(self, gpu_index: int, owner: str) -> None:

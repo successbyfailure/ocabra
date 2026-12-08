@@ -88,7 +88,9 @@ async def test_run_reserva_segun_la_politica(monkeypatch, tmp_path, policy, evic
     manager = wm.WakewordManager.__new__(wm.WakewordManager)
     manager._lock = asyncio.Lock()
     job_id = uuid.uuid4()
-    job = SimpleNamespace(id=job_id, gpu=0, status="training", config={"train": {"gpu_policy": policy}})
+    job = SimpleNamespace(
+        id=job_id, gpu=0, status="training", wake_word="oye cabra", config={"train": {"gpu_policy": policy}}
+    )
     gm = SimpleNamespace(
         get_free_vram=AsyncMock(return_value=10**6), lock_vram=AsyncMock(), unlock_vram=AsyncMock()
     )

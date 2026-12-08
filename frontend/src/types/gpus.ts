@@ -8,6 +8,13 @@ export interface GPUProcessInfo {
   usedVramMb: number;
 }
 
+export interface GpuReservation {
+  key: string;
+  /** «Entrenamiento de palabra «Oye Pepe»», «Entrenamiento LoRA «x»», «TRELLIS.2»… */
+  label: string;
+  vramMb: number;
+}
+
 export interface GPUState {
   index: number;
   name: string;
@@ -20,6 +27,8 @@ export interface GPUState {
   powerLimitW: number;
   lockedVramMb: number;
   processes: GPUProcessInfo[];
+  /** Reservas de servicios y entrenamientos en esta GPU, con su nombre. */
+  reservations?: GpuReservation[];
   /** Solo en el editor de modelos: el hueco de esta GPU para el modelo que se
    *  edita, contado por el servidor como lo cuenta el planificador. */
   editorCapacity?: GpuCapacity;

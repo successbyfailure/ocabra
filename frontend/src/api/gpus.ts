@@ -5,7 +5,17 @@ import { request } from "@/api/http"
 import { isRecord } from "@/api/_helpers"
 import type {
   GPUState,
+  GpuReservation,
 } from "@/types"
+
+export function toGpuReservations(raw: unknown): GpuReservation[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => {
+    const r = isRecord(item) ? item : {};
+    const key = String(r.key ?? "");
+    return { key, label: String(r.label ?? key), vramMb: Number(r.vram_mb ?? r.vramMb ?? 0) };
+  });
+}
 
 export function toGpuState(raw: unknown): GPUState {
   const data = isRecord(raw) ? raw : {};
@@ -20,6 +30,7 @@ export function toGpuState(raw: unknown): GPUState {
     powerDrawW: Number(data.power_draw_w ?? data.powerDrawW ?? 0),
     powerLimitW: Number(data.power_limit_w ?? data.powerLimitW ?? 0),
     lockedVramMb: Number(data.locked_vram_mb ?? data.lockedVramMb ?? 0),
+    reservations: toGpuReservations(data.reservations),
     processes: Array.isArray(data.processes)
       ? data.processes.map((processRaw) => {
           const process = isRecord(processRaw) ? processRaw : {};

@@ -273,6 +273,20 @@ export function GpuWidget({
             : `${m.displayName} — ${gb(share)} GB`,
     })
   })
+  // Reservas de servicios y entrenamientos (TRELLIS.2, una palabra de
+  // activación, un LoRA…): usan la tarjeta fuera de los modelos de oCabra. Antes
+  // solo salía «VRAM bloqueada» sin decir de quién (08/12, «Oye Pepe»).
+  const reservations = gpu.reservations ?? []
+  reservations.forEach((r) => {
+    const share = Math.min(r.vramMb, Math.max(0, gpu.usedVramMb - attributed))
+    attributed += share
+    segments.push({
+      key: r.key,
+      pct: pct(share, gpu.totalVramMb),
+      color: METRIC.memLocked,
+      title: `${r.label} — ${gb(r.vramMb)} GB reservados`,
+    })
+  })
   const others = gpu.usedVramMb - attributed
   if (segments.length > 0 && others > gpu.totalVramMb * 0.005) {
     segments.push({ key: "otros", pct: pct(others, gpu.totalVramMb), color: "#6b7280", title: `${gb(others)} GB fuera de los modelos de oCabra (driver, otros procesos)` })
@@ -308,6 +322,19 @@ export function GpuWidget({
           <span className="mr-1 inline-block h-1 w-3 rounded-full align-middle" style={{ background: METRIC.memLocked }} />
           VRAM bloqueada: {gb(gpu.lockedVramMb)} GB
         </p>
+      )}
+      {reservations.length > 0 && (
+        <ul className="mt-2 space-y-1" data-testid="gpu-reservations">
+          {reservations.map((r) => (
+            <li key={r.key} className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1 text-[11.5px]">
+              <span className="min-w-0 truncate">
+                <span className="mr-1.5 inline-block h-2 w-2 rounded-full align-middle" style={{ background: METRIC.memLocked }} />
+                {r.label}
+              </span>
+              <span className="shrink-0 tabular-nums text-muted-foreground">{gb(r.vramMb)} GB</span>
+            </li>
+          ))}
+        </ul>
       )}
 
       <div className="mt-3 space-y-2 border-t border-border pt-3">

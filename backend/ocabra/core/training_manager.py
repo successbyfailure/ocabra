@@ -706,7 +706,9 @@ class TrainingManager:
                             raise TrainingError(
                                 f"No se pudo liberar la GPU {gpu} (¿un modelo fijado o un servicio la usa?): {exc}"
                             ) from exc
-                    await gm.lock_vram(gpu, need, lock_key)
+                    await gm.lock_vram(
+                        gpu, need, lock_key, label=f"Entrenamiento LoRA «{job.name}»"
+                    )
                 lines = docker_ops.stream("training.run", kind="job", id=str(job_id), gpu=gpu)
                 try:
                     with log.open("a", encoding="utf-8") as handle:

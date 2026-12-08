@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.12 — 2026-12-08
+
+- `GET /ocabra/gpus` (y el evento de GPUs del WebSocket) añade
+  `reservations`: las reservas de VRAM de servicios y entrenamientos en cada
+  GPU, con un nombre legible (`[{key, label, vram_mb}]`). Antes solo se veía el
+  total `locked_vram_mb`, sin saber quién lo reservaba.
+
 ## 0.186.11 — 2026-12-08
 
 - **Sesiones Realtime que acababan en `409 insufficient_vram` («need … MB,
