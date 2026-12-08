@@ -16,6 +16,26 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.21 — 2026-12-08
+
+- **Realtime: varias frases de espera, con intervalo y señal de respuesta.**
+  - Mientras el modelo piensa se dicen en orden las frases de
+    `thinking_phrases`, separadas por `thinking_phrase_interval_s` segundos
+    (8 por defecto). Agotadas, no se repiten.
+  - Entre una frase y otra suena `thinking_sound`: `music`, `tone` o `none`
+    (silencio).
+  - Si sonó algo de espera, `answer_cue: "chime"` toca dos notas justo antes
+    de la respuesta, para distinguirla del relleno. Llega como
+    `response.audio.delta` con `answer_cue: true`.
+  - Todo se configura en Ajustes → General → Realtime API, por sesión con
+    `session.update` y para una sola respuesta con `response.create`.
+  - **Acción:** `thinking_phrase` (una frase, de la 0.186.17) sigue valiendo
+    como lista de una frase; usa `thinking_phrases`.
+- **Documentación:** `/docs` tiene una sección «Realtime (voz)» y la de
+  «Modo agente» está al día (routers, funciones devueltas, `/api/chat` y
+  voz). La ficha de `/v1/realtime` del Swagger recoge todos los eventos y
+  extensiones de oCabra.
+
 ## 0.186.20 — 2026-12-08
 
 - **Realtime: la voz empieza antes.**

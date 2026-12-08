@@ -23,7 +23,11 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
   const [defaultReasoningEffort, setDefaultReasoningEffort] = useState(config.defaultReasoningEffort)
   const [rtReasoning, setRtReasoning] = useState(config.realtimeDefaultReasoningEffort ?? "low")
   const [rtThinkingAudio, setRtThinkingAudio] = useState(config.realtimeThinkingAudio ?? "off")
-  const [rtThinkingPhrase, setRtThinkingPhrase] = useState(config.realtimeThinkingPhrase ?? "")
+  const [rtThinkingPhrases, setRtThinkingPhrases] = useState(
+    (config.realtimeThinkingPhrases ?? []).join("\n"),
+  )
+  const [rtPhraseInterval, setRtPhraseInterval] = useState(config.realtimeThinkingPhraseIntervalS ?? 8)
+  const [rtAnswerCue, setRtAnswerCue] = useState(config.realtimeAnswerCue ?? "chime")
   const [rtThinkingSound, setRtThinkingSound] = useState(config.realtimeThinkingSound ?? "music")
 
   const [sttModels, setSttModels] = useState<ModelOption[]>([])
@@ -38,7 +42,9 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     setDefaultReasoningEffort(config.defaultReasoningEffort)
     setRtReasoning(config.realtimeDefaultReasoningEffort ?? "low")
     setRtThinkingAudio(config.realtimeThinkingAudio ?? "off")
-    setRtThinkingPhrase(config.realtimeThinkingPhrase ?? "")
+    setRtThinkingPhrases((config.realtimeThinkingPhrases ?? []).join("\n"))
+    setRtPhraseInterval(config.realtimeThinkingPhraseIntervalS ?? 8)
+    setRtAnswerCue(config.realtimeAnswerCue ?? "chime")
     setRtThinkingSound(config.realtimeThinkingSound ?? "music")
   }, [
     config.energyCostEurKwh,
@@ -49,7 +55,9 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     config.defaultReasoningEffort,
     config.realtimeDefaultReasoningEffort,
     config.realtimeThinkingAudio,
-    config.realtimeThinkingPhrase,
+    config.realtimeThinkingPhrases,
+    config.realtimeThinkingPhraseIntervalS,
+    config.realtimeAnswerCue,
     config.realtimeThinkingSound,
   ])
 
@@ -110,7 +118,12 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
         defaultReasoningEffort,
         realtimeDefaultReasoningEffort: rtReasoning,
         realtimeThinkingAudio: rtThinkingAudio,
-        realtimeThinkingPhrase: rtThinkingPhrase,
+        realtimeThinkingPhrases: rtThinkingPhrases
+          .split("\n")
+          .map((p) => p.trim())
+          .filter(Boolean),
+        realtimeThinkingPhraseIntervalS: rtPhraseInterval,
+        realtimeAnswerCue: rtAnswerCue,
         realtimeThinkingSound: rtThinkingSound,
       })
       toast.success("General settings guardadas")
@@ -243,17 +256,30 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
             ]}
           />
         </div>
-        <div className="space-y-1">
-          <span className="text-sm text-muted-foreground">Frase al empezar a pensar</span>
-          <input
-            value={rtThinkingPhrase}
-            onChange={(e) => setRtThinkingPhrase(e.target.value)}
-            placeholder="Vacío = sin frase"
+        <div className="space-y-1 md:row-span-2">
+          <span className="text-sm text-muted-foreground">Frases mientras piensa (una por línea, en orden)</span>
+          <textarea
+            value={rtThinkingPhrases}
+            onChange={(e) => setRtThinkingPhrases(e.target.value)}
+            placeholder="Vacío = sin frases"
+            rows={4}
             className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
           />
         </div>
         <div className="space-y-1">
-          <span className="text-sm text-muted-foreground">Sonido de fondo después</span>
+          <span className="text-sm text-muted-foreground">Segundos entre frases</span>
+          <input
+            type="number"
+            min={0.5}
+            max={120}
+            step={0.5}
+            value={rtPhraseInterval}
+            onChange={(e) => setRtPhraseInterval(Number(e.target.value))}
+            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+          />
+        </div>
+        <div className="space-y-1">
+          <span className="text-sm text-muted-foreground">Fondo entre frases</span>
           <StyledSelect
             value={rtThinkingSound}
             onValueChange={setRtThinkingSound}
@@ -261,7 +287,19 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
             options={[
               { value: "music", label: "Música suave (ascensor)" },
               { value: "tone", label: "Tono suave cada 2,5 s" },
-              { value: "none", label: "Ninguno" },
+              { value: "none", label: "Ninguno (silencio)" },
+            ]}
+          />
+        </div>
+        <div className="space-y-1">
+          <span className="text-sm text-muted-foreground">Señal al empezar la respuesta</span>
+          <StyledSelect
+            value={rtAnswerCue}
+            onValueChange={setRtAnswerCue}
+            className="w-full"
+            options={[
+              { value: "chime", label: "Dos notas (solo tras sonidos de espera)" },
+              { value: "none", label: "Ninguna" },
             ]}
           />
         </div>
@@ -269,7 +307,8 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
       <p className="text-xs text-muted-foreground -mt-1">
         Cada sesión puede cambiarlos con <code>session.update</code> (o para una sola respuesta en{" "}
         <code>response.create</code>): <code>reasoning_effort</code>, <code>thinking_audio</code>,{" "}
-        <code>thinking_phrase</code>, <code>thinking_sound</code>.
+        <code>thinking_phrases</code>, <code>thinking_phrase_interval_s</code>,{" "}
+        <code>thinking_sound</code>, <code>answer_cue</code>.
       </p>
 
       <button

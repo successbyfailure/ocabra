@@ -162,7 +162,7 @@ Asíncrona, como la de OpenAI: `POST` encola y devuelve el objeto `video` en `qu
 
 ## OpenAI — Realtime (`/v1/realtime`)
 
-WebSocket con el protocolo de eventos de OpenAI Realtime. La clave va en `Authorization: Bearer` o en el subprotocolo que usa OpenAI.
+WebSocket con el protocolo de eventos de OpenAI Realtime. La clave va en `Authorization: Bearer` o en el subprotocolo que usa OpenAI. `model` acepta un perfil, un router o un agente (`agent/<slug>`). Los eventos y extensiones de oCabra (`session.model_status`, `response.thinking`, sonidos de espera, `answer_cue`, `tts_model`, cierre de turnos vacíos) están en la sección «Realtime (voz)» de `/docs` y en la ficha de `/v1/realtime` del Swagger.
 
 | Método | Ruta | Qué hace | Acceso |
 |---|---|---|---|
@@ -554,6 +554,9 @@ Las rutas `my*` devuelven solo lo del propio usuario; las agregadas por usuario,
 Un agente se usa como modelo `agent/<slug>` en `/v1/chat/completions`, `/api/chat` y `/v1/realtime`.
 
 - Sus herramientas (MCP y subagentes) se ejecutan en el servidor, y cada paso se sirve como una petición de chat normal: preset, defaults del perfil y turnos.
+- Su modelo base puede ser un modelo o un router (`recomendado-*`), que elige destino en cada paso.
+- Mientras espera a un subagente, el agente suelta su modelo: si el del subagente necesita la misma GPU, puede desalojarlo, y el siguiente paso lo recarga.
+- Acceso: el grupo del agente, o un grupo con acceso a todos los modelos (`all`).
 - Las `tools` de la petición se devuelven al cliente con su nombre y `finish_reason: "tool_calls"`.
 - En streaming, las herramientas internas solo se ven con `X-Ocabra-Stream-Events: true` (eventos `ocabra.tool_*`).
 

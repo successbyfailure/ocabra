@@ -377,6 +377,35 @@ Todas usan `endpoint_path=/v1/realtime`, guardan duración, estado/error,
 normalmente usa `status_code=101`; las operaciones internas usan `200` en éxito
 y un estado 4xx/5xx representativo en error.
 
+Los sonidos de espera (`thinking_audio`: frases, música, señal de respuesta)
+y el calentamiento de TTS/STT al abrir la sesión no se registran.
+
+#### Estadísticas de agentes
+
+Una petición a `agent/<slug>` deja una fila raíz (la del middleware, con
+`agent_id`) y, enlazadas a ella por `parent_request_id`, una fila
+`request_kind=agent_hop` por paso del LLM; las llamadas a herramientas van a
+`tool_call_stats` con `request_stat_id` = la raíz. Como la raíz se escribe al
+terminar la petición, los pasos esperan en un `AgentRunTrace`
+(`agents/trace.py`, en `request.state.agent_trace` y en un contextvar) y el
+middleware los vuelca tras escribirla con el mismo id. Los subagentes cuelgan
+de la misma raíz. Sin middleware (sesiones Realtime) los pasos se guardan sin
+padre. En modo `zero_data` no se guarda nada.
+
+#### Extensiones de oCabra en Realtime (cliente)
+
+Además del protocolo de OpenAI, la sesión acepta en `session.update` (y,
+para una respuesta, en `response.create`): `tts_model`, `reasoning_effort`
+(`low` por defecto), `reasoning_budget`, `input_audio_routing`,
+`transcribe_user_audio`, `thinking_audio` (`on`/`off`), `thinking_phrases`,
+`thinking_phrase_interval_s`, `thinking_sound` (`music`/`tone`/`none`) y
+`answer_cue` (`chime`/`none`); y emite `session.model_status`,
+`session.loading`, `response.thinking`, `response.audio.delta` con
+`filler`/`answer_cue` y el cierre de turnos vacíos
+(`…transcription.completed` con `ignored_reason`, o `…transcription.failed`).
+Los valores por defecto viven en `Settings` (`realtime_*`, ver
+`docs/CONFIG.md`) y se cambian desde Ajustes → General → Realtime API.
+
 ### 5.4 Config
 
 `GET /ocabra/config` y `PATCH /ocabra/config` (`api/internal/config.py`,

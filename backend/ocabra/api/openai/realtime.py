@@ -345,12 +345,14 @@ async def realtime_ws(
             reasoning|waiting} while the LLM thinks before its first words.
         ``session.update`` (or ``response.create`` for one response):
         ``thinking_audio`` ``"on"``/``"off"`` — while it thinks, say
-        ``thinking_phrase`` once in the session's voice and then loop
-        ``thinking_sound`` (``music``/``tone``/``none``) at playback speed
-        until the answer starts, as ``response.audio.delta`` with
-        ``filler: true`` (never in the transcript). ``reasoning_effort``
-        defaults to ``low`` in Realtime. Server defaults: Settings → General
-        → Realtime API.
+        ``thinking_phrases`` in order in the session's voice, one every
+        ``thinking_phrase_interval_s`` seconds, over ``thinking_sound``
+        (``music``/``tone``/``none``), at playback speed until the answer
+        starts, as ``response.audio.delta`` with ``filler: true`` (never in the
+        transcript); then ``answer_cue`` (``chime``/``none``, ``answer_cue:
+        true``) marks where the answer begins. ``reasoning_effort`` defaults
+        to ``low`` in Realtime. Server defaults: Settings → General →
+        Realtime API.
         Audio is accepted from the first message: ``session.created`` does
         not wait for any model, appends are buffered and run through the
         VAD, and a commit waits for the STT. A committed turn always gets a

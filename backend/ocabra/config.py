@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.186.20"
+APP_VERSION = "0.186.21"
 
 
 class Settings(BaseSettings):
@@ -572,16 +572,31 @@ class Settings(BaseSettings):
         "realtime_thinking_sound in a loop until the answer starts; 'off' "
         "does not. Per session/response: thinking_audio.",
     )
-    realtime_thinking_phrase: str = Field(
-        default="Déjame pensar…",
-        description="Phrase said once, in the session's voice, when thinking "
-        "starts (empty = none). Per session/response: thinking_phrase.",
+    realtime_thinking_phrases: list[str] = Field(
+        default_factory=lambda: ["Déjame pensar…", "Sigo pensando…", "Ya casi lo tengo…"],
+        description="Phrases said in order, in the session's voice, while it "
+        "thinks: the first when thinking starts, each next one "
+        "realtime_thinking_phrase_interval_s after the previous ends; once "
+        "used up, none more. Empty = no phrases. Per session/response: "
+        "thinking_phrases.",
+    )
+    realtime_thinking_phrase_interval_s: float = Field(
+        default=8.0,
+        ge=0.5,
+        description="Seconds between the end of one thinking phrase and the next. "
+        "Per session/response: thinking_phrase_interval_s.",
     )
     realtime_thinking_sound: str = Field(
         default="music",
-        description="Loop after the phrase while it thinks: music (soft elevator "
-        "music), tone (a soft chime every 2.5 s) or none. Per "
-        "session/response: thinking_sound.",
+        description="Background between the thinking phrases: music (soft "
+        "elevator music), tone (a soft chime every 2.5 s) or none (silence). "
+        "Per session/response: thinking_sound.",
+    )
+    realtime_answer_cue: str = Field(
+        default="chime",
+        description="Short sound right before the answer when thinking sound was "
+        "played, to tell the waiting sounds from the answer: chime or none. "
+        "Per session/response: answer_cue.",
     )
     realtime_thinking_max_s: int = Field(
         default=60,

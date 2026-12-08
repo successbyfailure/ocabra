@@ -567,7 +567,9 @@ export interface ServerConfig {
   realtimeDefaultTtsModel: string;
   realtimeDefaultReasoningEffort?: string;
   realtimeThinkingAudio?: string;
-  realtimeThinkingPhrase?: string;
+  realtimeThinkingPhrases?: string[];
+  realtimeThinkingPhraseIntervalS?: number;
+  realtimeAnswerCue?: string;
   realtimeThinkingSound?: string;
   federationEnabled: boolean;
   federationNodeName: string;

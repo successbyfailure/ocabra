@@ -198,10 +198,20 @@ class ServerConfigPatch(BaseModel):
         alias="realtimeThinkingAudio",
         description="Sound while the LLM thinks in Realtime: on/off.",
     )
-    realtime_thinking_phrase: str | None = Field(
+    realtime_thinking_phrases: list[str] | None = Field(
         default=None,
-        alias="realtimeThinkingPhrase",
-        description="Phrase said once when thinking starts ('' = none).",
+        alias="realtimeThinkingPhrases",
+        description="Phrases said in order while it thinks (empty = none).",
+    )
+    realtime_thinking_phrase_interval_s: float | None = Field(
+        default=None,
+        alias="realtimeThinkingPhraseIntervalS",
+        description="Seconds between one thinking phrase and the next.",
+    )
+    realtime_answer_cue: str | None = Field(
+        default=None,
+        alias="realtimeAnswerCue",
+        description="Sound before the answer after waiting sounds: chime or none.",
     )
     realtime_thinking_sound: str | None = Field(
         default=None,
@@ -424,7 +434,9 @@ def _build_config_response(request: Request) -> dict[str, Any]:
         "realtimeDefaultTtsModel": settings.realtime_default_tts_model,
         "realtimeDefaultReasoningEffort": settings.realtime_default_reasoning_effort,
         "realtimeThinkingAudio": settings.realtime_default_thinking_audio,
-        "realtimeThinkingPhrase": settings.realtime_thinking_phrase,
+        "realtimeThinkingPhrases": list(settings.realtime_thinking_phrases),
+        "realtimeThinkingPhraseIntervalS": settings.realtime_thinking_phrase_interval_s,
+        "realtimeAnswerCue": settings.realtime_answer_cue,
         "realtimeThinkingSound": settings.realtime_thinking_sound,
         "federationEnabled": settings.federation_enabled,
         "federationNodeName": settings.federation_node_name,
@@ -792,9 +804,31 @@ async def patch_config(
             raise HTTPException(status_code=422, detail="realtimeThinkingAudio must be on or off")
         settings.realtime_default_thinking_audio = value
         await _persist("realtime_default_thinking_audio", value)
-    if "realtime_thinking_phrase" in payload:
-        settings.realtime_thinking_phrase = str(payload["realtime_thinking_phrase"] or "")[:200]
-        await _persist("realtime_thinking_phrase", settings.realtime_thinking_phrase)
+    if "realtime_thinking_phrases" in payload:
+        raw = payload["realtime_thinking_phrases"] or []
+        if not isinstance(raw, list):
+            raise HTTPException(status_code=422, detail="realtimeThinkingPhrases must be a list")
+        phrases = [str(p).strip()[:200] for p in raw if str(p).strip()][:12]
+        settings.realtime_thinking_phrases = phrases
+        await _persist("realtime_thinking_phrases", phrases)
+    if "realtime_thinking_phrase_interval_s" in payload:
+        try:
+            interval = float(payload["realtime_thinking_phrase_interval_s"])
+        except (TypeError, ValueError):
+            interval = -1.0
+        if not 0.5 <= interval <= 120:
+            raise HTTPException(
+                status_code=422,
+                detail="realtimeThinkingPhraseIntervalS must be between 0.5 and 120",
+            )
+        settings.realtime_thinking_phrase_interval_s = interval
+        await _persist("realtime_thinking_phrase_interval_s", interval)
+    if "realtime_answer_cue" in payload:
+        value = str(payload["realtime_answer_cue"] or "none").strip().lower()
+        if value not in ("chime", "none"):
+            raise HTTPException(status_code=422, detail="realtimeAnswerCue must be chime or none")
+        settings.realtime_answer_cue = value
+        await _persist("realtime_answer_cue", value)
     if "realtime_thinking_sound" in payload:
         value = str(payload["realtime_thinking_sound"] or "none").strip().lower()
         if value not in ("music", "tone", "none"):

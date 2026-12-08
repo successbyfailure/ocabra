@@ -259,7 +259,25 @@ Dos formas de transcribir en vivo:
 
 ## Modo agente
 
-Los modelos con id `agent/<slug>` ejecutan un bucle de herramientas en el servidor. Son compatibles con `/v1/chat/completions` (streaming y no-streaming). Para recibir el progreso de herramientas como eventos SSE de oCabra (`event: ocabra.tool_started` / `ocabra.tool_result`), envía la cabecera `X-Ocabra-Stream-Events: true`; sin ella el stream es **OpenAI-estándar** (solo chunks de chat).
+Los modelos con id `agent/<slug>` ejecutan un bucle de herramientas en el servidor (servidores MCP y subagentes). Se usan como cualquier modelo en `/v1/chat/completions` (streaming y no-streaming), `/api/chat` (Ollama) y `/v1/realtime` (voz).
+
+- **Cada paso es una petición de chat normal:** preset de contexto, `request_defaults` del perfil, traducción de `reasoning_effort` y reparto por turnos. El modelo base de un agente puede ser un router (`recomendado-*`), que elige destino en cada paso.
+- **Streaming real** en todos los pasos: el texto llega token a token también en los intermedios.
+- **Tus funciones** (`tools` de la petición) se te devuelven con su nombre y `finish_reason: "tool_calls"`, como con cualquier modelo; las devuelves en mensajes `role: "tool"`.
+- **Las herramientas internas** del agente no salen en el stream estándar. Para ver su progreso como eventos SSE de oCabra (`event: ocabra.tool_started` / `ocabra.tool_result`, y sus `tool_calls` en el delta), envía `X-Ocabra-Stream-Events: true`; sin esa cabecera el stream es **OpenAI-estándar**.
+- Un error del backend a mitad de un stream llega como chunk `{"error": {...}}` seguido de `[DONE]`.
+
+## Realtime (voz)
+
+`GET /v1/realtime?model=<modelo|router|agent/slug>` (WebSocket, protocolo de OpenAI Realtime, dialectos beta y GA). La sesión hace STT → LLM → TTS; el STT y el TTS por defecto se configuran en el panel (normalmente los routers `recomendado-stt` / `recomendado-tts`).
+
+- **Arranque:** `session.created` llega al momento, aunque los modelos estén cargando. El audio que mandes mientras tanto se guarda y pasa por el VAD; el turno espera al STT. El estado de cada modelo llega en `session.model_status` (`role`: `stt`/`llm`/`tts`; `status`: `loading`/`ready`/`failed`, con `error`).
+- **Turno sin respuesta:** si la transcripción sale vacía (silencio o ruido descartado), llega `conversation.item.input_audio_transcription.completed` con `transcript: ""` e `ignored_reason` (`no_speech`/`hallucination`) y no hay respuesta. Si el STT falla, `conversation.item.input_audio_transcription.failed`. Trata ambos como «turno terminado».
+- **Con `server_vad`** el servidor hace el commit y pide la respuesta: no hagas tu propio commit ni `response.create`. Un `response.create` con otra respuesta en curso da el error `conversation_already_has_active_response`; para sustituirla, envía antes `response.cancel`.
+- **Voz:** `voice` con un nombre de OpenAI usa la voz fijada en la compatibilidad de TTS (por ejemplo `fable`), o elige un perfil TTS directamente con la extensión `tts_model`.
+- **Razonamiento:** `low` por defecto en voz (`reasoning_effort` en `session.update` o `response.create` para cambiarlo).
+- **Mientras el modelo piensa:** siempre llega `response.thinking` (`status`: `started`/`done`). Con `thinking_audio: "on"` además suenan las frases `thinking_phrases`, separadas por `thinking_phrase_interval_s` segundos, con `thinking_sound` de fondo (`music`/`tone`/`none`). Si sonaron, `answer_cue` (`chime`/`none`) marca el inicio de la respuesta. El audio de espera llega como `response.audio.delta` con `filler: true`, y la señal con `answer_cue: true`; nunca en la transcripción. Valores por defecto en el panel; por sesión en `session.update` y por respuesta en `response.create`.
+- **Latencia:** el primer trozo de voz sale en la primera pausa de la respuesta (coma, etc.) sin esperar al punto; el texto sigue llegando mientras suena el audio.
 """
 
 
@@ -427,23 +445,40 @@ def build_openapi_schema(app: FastAPI) -> dict:
                 "| Event | Descripcion |\n"
                 "|-------|-------------|\n"
                 "| `session.update` | Configurar sesion (modalities, voice, instructions, "
-                "turn_detection, input_audio_format, output_audio_format) |\n"
+                "turn_detection, input_audio_format, output_audio_format, tools; extensiones "
+                "de oCabra: `tts_model`, `reasoning_effort`, `reasoning_budget`, "
+                "`input_audio_routing`, `thinking_audio`, `thinking_phrases`, "
+                "`thinking_phrase_interval_s`, `thinking_sound`, `answer_cue`) |\n"
                 "| `input_audio_buffer.append` | Enviar chunk de audio PCM16 (base64) |\n"
                 "| `input_audio_buffer.commit` | Forzar procesamiento del buffer |\n"
                 "| `input_audio_buffer.clear` | Limpiar buffer de audio |\n"
-                "| `response.create` | Solicitar respuesta del LLM |\n"
-                "| `response.cancel` | Cancelar respuesta en curso |\n\n"
+                "| `response.create` | Solicitar respuesta del LLM (`response` puede cambiar "
+                "para esa respuesta tools, temperature, reasoning y los sonidos de espera). "
+                "Con otra respuesta en curso: error `conversation_already_has_active_response` |\n"
+                "| `response.cancel` | Cancelar respuesta en curso |\n"
+                "| `conversation.item.create` | Añadir un mensaje o un `function_call_output` |\n\n"
                 "### Server → Client events\n"
                 "| Event | Descripcion |\n"
                 "|-------|-------------|\n"
-                "| `session.created` | Sesion iniciada (devuelve session config) |\n"
+                "| `session.created` | Sesion iniciada, al momento aunque los modelos carguen |\n"
                 "| `session.updated` | Config de sesion actualizada |\n"
+                "| `session.model_status` | (oCabra) `role` stt/llm/tts, `model`, `status` "
+                "loading/ready/failed, `error` |\n"
+                "| `session.loading` | (oCabra) un turno espera a que cargue un modelo |\n"
                 "| `input_audio_buffer.speech_started` | VAD detecto inicio de habla |\n"
                 "| `input_audio_buffer.speech_stopped` | VAD detecto fin de habla |\n"
                 "| `input_audio_buffer.committed` | Buffer procesado |\n"
                 "| `conversation.item.created` | Nuevo item en conversacion |\n"
+                "| `conversation.item.input_audio_transcription.completed` | Transcripcion del "
+                "usuario; vacia con `ignored_reason` (no_speech/hallucination) = turno sin "
+                "respuesta |\n"
+                "| `conversation.item.input_audio_transcription.failed` | El STT fallo |\n"
+                "| `response.thinking` | (oCabra) el LLM piensa: `status` started/done |\n"
                 "| `response.created` | Respuesta iniciada |\n"
-                "| `response.audio.delta` | Chunk de audio TTS (base64 PCM16) |\n"
+                "| `response.audio.delta` | Chunk de audio TTS (base64); `filler: true` = sonido "
+                "de espera, `answer_cue: true` = señal de inicio de respuesta |\n"
+                "| `response.function_call_arguments.delta` / `.done` | Llamada a una funcion "
+                "de la sesion |\n"
                 "| `response.audio.done` | Audio TTS completado |\n"
                 "| `response.audio_transcript.delta` | Texto parcial de la respuesta |\n"
                 "| `response.audio_transcript.done` | Texto completo de la respuesta |\n"
@@ -477,7 +512,8 @@ def build_openapi_schema(app: FastAPI) -> dict:
                     "name": "model",
                     "in": "query",
                     "required": True,
-                    "description": "Profile ID del modelo LLM para la sesion",
+                    "description": "LLM de la sesion: profile_id, router (`recomendado-*`) "
+                    "o agente (`agent/<slug>`); con `intent=transcription`, el modelo STT",
                     "schema": {"type": "string", "example": "qwen3-8b"},
                 }
             ],

@@ -865,6 +865,51 @@ Pendiente:
   expertos a RAM, así que el resultado práctico es bueno sin saber la
   arquitectura antes de descargar.
 
+## 🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.186.21, 2026-12-06/08)
+
+Hecho:
+- **Agentes:**
+  - `agent/<slug>` en Realtime.
+  - Cada paso por el pipeline normal (preset, defaults del perfil, `to_backend_body`, turnos).
+  - Streaming real en todos los pasos.
+  - Las funciones del cliente se le devuelven.
+  - Las herramientas internas solo salen con `X-Ocabra-Stream-Events`.
+  - Trazas raíz → pasos → herramientas (`agents/trace.py`).
+  - Un subagente con `require_approval: always` rechaza la delegación.
+  - Cliente MCP compatible con `mcp` 2.x.
+  - El grupo `all` da acceso a todos los agentes.
+  - Routers como modelo base.
+  - El padre suelta su modelo mientras espera a un subagente.
+- **Realtime:**
+  - `session.created` al momento; el audio se guarda mientras cargan los modelos.
+  - `session.model_status`.
+  - Cierre de turnos vacíos y de fallos del STT.
+  - La sesión protege su LLM antes de cargar el STT.
+  - Si el STT de un router no carga, se prueba el siguiente.
+  - Arranque con contexto reducido para presets de una GPU.
+  - `response.create` con una respuesta activa da error, como OpenAI.
+  - Razonamiento `low` por defecto.
+  - Sonidos de espera: frases, intervalo, música o tono, y señal de respuesta.
+  - Primer trozo de voz en la primera pausa.
+  - TTS y STT calentados al conectar.
+  - Silencio recortado antes de Whisper.
+  - TTS en una cola aparte.
+
+Pendiente (decisiones del usuario, «fase 3» de agentes):
+- Que los subagentes hereden los ajustes de la petición padre.
+- Modo de traspaso de la conversación (*handoff*).
+- Progreso del subagente en vivo.
+- Presupuesto global de pasos del árbol.
+- Control de contexto: resultados de herramienta de hasta 256 KB.
+- Sesiones MCP persistentes.
+- Cabeceras `x-mcp-*` por petición.
+- Comprobar el grupo del servidor MCP.
+- Pasos de agentes en Realtime sin traza raíz.
+
+Pendiente en voz:
+- Transcripción especulativa durante el silencio previo al commit.
+- Mezclar la música bajo las frases en vez de alternarlas.
+
 ---
 
 ## Orden de ejecución

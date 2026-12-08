@@ -234,7 +234,7 @@ def _thinking_session(thinking_audio: str):
     session._llm_ready.set()  # noqa: SLF001
     session.modalities = ["text", "audio"]
     session.thinking_audio = thinking_audio
-    session.thinking_phrase = "Mmm…"
+    session.thinking_phrases = ["Mmm…"]
     session.thinking_sound = "none"
     session._filler_audio = AsyncMock(return_value=b"\x00\x00" * 4800)  # noqa: SLF001
 
@@ -321,7 +321,7 @@ async def test_thinking_says_the_phrase_once_then_loops_the_sound_at_playback_sp
     """The 0.186.16 babble repeated phrases; now: «Déjame pensar…» once, then a
     soft loop sent at playback speed (never far ahead), cut by the answer."""
     session = _thinking_session("on")
-    session.thinking_phrase = "Déjame pensar…"
+    session.thinking_phrases = ["Déjame pensar…"]
     session.thinking_sound = "tone"
     session._filler_audio = AsyncMock(return_value=b"\x00\x00" * 4800)  # noqa: SLF001 - 0.2 s
 
@@ -351,12 +351,12 @@ async def test_thinking_sound_stops_at_its_time_limit(monkeypatch):
 
     monkeypatch.setattr(settings, "realtime_thinking_max_s", 1)
     session = _thinking_session("on")
-    session.thinking_phrase = ""
+    session.thinking_phrases = []
     session.thinking_sound = "tone"
     answer_started = asyncio.Event()
     await asyncio.wait_for(
         session._thinking_filler(  # noqa: SLF001
-            "r1", "i1", answer_started, asyncio.Event(), mode="on", phrase="", sound="tone"
+            "r1", "i1", answer_started, asyncio.Event(), mode="on", phrases=[], sound="tone"
         ),
         timeout=4,
     )
@@ -489,3 +489,116 @@ def test_trim_silence_keeps_the_speech_and_leaves_silence_alone():
     assert 1.0 <= len(out) / 2 / sr <= 1.8
     only_quiet = array("h", quiet).tobytes()
     assert _trim_silence(only_quiet) == only_quiet
+
+
+# ── Varias frases, intervalo y señal de respuesta (0.186.21) ──
+
+
+@pytest.mark.asyncio
+async def test_phrases_in_order_with_the_interval_and_music_in_between(monkeypatch):
+    session = _thinking_session("on")
+    said: list[str] = []
+
+    async def phrase_audio(text):
+        said.append(text)
+        return b"\x00\x00" * 2400  # 0.1 s
+
+    session._filler_audio = phrase_audio  # noqa: SLF001
+    answer_started = asyncio.Event()
+
+    async def answer_later():
+        await asyncio.sleep(3.2)
+        answer_started.set()
+
+    asyncio.create_task(answer_later())
+    await asyncio.wait_for(
+        session._thinking_filler(  # noqa: SLF001
+            "r1",
+            "i1",
+            answer_started,
+            asyncio.Event(),
+            mode="on",
+            phrases=["Uno", "Dos", "Tres"],
+            interval_s=1.0,
+            sound="tone",
+        ),
+        timeout=6,
+    )
+    # ~1 s wait, «Uno», 1 s of tone, «Dos», 1 s of tone, «Tres» (just in time).
+    assert said[:2] == ["Uno", "Dos"]
+    assert said == ["Uno", "Dos", "Tres"][: len(said)]
+    loop_chunks = [s for s in _filler_seconds(session) if s == 0.25]
+    assert len(loop_chunks) >= 4  # music between the phrases
+
+
+@pytest.mark.asyncio
+async def test_phrases_without_sound_leave_silence_between_them():
+    session = _thinking_session("on")
+    said: list[str] = []
+
+    async def phrase_audio(text):
+        said.append(text)
+        return b"\x00\x00" * 2400
+
+    session._filler_audio = phrase_audio  # noqa: SLF001
+    answer_started = asyncio.Event()
+
+    async def answer_later():
+        await asyncio.sleep(2.0)
+        answer_started.set()
+
+    asyncio.create_task(answer_later())
+    await asyncio.wait_for(
+        session._thinking_filler(  # noqa: SLF001
+            "r1",
+            "i1",
+            answer_started,
+            asyncio.Event(),
+            mode="on",
+            phrases=["Uno", "Dos"],
+            interval_s=0.6,
+            sound="none",
+        ),
+        timeout=5,
+    )
+    assert said == ["Uno", "Dos"]
+    assert all(abs(s - 0.1) < 0.01 for s in _filler_seconds(session))  # only the phrases
+
+
+@pytest.mark.asyncio
+async def test_answer_cue_marks_the_answer_only_after_waiting_sounds():
+    session = _thinking_session("on")
+    session.answer_cue = "chime"
+    session._stream_llm = _slow_thinker  # noqa: SLF001
+    await asyncio.wait_for(session._run_pipeline(), timeout=5)  # noqa: SLF001
+    audio = [e for e in _sent(session) if e["type"] == "response.audio.delta"]
+    kinds = [
+        "filler" if e.get("filler") else "cue" if e.get("answer_cue") else "answer" for e in audio
+    ]
+    first_answer = kinds.index("answer")
+    assert "filler" in kinds[:first_answer]
+    assert kinds[first_answer - 1] == "cue"
+
+    quick = _thinking_session("on")
+    quick.answer_cue = "chime"
+
+    async def fast(messages, **kwargs):
+        yield {"type": "content", "text": "Hola."}
+        yield {"type": "finish", "reason": "stop"}
+
+    quick._stream_llm = fast  # noqa: SLF001
+    await asyncio.wait_for(quick._run_pipeline(), timeout=5)  # noqa: SLF001
+    assert not any(e.get("answer_cue") for e in _sent(quick))  # no waiting, no cue
+
+
+def test_session_update_takes_phrases_interval_and_cue():
+    session = _session()
+    session._dialect_ga = False  # noqa: SLF001
+    snap = session._session_snapshot_beta()  # noqa: SLF001
+    assert snap["thinking_phrases"] and snap["answer_cue"] in ("chime", "none")
+    from ocabra.core.realtime_session import _phrase_interval, _thinking_phrases
+
+    assert _thinking_phrases("Hola") == ["Hola"]
+    assert _thinking_phrases(["A", " ", "B"]) == ["A", "B"]
+    assert _thinking_phrases("") == []
+    assert _phrase_interval("3") == 3.0 and _phrase_interval(0) == 0.5
