@@ -1485,6 +1485,21 @@ class RealtimeSession:
                 "unsupported_in_transcription_mode",
             )
             return
+        # A response is already being generated: refuse, as OpenAI does
+        # (``conversation_already_has_active_response``), instead of cancelling
+        # it. A client that commits itself while server_vad is on (our own
+        # Playground until 0.186.15) sent a second response.create ~0.3 s
+        # after the server's, which killed the good answer and re-asked the
+        # same question. To replace a response, send response.cancel first;
+        # the user talking over it still interrupts it through the VAD.
+        if self._response_task is not None and not self._response_task.done():
+            # Buffered audio stays for the next commit.
+            await self._send_error(
+                "Conversation already has an active response; send response.cancel first.",
+                "conversation_already_has_active_response",
+            )
+            return
+
         # If there is buffered audio, commit it first
         if self.audio_buffer:
             await self._commit_audio_only()

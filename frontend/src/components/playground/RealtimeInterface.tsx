@@ -35,7 +35,10 @@ interface TurnEntry {
 }
 
 const INPUT_SAMPLE_RATE = 16000
-const OUTPUT_SAMPLE_RATE = 16000
+// oCabra envía el audio de salida en PCM16 a 24 kHz (como OpenAI) y lo anuncia
+// en session.created/updated (output_audio_sample_rate). Reproducirlo a 16 kHz
+// sonaba al 0,67× de velocidad y más grave (2026-12-08).
+const OUTPUT_SAMPLE_RATE = 24000
 const PTT_MAX_MS = 30_000
 const VAD_RMS_THRESHOLD = 0.012
 const VAD_SILENCE_MS = 800
@@ -137,6 +140,7 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
   const inputAudioRoutingRef = useRef<"auto" | "native" | "stt">("auto")
   const currentRespIdRef = useRef<string | null>(null)
   const pendingAssistantRef = useRef<{ text: string; id: string } | null>(null)
+  const outputRateRef = useRef<number>(OUTPUT_SAMPLE_RATE)
   const pttTimerRef = useRef<number | null>(null)
 
   // Los que piden aprobación antes de usar herramientas no sirven en voz: la
@@ -254,7 +258,7 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
   const playPcmChunk = useCallback((pcm: Int16Array) => {
     if (!playbackCtxRef.current) {
       try {
-        playbackCtxRef.current = new AudioContext({ sampleRate: OUTPUT_SAMPLE_RATE })
+        playbackCtxRef.current = new AudioContext({ sampleRate: outputRateRef.current })
       } catch {
         playbackCtxRef.current = new AudioContext()
       }
@@ -262,7 +266,7 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
     }
     const ctx = playbackCtxRef.current
     if (!ctx || pcm.length === 0) return
-    const buffer = ctx.createBuffer(1, pcm.length, OUTPUT_SAMPLE_RATE)
+    const buffer = ctx.createBuffer(1, pcm.length, outputRateRef.current)
     const channel = buffer.getChannelData(0)
     for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i] / 0x8000
     const src = ctx.createBufferSource()
@@ -282,7 +286,18 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
       switch (ev.type) {
         case "session.created":
         case "session.updated": {
-          const session = ev.session as { input_audio_routing?: string } | undefined
+          const session = ev.session as
+            | { input_audio_routing?: string; output_audio_sample_rate?: number }
+            | undefined
+          const rate = session?.output_audio_sample_rate
+          if (typeof rate === "number" && rate > 0 && rate !== outputRateRef.current) {
+            outputRateRef.current = rate
+            // El contexto se creó con la tasa anterior: que se rehaga.
+            if (playbackCtxRef.current && playbackCtxRef.current.state !== "closed") {
+              void playbackCtxRef.current.close()
+            }
+            playbackCtxRef.current = null
+          }
           if (session?.input_audio_routing === "native" || session?.input_audio_routing === "stt" || session?.input_audio_routing === "auto") {
             inputAudioRoutingRef.current = session.input_audio_routing
           }
@@ -520,6 +535,10 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
         const b64 = int16ToBase64(pcm16)
         wsActive.send(JSON.stringify({ type: "input_audio_buffer.append", audio: b64 }))
 
+        // En modo VAD manda el servidor (server_vad): hace el commit y pide la
+        // respuesta él solo. Este VAD local solo pinta el estado; si además
+        // hiciera commit + response.create, cada frase salía dos veces (la
+        // segunda con los ms sobrantes, vacía) y cancelaba la respuesta buena.
         if (inputMode === "vad") {
           const now = performance.now()
           if (rms > VAD_RMS_THRESHOLD) {
@@ -539,7 +558,7 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
               vadActiveRef.current = false
               vadSpeechStartRef.current = null
               vadSilenceStartRef.current = null
-              sendCommit()
+              setActivity("thinking")
             }
           }
         }

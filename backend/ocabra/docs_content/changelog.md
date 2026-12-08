@@ -16,6 +16,18 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.15 — 2026-12-08
+
+- **Realtime: `response.create` con una respuesta en curso ya no la cancela.**
+  Ahora responde con el error `conversation_already_has_active_response` y
+  la respuesta en curso sigue, como en OpenAI. Antes la cortaba y empezaba
+  otra con la misma pregunta. Pasaba con clientes que hacen su propio commit
+  y además piden `server_vad`: cada frase salía dos veces y la buena se
+  cancelaba. Si el usuario empieza a hablar encima de la respuesta, el VAD
+  la sigue interrumpiendo.
+  **Acción:** para reemplazar una respuesta, envía antes `response.cancel`.
+  Con `server_vad` no hagas tu propio commit ni `response.create`.
+
 ## 0.186.14 — 2026-12-08
 
 - **Realtime: un turno sin respuesta ahora se cierra.** Si la transcripción

@@ -200,3 +200,25 @@ async def test_an_stt_failure_is_reported_instead_of_silence():
     ]
     assert failed and failed[0]["error"]["code"] == "stt_error"
     assert "timed out" in failed[0]["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_response_create_during_an_active_response_is_refused_not_restarted():
+    """Our Playground committed itself on top of server_vad: its response.create
+    ~0.3 s after the server's cancelled the good answer (2026-12-08)."""
+    session = _session()
+    running = asyncio.Event()
+
+    async def pipeline(*args, **kwargs):
+        running.set()
+        await asyncio.sleep(10)
+
+    session._run_pipeline = pipeline  # noqa: SLF001
+    await session._generate_response()  # noqa: SLF001
+    await running.wait()
+    first = session._response_task  # noqa: SLF001
+    await session._handle_response_create({"type": "response.create"})  # noqa: SLF001
+    assert session._response_task is first and not first.done()  # noqa: SLF001
+    errors = [e for e in _sent(session) if e["type"] == "error"]
+    assert errors[-1]["error"]["code"] == "conversation_already_has_active_response"
+    first.cancel()
