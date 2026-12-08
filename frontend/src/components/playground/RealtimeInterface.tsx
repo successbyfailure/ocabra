@@ -123,6 +123,8 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
   const [modelStatus, setModelStatus] = useState<Partial<Record<ModelRole, ModelStatus>>>({})
   const [serverConfig, setServerConfig] = useState<ServerConfig | null>(null)
   const [transcribeUserAudio, setTranscribeUserAudio] = useState<boolean>(true)
+  // thinking_audio (oCabra): muletillas con la voz del TTS mientras el modelo piensa.
+  const [babble, setBabble] = useState<boolean>(false)
 
   const wsRef = useRef<WebSocket | null>(null)
   const audioContextRef = useRef<AudioContext | null>(null)
@@ -413,6 +415,7 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
       voice: "alloy",
       input_audio_routing: audioNative ? "auto" : "stt",
       transcribe_user_audio: transcribeUserAudio,
+      thinking_audio: babble ? "filler" : "off",
       turn_detection:
         inputMode === "vad"
           ? { type: "server_vad", threshold: 0.5, silence_duration_ms: 600, prefix_padding_ms: 300 }
@@ -430,7 +433,7 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
       session.tts_model = serverConfig.realtimeDefaultTtsModel
     }
     ws.send(JSON.stringify({ type: "session.update", session }))
-  }, [audioNative, inputMode, serverConfig, transcribeUserAudio])
+  }, [audioNative, babble, inputMode, serverConfig, transcribeUserAudio])
 
   const connect = useCallback(async () => {
     if (!selectedModelId) {
@@ -782,6 +785,28 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
           />
           Transcribir audio del usuario para mostrar en UI
           {!audioNative && <span className="text-muted-foreground/70">(siempre activo en modo STT)</span>}
+        </label>
+        <label
+          className="flex items-center gap-2 text-xs text-muted-foreground"
+          title="Mientras el modelo piensa y aún no ha empezado a contestar, suenan muletillas cortas («Mmm…», «A ver…») con la voz de la sesión."
+        >
+          <input
+            type="checkbox"
+            className="h-3.5 w-3.5 cursor-pointer accent-primary"
+            checked={babble}
+            onChange={(e) => {
+              setBabble(e.target.checked)
+              if (wsRef.current?.readyState === WebSocket.OPEN) {
+                wsRef.current.send(
+                  JSON.stringify({
+                    type: "session.update",
+                    session: { thinking_audio: e.target.checked ? "filler" : "off" },
+                  }),
+                )
+              }
+            }}
+          />
+          Balbuceo al pensar (muletillas mientras el modelo razona)
         </label>
 
         {inputMode === "ptt" ? (

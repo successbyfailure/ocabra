@@ -324,7 +324,13 @@ async def realtime_ws(
         oCabra extensions (clients that do not know them can ignore them):
             ``session.model_status`` {role: stt|llm|tts, model, status:
             loading|ready|failed, error?} on every change of each model of
-            the session; ``session.loading`` while a turn waits for one.
+            the session; ``session.loading`` while a turn waits for one;
+            ``response.thinking`` {response_id, status: started|done, source:
+            reasoning|waiting} while the LLM thinks before its first words.
+        ``session.update`` ``thinking_audio``: ``"filler"`` plays short
+        phrases in the session's voice (``thinking_phrases``) while it
+        thinks, as ``response.audio.delta`` with ``filler: true`` (never in the
+        transcript); ``"off"`` (default) does not.
         Audio is accepted from the first message: ``session.created`` does
         not wait for any model, appends are buffered and run through the
         VAD, and a commit waits for the STT. A committed turn always gets a

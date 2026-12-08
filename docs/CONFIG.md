@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 395 variables, pero una instalación solo necesita las de la
+oCabra lee 397 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -255,6 +255,8 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `REALTIME_DEFAULT_STT_MODEL` | — | Ajustes → General | Modelos STT/TTS por defecto de /v1/realtime y tope de razonamiento por sesión (0 = sin tope por defecto). |
 | `REALTIME_DEFAULT_TTS_MODEL` | — | Ajustes → General | Modelos STT/TTS por defecto de /v1/realtime y tope de razonamiento por sesión (0 = sin tope por defecto). |
 | `REALTIME_DEFAULT_REASONING_BUDGET` | `300` | .env (avanzado; casi nunca hace falta) | Modelos STT/TTS por defecto de /v1/realtime y tope de razonamiento por sesión (0 = sin tope por defecto). |
+| `REALTIME_DEFAULT_THINKING_AUDIO` | `off` | .env (avanzado; casi nunca hace falta) | Balbuceo mientras el LLM piensa: «filler» reproduce muletillas cortas con la voz del TTS de la sesión si tras ~1 s aún no ha salido texto de la respuesta; «off» no. Cada cliente lo cambia con session.update thinking_audio. |
+| `REALTIME_THINKING_PHRASES` | `["Mmm…", "A ver…", "Déjame pensar…", "Un momento…"]` | .env (avanzado; casi nunca hace falta) | Muletillas, en orden (lista JSON). |
 
 ### Ollama (un único daemon para todos sus modelos)
 

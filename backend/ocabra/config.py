@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.186.15"
+APP_VERSION = "0.186.16"
 
 
 class Settings(BaseSettings):
@@ -559,6 +559,17 @@ class Settings(BaseSettings):
     # Realtime API defaults (STT/TTS models for /v1/realtime sessions)
     realtime_default_stt_model: str = ""
     realtime_default_tts_model: str = ""
+    realtime_default_thinking_audio: str = Field(
+        default="off",
+        description="Realtime «babble» while the LLM thinks: 'filler' plays short "
+        "phrases in the session's TTS voice when no answer text has come out "
+        "after a second, until it does; 'off' does not. A client sets it per "
+        "session with session.update thinking_audio.",
+    )
+    realtime_thinking_phrases: list[str] = Field(
+        default_factory=lambda: ["Mmm…", "A ver…", "Déjame pensar…", "Un momento…"],
+        description="Filler phrases for thinking_audio=filler, in order.",
+    )
     realtime_default_reasoning_budget: int = Field(
         default=300,
         ge=0,

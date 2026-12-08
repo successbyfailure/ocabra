@@ -222,3 +222,88 @@ async def test_response_create_during_an_active_response_is_refused_not_restarte
     errors = [e for e in _sent(session) if e["type"] == "error"]
     assert errors[-1]["error"]["code"] == "conversation_already_has_active_response"
     first.cancel()
+
+
+# ── Balbuceo mientras piensa (thinking_audio) ─────────────────
+
+
+def _thinking_session(thinking_audio: str):
+    session = _session()
+    session.tts_model_id = "piper/voz"
+    session._tts_ready.set()  # noqa: SLF001
+    session._llm_ready.set()  # noqa: SLF001
+    session.modalities = ["text", "audio"]
+    session.thinking_audio = thinking_audio
+    session.thinking_phrases = ["Mmm…"]
+    session._filler_audio = AsyncMock(return_value=b"\x00\x00" * 4800)  # noqa: SLF001
+
+    async def synth(text, response_id, item_id):
+        await session._send_audio(b"\x01\x00" * 4800, response_id, item_id)  # noqa: SLF001
+
+    session._synthesize_and_send = synth  # noqa: SLF001
+    session._should_use_native_audio_output = AsyncMock(return_value=False)  # noqa: SLF001
+    return session
+
+
+async def _slow_thinker(messages, **kwargs):
+    for _ in range(15):  # ~1.5 s thinking
+        await asyncio.sleep(0.1)
+        yield {"type": "reasoning"}
+    yield {"type": "content", "text": "Hola. "}
+    yield {"type": "content", "text": "Adiós."}
+    yield {"type": "finish", "reason": "stop"}
+
+
+@pytest.mark.asyncio
+async def test_filler_plays_while_thinking_and_stops_at_the_answer():
+    session = _thinking_session("filler")
+    session._stream_llm = _slow_thinker  # noqa: SLF001
+    await asyncio.wait_for(session._run_pipeline(), timeout=5)  # noqa: SLF001
+    events = _sent(session)
+    kinds = [
+        (e["type"], e.get("status"), e.get("filler"))
+        for e in events
+        if e["type"] in ("response.thinking", "response.audio.delta")
+    ]
+    assert kinds[0] == ("response.thinking", "started", None)
+    fillers = [i for i, k in enumerate(kinds) if k == ("response.audio.delta", None, True)]
+    done = kinds.index(("response.thinking", "done", None))
+    answer = [i for i, k in enumerate(kinds) if k == ("response.audio.delta", None, None)]
+    assert fillers and max(fillers) < done < min(answer)
+    # The filler never reaches the transcript.
+    transcript = [e for e in events if e["type"] == "response.audio_transcript.done"][-1]
+    assert transcript["transcript"] == "Hola. Adiós."
+    assert any(e["type"] == "response.audio.done" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_thinking_without_filler_only_sends_the_events():
+    session = _thinking_session("off")
+    session._stream_llm = _slow_thinker  # noqa: SLF001
+    await asyncio.wait_for(session._run_pipeline(), timeout=5)  # noqa: SLF001
+    events = _sent(session)
+    assert not any(e.get("filler") for e in events)
+    statuses = [e["status"] for e in events if e["type"] == "response.thinking"]
+    assert statuses == ["started", "done"]
+    session._filler_audio.assert_not_awaited()  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_quick_answer_gets_no_filler():
+    session = _thinking_session("filler")
+
+    async def quick(messages, **kwargs):
+        yield {"type": "content", "text": "Hola."}
+        yield {"type": "finish", "reason": "stop"}
+
+    session._stream_llm = quick  # noqa: SLF001
+    await asyncio.wait_for(session._run_pipeline(), timeout=5)  # noqa: SLF001
+    events = _sent(session)
+    assert not any(e["type"] == "response.thinking" for e in events)
+    assert not any(e.get("filler") for e in events)
+
+
+def test_session_update_sets_thinking_audio():
+    session = _session()
+    snapshot = session._session_snapshot_beta()  # noqa: SLF001
+    assert snapshot["thinking_audio"] == "off"

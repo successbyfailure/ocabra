@@ -447,6 +447,16 @@ class RealtimeSession:
         # explicitly in session.update.
         self.reasoning_effort: str | None = None
         self.reasoning_budget: int | None = settings.realtime_default_reasoning_budget or None
+        # «Babble» while the LLM thinks (oCabra extension, session.update
+        # ``thinking_audio``): "filler" or "off".
+        self.thinking_audio: str = str(settings.realtime_default_thinking_audio or "off")
+        self.thinking_phrases: list[str] = list(settings.realtime_thinking_phrases or [])
+        # Synthesized filler phrases, keyed by what changes their sound.
+        self._filler_cache: dict[tuple, bytes] = {}
+        # One sender of response audio at a time: a filler and the first
+        # sentence of the answer must not interleave their chunks.
+        self._audio_lock = asyncio.Lock()
+        self._filler_played_for: str | None = None
 
         self._worker_pool = worker_pool
         self._model_manager = model_manager
@@ -1296,6 +1306,12 @@ class RealtimeSession:
             self.reasoning_effort = session_cfg["reasoning_effort"]
         if "reasoning_budget" in session_cfg:
             self.reasoning_budget = session_cfg["reasoning_budget"]
+        if "thinking_audio" in session_cfg:
+            value = str(session_cfg["thinking_audio"] or "off").lower()
+            self.thinking_audio = value if value in ("off", "filler") else "off"
+        if isinstance(session_cfg.get("thinking_phrases"), list):
+            phrases = [str(p).strip() for p in session_cfg["thinking_phrases"] if str(p).strip()]
+            self.thinking_phrases = phrases[:12]
 
         # STT model / language / prompt from input_audio_transcription (OpenAI standard)
         iat = session_cfg.get("input_audio_transcription")
@@ -1973,6 +1989,9 @@ class RealtimeSession:
             },
         )
 
+        filler_task: asyncio.Task[None] | None = None
+        thinking = asyncio.Event()
+        thinking_done: list[bool] = []  # appended once ``response.thinking`` done is sent
         try:
             # Build LLM messages
             messages = self._build_llm_messages(instructions_override)
@@ -1998,9 +2017,37 @@ class RealtimeSession:
             tool_calls_acc: dict[int, dict[str, Any]] = {}
             tool_call_item_ids: dict[int, str] = {}
 
+            # Thinking: ``response.thinking`` events and, with
+            # ``thinking_audio=filler``, babble until the first answer text.
+            answer_started = asyncio.Event()
+            filler_task = asyncio.create_task(
+                self._thinking_filler(
+                    response_id,
+                    output_item_id,
+                    answer_started,
+                    thinking,
+                    audio=bool(tts_enabled),
+                ),
+                name="realtime-thinking-filler",
+            )
+
             async for event in self._stream_llm(messages, response_overrides=response_overrides):
                 if self._cancel_event.is_set():
                     break
+
+                if event["type"] == "reasoning":
+                    if not thinking.is_set():
+                        thinking.set()
+                        await self._send_event(
+                            "response.thinking",
+                            response_id=response_id,
+                            status="started",
+                            source="reasoning",
+                        )
+                    continue
+                if not answer_started.is_set():
+                    answer_started.set()
+                    await self._end_thinking(response_id, thinking, thinking_done)
 
                 if event["type"] == "content":
                     text_chunk = event["text"]
@@ -2151,7 +2198,7 @@ class RealtimeSession:
                     transcript=full_text,
                 )
 
-                if audio_sent:
+                if audio_sent or self._filler_played_for == response_id:
                     await self._send_event(
                         "response.audio.done",
                         response_id=response_id,
@@ -2200,6 +2247,12 @@ class RealtimeSession:
                     "output": [],
                 },
             )
+        finally:
+            if filler_task is not None and not filler_task.done():
+                filler_task.cancel()
+            if thinking.is_set() and not thinking_done:
+                with suppress(Exception):
+                    await self._end_thinking(response_id, thinking, thinking_done)
 
     async def _emit_parallel_user_transcript(self, pcm_data: bytes, item_id: str) -> None:
         """Run Whisper in parallel and emit a transcription event.
@@ -2793,6 +2846,8 @@ class RealtimeSession:
                     if not choices:
                         continue
                     delta = choices[0].get("delta", {})
+                    if delta.get("reasoning_content") or delta.get("reasoning"):
+                        yield {"type": "reasoning"}
                     content = delta.get("content")
                     if content:
                         output_tokens += len(content.split())
@@ -2901,33 +2956,8 @@ class RealtimeSession:
 
             if not audio_bytes:
                 return
-            parsed = split_wav(audio_bytes)
-            if parsed is None:
-                # A worker that ignored the format: raw PCM at the default rate.
-                pcm, src_rate = audio_bytes, _SAMPLE_RATE
-            else:
-                pcm, src_rate = parsed
-            encoder = OutputAudioEncoder(self.output_audio_format, self.output_audio_rate, src_rate)
-            if src_rate:
-                spoken_s = round(len(pcm) / 2 / src_rate, 3)
-            audio_bytes = encoder.feed(pcm)
-
-            # Send audio in chunks to avoid oversized WebSocket frames (~0.5 s)
-            chunk_size = max(
-                160, bytes_per_second(self.output_audio_format, self.output_audio_rate) // 2
-            )
-            for i in range(0, len(audio_bytes), chunk_size):
-                if self._cancel_event.is_set():
-                    break
-                chunk = audio_bytes[i : i + chunk_size]
-                b64_chunk = base64.b64encode(chunk).decode("ascii")
-                await self._send_event(
-                    "response.audio.delta",
-                    response_id=response_id,
-                    item_id=item_id,
-                    content_index=0,
-                    delta=b64_chunk,
-                )
+            audio_bytes, spoken_s = self._encode_tts_audio(audio_bytes)
+            await self._send_audio(audio_bytes, response_id, item_id)
 
         except TimeoutError:
             status_code = 503
@@ -2962,6 +2992,122 @@ class RealtimeSession:
             )
 
     # ── Message helpers ─────────────────────────────────────────────────
+
+    def _encode_tts_audio(self, audio_bytes: bytes) -> tuple[bytes, float | None]:
+        """TTS output (WAV, or raw PCM at the default rate) in the session's
+        output format; also the seconds it lasts."""
+        parsed = split_wav(audio_bytes)
+        if parsed is None:
+            # A worker that ignored the format: raw PCM at the default rate.
+            pcm, src_rate = audio_bytes, _SAMPLE_RATE
+        else:
+            pcm, src_rate = parsed
+        encoder = OutputAudioEncoder(self.output_audio_format, self.output_audio_rate, src_rate)
+        spoken_s = round(len(pcm) / 2 / src_rate, 3) if src_rate else None
+        return encoder.feed(pcm), spoken_s
+
+    async def _send_audio(
+        self, audio_bytes: bytes, response_id: str, item_id: str, *, filler: bool = False
+    ) -> None:
+        """Send encoded audio as ``response.audio.delta`` chunks (~0.5 s each).
+
+        ``filler``: babble while thinking (``thinking_audio``); the chunks
+        carry ``filler: true`` so a client can tell them from the answer.
+        """
+        chunk_size = max(
+            160, bytes_per_second(self.output_audio_format, self.output_audio_rate) // 2
+        )
+        async with self._audio_lock:
+            for i in range(0, len(audio_bytes), chunk_size):
+                if self._cancel_event.is_set():
+                    break
+                chunk = audio_bytes[i : i + chunk_size]
+                await self._send_event(
+                    "response.audio.delta",
+                    response_id=response_id,
+                    item_id=item_id,
+                    content_index=0,
+                    delta=base64.b64encode(chunk).decode("ascii"),
+                    **({"filler": True} if filler else {}),
+                )
+
+    async def _filler_audio(self, phrase: str) -> bytes | None:
+        """A filler phrase in the session's voice and output format, cached."""
+        key = (
+            self.tts_model_id,
+            self.voice,
+            phrase,
+            self.output_audio_format,
+            self.output_audio_rate,
+        )
+        if key in self._filler_cache:
+            return self._filler_cache[key]
+        if not self.tts_model_id or not self._tts_ready.is_set():
+            return None
+        worker = self._worker_pool.get_worker(self.tts_model_id)
+        if not worker:
+            return None
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                resp = await client.post(
+                    f"http://127.0.0.1:{worker.port}/synthesize",
+                    json={"input": phrase, "voice": self.voice, "response_format": "wav"},
+                )
+                resp.raise_for_status()
+        except Exception as exc:  # noqa: BLE001 - a missing filler is only silence
+            logger.info("realtime_filler_synth_failed", error=str(exc)[:200])
+            return None
+        audio, _ = self._encode_tts_audio(resp.content)
+        self._filler_cache[key] = audio
+        return audio
+
+    async def _thinking_filler(
+        self,
+        response_id: str,
+        item_id: str,
+        answer_started: asyncio.Event,
+        thinking: asyncio.Event,
+        *,
+        audio: bool = True,
+    ) -> None:
+        """Babble while no answer text has come out (``thinking_audio=filler``).
+
+        After ~1 s without text (reasoning, a long prefill), play the
+        session's filler phrases one at a time, every ~3.5 s, until the first
+        text arrives or the response is cancelled. Also tells the client
+        with ``response.thinking`` (sent whether or not there is filler).
+        """
+        try:
+            await asyncio.wait_for(answer_started.wait(), timeout=1.0)
+            return
+        except TimeoutError:
+            pass
+        if not thinking.is_set():
+            thinking.set()
+            await self._send_event(
+                "response.thinking", response_id=response_id, status="started", source="waiting"
+            )
+        phrases = self.thinking_phrases or ["Mmm…"]
+        turn = 0
+        while not answer_started.is_set() and not self._cancel_event.is_set():
+            if audio and self.thinking_audio == "filler":
+                clip = await self._filler_audio(phrases[turn % len(phrases)])
+                if clip and not answer_started.is_set() and not self._cancel_event.is_set():
+                    self._filler_played_for = response_id
+                    await self._send_audio(clip, response_id, item_id, filler=True)
+            turn += 1
+            try:
+                await asyncio.wait_for(answer_started.wait(), timeout=3.5)
+            except TimeoutError:
+                continue
+
+    async def _end_thinking(
+        self, response_id: str, thinking: asyncio.Event, done: list[bool]
+    ) -> None:
+        """``response.thinking`` done, once, if it was started."""
+        if thinking.is_set() and not done:
+            done.append(True)
+            await self._send_event("response.thinking", response_id=response_id, status="done")
 
     def _build_llm_messages(self, instructions_override: str | None = None) -> list[dict[str, Any]]:
         """Build the messages array for the LLM, including system instructions.
@@ -3067,6 +3213,8 @@ class RealtimeSession:
             # oCabra extensions (standard clients ignore unknown fields):
             "reasoning_effort": self.reasoning_effort,
             "reasoning_budget": self.reasoning_budget,
+            "thinking_audio": self.thinking_audio,
+            "thinking_phrases": self.thinking_phrases,
             "input_audio_routing": self._input_audio_routing,
             "transcribe_user_audio": self._transcribe_user_audio,
         }

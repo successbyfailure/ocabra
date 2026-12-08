@@ -16,6 +16,18 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.16 — 2026-12-08
+
+- **Realtime: balbuceo mientras el modelo piensa.** Con `session.update`
+  `thinking_audio: "filler"`, si tras ~1 s aún no ha salido texto de la
+  respuesta, suenan muletillas cortas («Mmm…», «A ver…») con la voz de la
+  sesión hasta las primeras palabras. Llegan como `response.audio.delta` con
+  `filler: true` y no salen en la transcripción. Las frases se cambian con
+  `thinking_phrases`. Por defecto está apagado.
+- **Realtime: evento `response.thinking`** (`started`/`done`, con `source`
+  `reasoning` o `waiting`). Se envía con o sin balbuceo, para que el cliente
+  pueda poner su propio sonido o una animación mientras el modelo piensa.
+
 ## 0.186.15 — 2026-12-08
 
 - **Realtime: `response.create` con una respuesta en curso ya no la cancela.**
