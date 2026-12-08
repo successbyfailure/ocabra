@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -61,7 +62,13 @@ async def test_el_ruido_transcrito_como_alucinacion_no_llega_al_llm(monkeypatch)
         await s._commit_and_respond()
     s._generate_response.assert_not_awaited()
     tipos = [c.args[0] for c in s.ws.send_text.await_args_list]
-    assert not any("input_audio_transcription.completed" in t for t in tipos)
+    # El texto inventado no llega al cliente; el turno se cierra con la
+    # transcripción vacía y el motivo (0.186.14: antes no se enviaba nada y el
+    # cliente esperaba una respuesta que no iba a llegar).
+    assert not any("Amara" in t for t in tipos)
+    cierre = [json.loads(t) for t in tipos if "input_audio_transcription.completed" in t]
+    assert cierre and cierre[-1]["transcript"] == ""
+    assert cierre[-1]["ignored_reason"] == "hallucination"
 
 
 @pytest.mark.asyncio

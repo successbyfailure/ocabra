@@ -472,6 +472,15 @@ class RealtimeSession:
         # Set once the STT model is loaded (transcription-only mode loads it in the
         # background so live audio can be buffered from the first byte).
         self._stt_ready = asyncio.Event()
+        # A load of that role ended in failure: a turn waiting for it stops
+        # waiting (and retries once) instead of sitting out the whole timeout.
+        self._llm_failed = asyncio.Event()
+        self._tts_failed = asyncio.Event()
+        # Last ``session.model_status`` sent per role (stt/llm/tts).
+        self._model_status: dict[str, dict[str, Any]] = {}
+        self._tts_retried_for: str | None = None
+        # A background STT load is running: a commit waits for ``_stt_ready``.
+        self._stt_loading = False
         # Cached capability flag — populated lazily on first turn from the
         # selected LLM's ``ModelState.capabilities.audio_input``.
         # ``None`` = not resolved yet; ``True``/``False`` = decision known.
@@ -841,13 +850,23 @@ class RealtimeSession:
             (not will_use_native) or self._transcribe_user_audio
         )
 
-        # Phase 1: Load STT synchronously only when it's on the critical
-        # path (classic Whisper -> text -> LLM flow).
-        if stt_needed and not will_use_native:
-            await self._load_stt()
+        # Phase 1 (until 0.186.13 the STT cold load ran here, before
+        # session.created and before the socket was read: audio sent
+        # meanwhile sat unread and the client got nothing for ~25 s). Now
+        # the session answers at once and every model loads in the
+        # background; appends are buffered and run through the VAD, and a
+        # commit waits for the STT (``_stt_ready``).
+        if not stt_needed:
+            self._stt_ready.set()
 
         # Phase 2: Session is usable — send created, client can start talking
         await self._send_session_created()
+        for role, model_id, ready in (
+            ("llm", self.llm_model_id, self._llm_ready.is_set()),
+            ("tts", self.tts_model_id, self._tts_ready.is_set()),
+        ):
+            if ready:
+                await self._set_model_status(role, model_id, "ready")
 
         # Bloque 20 — with the routing decisions frozen (Phase 0) we know
         # which workers this session actually holds. Register them BEFORE
@@ -855,8 +874,11 @@ class RealtimeSession:
         # between now and the first heartbeat.
         await self._register_workers()
 
-        # Phase 3: Load LLM + TTS (+ optional STT for native flow) in background
-        stt_bg = stt_needed and will_use_native
+        # Phase 3: Load LLM + TTS + STT in background
+        stt_bg = stt_needed
+        if stt_bg and self.stt_model_id:
+            # Before the first message is read, so a commit right away waits.
+            self._stt_loading = True
         need_bg = not self._llm_ready.is_set() or not self._tts_ready.is_set() or stt_bg
         if need_bg:
             self._background_load_task = asyncio.create_task(
@@ -882,6 +904,66 @@ class RealtimeSession:
             raise
         finally:
             await self._unregister_workers()
+
+    async def _set_model_status(
+        self, role: str, model_id: str | None, status: str, error: str | None = None
+    ) -> None:
+        """Tell the client how each model of the session is doing.
+
+        ``session.model_status`` (oCabra extension): ``loading`` / ``ready`` /
+        ``failed`` per role (``stt``, ``llm``, ``tts``), sent on every change.
+        Clients that do not know it ignore it, like ``session.loading``.
+        """
+        if not model_id:
+            return
+        current = {"model": model_id, "status": status}
+        previous = self._model_status.get(role)
+        if previous == {**current, **({"error": error} if error else {})}:
+            return
+        if error:
+            current["error"] = error
+        self._model_status[role] = current
+        await self._send_event("session.model_status", role=role, **current)
+
+    @staticmethod
+    async def _wait_first(ready: asyncio.Event, failed: asyncio.Event, max_s: float) -> None:
+        """Wait until ``ready`` or ``failed`` is set, at most ``max_s`` seconds."""
+        waiters = [asyncio.ensure_future(ready.wait()), asyncio.ensure_future(failed.wait())]
+        try:
+            await asyncio.wait(waiters, timeout=max_s, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in waiters:
+                waiter.cancel()
+
+    async def _load_llm_role(self) -> bool:
+        """Load the session's LLM, setting ``_llm_ready`` or ``_llm_failed``."""
+        ok = await self._load_model_with_progress(
+            "llm",
+            self.llm_model_id,
+            worker_key=self.llm_worker_key,
+            load_overrides=self._llm_load_overrides,
+            preferred_gpu=self._llm_preferred_gpu,
+            load_policy=self._llm_load_policy,
+        )
+        if ok:
+            self._llm_failed.clear()
+            self._llm_ready.set()
+        else:
+            self._llm_failed.set()
+        return ok
+
+    async def _load_tts_role(self) -> bool:
+        """Load the session's TTS, setting ``_tts_ready`` or ``_tts_failed``."""
+        if not self.tts_model_id:
+            self._tts_ready.set()
+            return True
+        ok = await self._load_model_with_progress("tts", self.tts_model_id)
+        if ok:
+            self._tts_failed.clear()
+            self._tts_ready.set()
+        else:
+            self._tts_failed.set()
+        return ok
 
     async def _load_model_with_progress(
         self,
@@ -912,16 +994,20 @@ class RealtimeSession:
             return False
         key = worker_key or model_id
         if self._worker_pool.get_worker(key):
+            await self._set_model_status(role, model_id, "ready")
             return True
         try:
             state = await self._model_manager.get_state(key)
             if not state and key == model_id:
+                await self._set_model_status(role, model_id, "failed", "not configured")
                 await self._send_error(
                     f"Model '{model_id}' ({role}) not configured", "model_not_found"
                 )
                 return False
             if state and state.status.value == "loaded":
+                await self._set_model_status(role, model_id, "ready")
                 return True
+            await self._set_model_status(role, model_id, "loading")
 
             logger.info("realtime_cold_start_loading", model_id=key, role=role)
             await self._send_event(
@@ -944,9 +1030,11 @@ class RealtimeSession:
             else:
                 await self._model_manager.load(key)
             logger.info("realtime_cold_start_loaded", model_id=key, role=role)
+            await self._set_model_status(role, model_id, "ready")
             return True
         except Exception as exc:
             logger.warning("realtime_auto_load_failed", model_id=key, role=role, error=str(exc))
+            await self._set_model_status(role, model_id, "failed", str(exc)[:300])
             if report:
                 await self._send_error(
                     f"Failed to load {role} model '{model_id}': {exc}", "model_load_error"
@@ -998,27 +1086,22 @@ class RealtimeSession:
         """Background task: load LLM, TTS, optionally STT after session starts."""
 
         async def _load_llm():
-            ok = await self._load_model_with_progress(
-                "llm",
-                self.llm_model_id,
-                worker_key=self.llm_worker_key,
-                load_overrides=self._llm_load_overrides,
-                preferred_gpu=self._llm_preferred_gpu,
-                load_policy=self._llm_load_policy,
-            )
-            if ok:
-                self._llm_ready.set()
+            if not self._llm_ready.is_set():
+                await self._load_llm_role()
 
         async def _load_tts():
-            if self.tts_model_id:
-                ok = await self._load_model_with_progress("tts", self.tts_model_id)
-                if ok:
-                    self._tts_ready.set()
-            else:
-                self._tts_ready.set()
+            if not self._tts_ready.is_set():
+                await self._load_tts_role()
 
         async def _load_stt():
-            await self._load_stt()
+            self._stt_loading = True
+            try:
+                await self._load_stt()
+            finally:
+                self._stt_loading = False
+                # Commits waiting for it go on either way: a failed STT
+                # answers the turn with nothing instead of hanging it.
+                self._stt_ready.set()
 
         coros = [_load_llm(), _load_tts()]
         if include_stt and self.stt_model_id:
@@ -1712,7 +1795,24 @@ class RealtimeSession:
                 )
             return True
 
-        # STT path: transcribe audio
+        # STT path: transcribe audio. During a cold start the audio is
+        # already captured in ``pcm_data``; wait for the STT instead of losing
+        # the turn.
+        if self._stt_loading and not self._stt_ready.is_set():
+            await self._send_event(
+                "session.loading",
+                model=self.stt_model_id,
+                role="stt",
+                message="Waiting for STT to finish loading...",
+            )
+            from ocabra.config import settings
+
+            try:
+                await asyncio.wait_for(
+                    self._stt_ready.wait(), timeout=max(1, int(settings.model_load_wait_timeout_s))
+                )
+            except TimeoutError:
+                pass
         transcript = await self._transcribe(pcm_data)
 
         if transcript:
@@ -1742,7 +1842,44 @@ class RealtimeSession:
                 transcript=transcript,
             )
             return True
+        await self._report_empty_turn(item_id)
         return False
+
+    async def _report_empty_turn(self, item_id: str) -> None:
+        """Close a committed turn that produced no user message.
+
+        Until 0.186.14 nothing followed ``input_audio_buffer.committed`` when
+        the transcript was empty (silence, noise dropped as a Whisper
+        hallucination) or the STT failed: the client waited for an answer
+        that was never coming (GLaDOS box, 2026-12-08 04:37, 60 s of silence
+        and a closed session). Now:
+
+        * STT failure → ``conversation.item.input_audio_transcription.failed``
+          with the error (OpenAI's event).
+        * Nothing to answer → ``…transcription.completed`` with an empty
+          transcript and ``ignored_reason`` (``no_speech`` /
+          ``hallucination``; oCabra extension): no response follows.
+        """
+        reason, detail = getattr(self, "_stt_outcome", ("no_speech", None))
+        if reason in ("error", "unavailable"):
+            await self._send_event(
+                "conversation.item.input_audio_transcription.failed",
+                item_id=item_id,
+                content_index=0,
+                error={
+                    "type": "transcription_error",
+                    "code": f"stt_{reason}",
+                    "message": detail or "transcription failed",
+                },
+            )
+            return
+        await self._send_event(
+            "conversation.item.input_audio_transcription.completed",
+            item_id=item_id,
+            content_index=0,
+            transcript="",
+            ignored_reason=reason if reason in ("no_speech", "hallucination") else "no_speech",
+        )
 
     async def _cancel_current_response(self) -> None:
         """Cancel the in-progress response task, if any. Shared by the
@@ -1790,7 +1927,9 @@ class RealtimeSession:
             session_id=self._session_id,
         )
 
-        # Wait for LLM to be ready (may still be loading from cold start)
+        # Wait for LLM to be ready (may still be loading from cold start).
+        # A load that already failed is retried once here (the card may have
+        # room now) instead of waiting 300 s for a load nobody is running.
         if not self._llm_ready.is_set():
             await self._send_event(
                 "session.loading",
@@ -1798,13 +1937,17 @@ class RealtimeSession:
                 role="llm",
                 message="Waiting for LLM to finish loading...",
             )
-            try:
-                await asyncio.wait_for(self._llm_ready.wait(), timeout=300)
-            except TimeoutError:
-                await self._send_error(
-                    "LLM model failed to load within timeout", "model_load_timeout"
-                )
-                return
+            if not self._llm_failed.is_set():
+                await self._wait_first(self._llm_ready, self._llm_failed, max_s=300)
+            if not self._llm_ready.is_set():
+                if not self._llm_failed.is_set():
+                    await self._send_error(
+                        "LLM model failed to load within timeout", "model_load_timeout"
+                    )
+                    return
+                if not await self._load_llm_role():
+                    # _load_model_with_progress already sent the error.
+                    return
 
         await self._send_event(
             "response.created",
@@ -2092,6 +2235,7 @@ class RealtimeSession:
         """Send PCM16 audio to Whisper worker for transcription."""
         if not self.stt_model_id:
             logger.warning("realtime_no_stt_model", session_id=self._session_id)
+            self._stt_outcome = ("unavailable", "no STT model configured for this session")
             return ""
 
         started_at = datetime.now(UTC)
@@ -2099,6 +2243,9 @@ class RealtimeSession:
         status_code = 200
         error_message: str | None = None
         output_tokens = 0
+        # Why the transcript came back empty, for the client (see
+        # _commit_audio_only): ok / no_speech / hallucination / unavailable / error.
+        self._stt_outcome = ("ok", None)
         request_id = self._model_manager.begin_request(
             self.stt_model_id, source="realtime_stt", user=self._user
         )
@@ -2108,6 +2255,7 @@ class RealtimeSession:
                 status_code = 503
                 error_message = "STT worker unavailable"
                 logger.warning("realtime_stt_worker_missing", model_id=self.stt_model_id)
+                self._stt_outcome = ("unavailable", "the transcription model could not be loaded")
                 return ""
             wav_bytes = _pcm16_to_wav(pcm_data, _INPUT_SAMPLE_RATE)
             url = f"http://127.0.0.1:{worker.port}/transcribe"
@@ -2139,8 +2287,11 @@ class RealtimeSession:
                             session_id=self._session_id,
                             chars=len(before),
                         )
+                        self._stt_outcome = ("hallucination", None)
                 text = (result.get("text") or "").strip()
                 output_tokens = len(text.split())
+                if not text and self._stt_outcome[0] == "ok":
+                    self._stt_outcome = ("no_speech", None)
                 return text
         except asyncio.CancelledError:
             status_code = 499
@@ -2155,6 +2306,7 @@ class RealtimeSession:
                 model_id=self.stt_model_id,
                 error=error_message,
             )
+            self._stt_outcome = ("error", f"transcription failed ({status_code})")
             return ""
         except Exception as exc:
             status_code = 502
@@ -2165,6 +2317,8 @@ class RealtimeSession:
                 model_id=self.stt_model_id,
                 error=error_message,
             )
+            kind = "timed out" if isinstance(exc, httpx.TimeoutException) else "failed"
+            self._stt_outcome = ("error", f"transcription {kind}")
             return ""
         finally:
             self._model_manager.end_request(self.stt_model_id, request_id)
@@ -2281,8 +2435,11 @@ class RealtimeSession:
 
             worker = self._worker_pool.get_worker(self.stt_model_id)
             if worker is not None and (state is None or state.status == ModelStatus.LOADED):
+                await self._set_model_status("stt", self.stt_model_id, "ready")
                 return worker
 
+            # Evicted or unloading mid-session: say so, the turn waits for it.
+            await self._set_model_status("stt", self.stt_model_id, "loading")
             try:
                 await self._model_manager.load(self.stt_model_id)
             except Exception as exc:  # noqa: BLE001 - retry until bounded deadline
@@ -2297,8 +2454,12 @@ class RealtimeSession:
 
             worker = self._worker_pool.get_worker(self.stt_model_id)
             if worker is not None:
+                await self._set_model_status("stt", self.stt_model_id, "ready")
                 return worker
 
+        await self._set_model_status(
+            "stt", self.stt_model_id, "failed", "could not be loaded in time"
+        )
         return None
 
     def _filter_hallucinations(self, result: dict[str, Any]) -> None:
@@ -2679,9 +2840,22 @@ class RealtimeSession:
         error_message: str | None = None
         spoken_s: float | None = None
         try:
-            # Wait for TTS to be ready (may still be loading)
+            # Wait for TTS to be ready (may still be loading). Once a load has
+            # failed, retry it once per response and otherwise skip the audio
+            # (the text still goes out) instead of waiting 60 s per sentence.
             if not self._tts_ready.is_set():
-                await asyncio.wait_for(self._tts_ready.wait(), timeout=60)
+                if not self._tts_failed.is_set():
+                    await self._wait_first(self._tts_ready, self._tts_failed, max_s=60)
+                if not self._tts_ready.is_set():
+                    if self._tts_retried_for == response_id:
+                        status_code = 503
+                        error_message = "TTS unavailable"
+                        return
+                    self._tts_retried_for = response_id
+                    if not await self._load_tts_role():
+                        status_code = 503
+                        error_message = "TTS unavailable"
+                        return
 
             worker = self._worker_pool.get_worker(self.tts_model_id)
             if not worker:

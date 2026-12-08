@@ -17,6 +17,16 @@ type ConnState = "idle" | "connecting" | "connected" | "error"
 type ActivityState = "idle" | "recording" | "thinking" | "speaking"
 type InputMode = "ptt" | "vad"
 
+type ModelRole = "stt" | "llm" | "tts"
+
+interface ModelStatus {
+  model: string
+  status: "loading" | "ready" | "failed"
+  error?: string
+}
+
+const ROLE_LABEL: Record<ModelRole, string> = { stt: "Oído", llm: "Cerebro", tts: "Voz" }
+
 interface TurnEntry {
   id: string
   role: "user" | "assistant"
@@ -106,6 +116,8 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
   const [inputMode, setInputMode] = useState<InputMode>("ptt")
   const [turns, setTurns] = useState<TurnEntry[]>([])
   const [error, setError] = useState<string | null>(null)
+  // session.model_status (oCabra): estado de carga de cada modelo de la sesión.
+  const [modelStatus, setModelStatus] = useState<Partial<Record<ModelRole, ModelStatus>>>({})
   const [serverConfig, setServerConfig] = useState<ServerConfig | null>(null)
   const [transcribeUserAudio, setTranscribeUserAudio] = useState<boolean>(true)
 
@@ -230,6 +242,7 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
     currentRespIdRef.current = null
     setActivity("idle")
     setConn("idle")
+    setModelStatus({})
   }, [stopRecordingInternal])
 
   useEffect(() => {
@@ -290,9 +303,39 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
           }
           break
         }
+        case "session.model_status": {
+          const role = ev.role as ModelRole | undefined
+          if (role !== "stt" && role !== "llm" && role !== "tts") break
+          const next: ModelStatus = {
+            model: String(ev.model ?? ""),
+            status: (ev.status as ModelStatus["status"]) ?? "loading",
+            error: typeof ev.error === "string" ? ev.error : undefined,
+          }
+          setModelStatus((prev) => ({ ...prev, [role]: next }))
+          break
+        }
+        case "conversation.item.input_audio_transcription.failed": {
+          const err = ev.error as { message?: string } | undefined
+          const msg = `No se pudo transcribir: ${err?.message ?? "error del STT"}`
+          setError(msg)
+          toast.error(msg)
+          setActivity("idle")
+          break
+        }
         case "conversation.item.input_audio_transcription.completed": {
           const itemId = typeof ev.item_id === "string" ? ev.item_id : null
           const transcript = typeof ev.transcript === "string" ? ev.transcript : ""
+          if (typeof ev.ignored_reason === "string" && !transcript) {
+            // Turno sin nada que contestar (silencio o ruido): no habrá respuesta.
+            appendTurn({
+              id: itemId ?? `u_${Date.now()}`,
+              role: "user",
+              text: ev.ignored_reason === "hallucination" ? "<ruido descartado>" : "<no se oyó nada>",
+              native: true,
+            })
+            setActivity("idle")
+            break
+          }
           if (!itemId || !transcript) break
           setTurns((prev) =>
             prev.map((t) => (t.id === itemId ? { ...t, text: transcript } : t)),
@@ -637,6 +680,26 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
           <span className="inline-flex items-center rounded-md border border-border bg-muted px-2 py-1 text-xs text-muted-foreground">
             {activityLabel[activity]}
           </span>
+          {(Object.keys(ROLE_LABEL) as ModelRole[]).map((role) => {
+            const st = modelStatus[role]
+            if (!st) return null
+            const cls =
+              st.status === "ready"
+                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
+                : st.status === "failed"
+                  ? "border-red-500/40 bg-red-500/10 text-red-200"
+                  : "border-amber-500/40 bg-amber-500/10 text-amber-200"
+            const label = st.status === "ready" ? "listo" : st.status === "failed" ? "falló" : "cargando…"
+            return (
+              <span
+                key={role}
+                title={`${st.model}${st.error ? ` — ${st.error}` : ""}`}
+                className={`inline-flex items-center rounded-md border px-2 py-1 text-xs ${cls}`}
+              >
+                {ROLE_LABEL[role]}: {label}
+              </span>
+            )
+          })}
           <div className="ml-auto flex gap-2">
             {conn !== "connected" && conn !== "connecting" ? (
               <button

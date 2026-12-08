@@ -1,0 +1,202 @@
+"""Realtime con modelos en frío (0.186.14): la sesión contesta al momento,
+guarda el audio mientras cargan los modelos e informa del estado de cada uno."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from ocabra.backends.base import BackendCapabilities
+from ocabra.core.realtime_session import RealtimeSession
+
+
+def _session() -> RealtimeSession:
+    ws = MagicMock()
+    ws.send_text = AsyncMock()
+    state = SimpleNamespace(
+        capabilities=BackendCapabilities(chat=True, audio_input=False),
+        backend_model_id="m",
+        status=SimpleNamespace(value="configured"),
+        display_name="m",
+    )
+    model_manager = MagicMock()
+    model_manager.get_state = AsyncMock(return_value=state)
+    worker_pool = MagicMock()
+    worker_pool.get_worker = MagicMock(return_value=None)
+    session = RealtimeSession(
+        ws=ws, model_id="llama_cpp/llm", worker_pool=worker_pool, model_manager=model_manager
+    )
+    session.stt_model_id = "whisper/stt"
+    session.tts_model_id = None
+    session._resolve_stt_tts_defaults = AsyncMock()  # noqa: SLF001
+    session._register_workers = AsyncMock()  # noqa: SLF001
+    return session
+
+
+def _sent(session) -> list[dict]:
+    return [json.loads(call.args[0]) for call in session.ws.send_text.await_args_list]
+
+
+@pytest.mark.asyncio
+async def test_session_created_and_audio_buffered_while_the_stt_loads():
+    """Until 0.186.13 the STT cold load ran before session.created and before
+    the socket was read: whatever the client streamed meanwhile sat unread."""
+    session = _session()
+    stt_loaded = asyncio.Event()
+    llm_loaded = asyncio.Event()
+
+    async def load(role, model_id, **kwargs):
+        await session._set_model_status(role, model_id, "loading")  # noqa: SLF001
+        await (stt_loaded if role == "stt" else llm_loaded).wait()
+        await session._set_model_status(role, model_id, "ready")  # noqa: SLF001
+        return True
+
+    session._load_model_with_progress = load  # noqa: SLF001
+    transcribed = []
+
+    async def transcribe(pcm):
+        transcribed.append(len(pcm))
+        return ""
+
+    session._transcribe = transcribe  # noqa: SLF001
+    chunk = base64.b64encode(b"\x00\x01" * 1600).decode()
+    inbox: asyncio.Queue[str] = asyncio.Queue()
+    for msg in (
+        {"type": "input_audio_buffer.append", "audio": chunk},
+        {"type": "input_audio_buffer.append", "audio": chunk},
+        {"type": "input_audio_buffer.commit"},
+    ):
+        inbox.put_nowait(json.dumps(msg))
+
+    async def receive():
+        return await inbox.get()
+
+    session._receive_client_text = receive  # noqa: SLF001
+    run = asyncio.create_task(session.run())
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if any(e["type"] == "input_audio_buffer.committed" for e in _sent(session)):
+            break
+    types = [e["type"] for e in _sent(session)]
+    assert "session.created" in types  # without waiting for the STT
+    assert "input_audio_buffer.committed" in types  # the socket was read
+    assert transcribed == []  # the commit waits for the STT
+    statuses = [
+        (e["role"], e["status"]) for e in _sent(session) if e["type"] == "session.model_status"
+    ]
+    assert ("stt", "loading") in statuses and ("llm", "loading") in statuses
+
+    stt_loaded.set()
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if transcribed:
+            break
+    assert transcribed and transcribed[0] > 0  # the buffered audio, not lost
+    assert ("stt", "ready") in [
+        (e["role"], e["status"]) for e in _sent(session) if e["type"] == "session.model_status"
+    ]
+    llm_loaded.set()
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+
+
+@pytest.mark.asyncio
+async def test_failed_llm_is_retried_by_the_turn_instead_of_waiting_300_s():
+    session = _session()
+    session._llm_failed.set()  # noqa: SLF001 - the background load failed
+    attempts = []
+
+    async def load_llm():
+        attempts.append(1)
+        session._llm_ready.set()  # noqa: SLF001
+        return True
+
+    session._load_llm_role = load_llm  # noqa: SLF001
+
+    async def stream(messages, **kwargs):
+        yield {"type": "content", "text": "hola."}
+        yield {"type": "finish", "reason": "stop"}
+
+    session._stream_llm = stream  # noqa: SLF001
+    session.modalities = ["text"]
+    await asyncio.wait_for(session._run_pipeline(), timeout=2)  # noqa: SLF001
+    assert attempts == [1]
+    assert any(e["type"] == "response.done" for e in _sent(session))
+
+
+@pytest.mark.asyncio
+async def test_failed_llm_that_fails_again_ends_the_turn_at_once():
+    session = _session()
+    session._llm_failed.set()  # noqa: SLF001
+
+    async def load_llm():
+        return False
+
+    session._load_llm_role = load_llm  # noqa: SLF001
+    await asyncio.wait_for(session._run_pipeline(), timeout=2)  # noqa: SLF001
+    assert not any(e["type"] == "response.created" for e in _sent(session))
+
+
+@pytest.mark.asyncio
+async def test_model_status_is_sent_once_per_change():
+    session = _session()
+    await session._set_model_status("llm", "m", "loading")  # noqa: SLF001
+    await session._set_model_status("llm", "m", "loading")  # noqa: SLF001
+    await session._set_model_status("llm", "m", "failed", "no room")  # noqa: SLF001
+    events = [e for e in _sent(session) if e["type"] == "session.model_status"]
+    assert [(e["status"], e.get("error")) for e in events] == [
+        ("loading", None),
+        ("failed", "no room"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_with_nothing_to_answer_is_closed_for_the_client():
+    """GLaDOS box, 2026-12-08 04:37: the transcript was dropped as noise and
+    nothing followed «committed»; the client waited 60 s and hung up."""
+    session = _session()
+    session.audio_buffer.extend(b"\x00\x01" * 1600)
+
+    async def transcribe(pcm):
+        session._stt_outcome = ("hallucination", None)  # noqa: SLF001
+        return ""
+
+    session._transcribe = transcribe  # noqa: SLF001
+    assert await session._commit_audio_only() is False  # noqa: SLF001
+    closing = [e for e in _sent(session) if e["type"].startswith("conversation.item.input_audio")]
+    assert closing == [
+        {
+            "type": "conversation.item.input_audio_transcription.completed",
+            "event_id": closing[0]["event_id"],
+            "item_id": closing[0]["item_id"],
+            "content_index": 0,
+            "transcript": "",
+            "ignored_reason": "hallucination",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_stt_failure_is_reported_instead_of_silence():
+    session = _session()
+    session.audio_buffer.extend(b"\x00\x01" * 1600)
+
+    async def transcribe(pcm):
+        session._stt_outcome = ("error", "transcription timed out")  # noqa: SLF001
+        return ""
+
+    session._transcribe = transcribe  # noqa: SLF001
+    await session._commit_audio_only()  # noqa: SLF001
+    failed = [
+        e
+        for e in _sent(session)
+        if e["type"] == "conversation.item.input_audio_transcription.failed"
+    ]
+    assert failed and failed[0]["error"]["code"] == "stt_error"
+    assert "timed out" in failed[0]["error"]["message"]

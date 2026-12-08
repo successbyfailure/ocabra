@@ -16,6 +16,33 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.14 — 2026-12-08
+
+- **Realtime: un turno sin respuesta ahora se cierra.** Si la transcripción
+  sale vacía (silencio, o ruido descartado como alucinación de Whisper),
+  oCabra no mandaba nada tras `input_audio_buffer.committed`, y el cliente
+  esperaba una respuesta que nunca llegaba. Ahora envía
+  `conversation.item.input_audio_transcription.completed` con `transcript`
+  vacío e `ignored_reason` (`no_speech` o `hallucination`), y no genera
+  respuesta. Si el STT falla o no responde, envía
+  `conversation.item.input_audio_transcription.failed` con el error.
+  **Acción:** trata cualquiera de los dos como «turno terminado sin
+  respuesta».
+- **Realtime: la sesión ya no espera a cargar el STT para empezar.** Antes,
+  con el modelo de transcripción en frío, `session.created` tardaba lo que la
+  carga (unos 25 s), y el audio enviado mientras tanto no se leía. Ahora la
+  sesión arranca al momento y guarda el audio mientras cargan los modelos. El
+  turno espera al STT.
+- **Realtime: estado de cada modelo.** Nuevo evento `session.model_status`
+  con `role` (`stt`, `llm` o `tts`), `model`, `status` (`loading`, `ready` o
+  `failed`) y `error`. Se envía en cada cambio, también si el STT se recarga
+  a mitad de sesión. Se mantiene `session.loading`.
+- **Realtime: los modelos que fallan al cargar ya no bloquean minutos.** Si
+  la carga del LLM había fallado, cada turno esperaba 300 s antes de dar
+  error. Con el TTS, cada frase esperaba 60 s. Ahora el turno reintenta la
+  carga una vez y, si vuelve a fallar, avisa al momento. Sin TTS, el texto
+  de la respuesta sigue llegando.
+
 ## 0.186.13 — 2026-12-08
 
 - **El arranque con contexto reducido de la 0.186.11 se aplicaba de más.**

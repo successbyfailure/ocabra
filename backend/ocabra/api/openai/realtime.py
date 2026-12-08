@@ -321,6 +321,17 @@ async def realtime_ws(
             response.audio_transcript.delta, response.audio_transcript.done,
             response.function_call_arguments.delta,
             response.function_call_arguments.done, response.done, error.
+        oCabra extensions (clients that do not know them can ignore them):
+            ``session.model_status`` {role: stt|llm|tts, model, status:
+            loading|ready|failed, error?} on every change of each model of
+            the session; ``session.loading`` while a turn waits for one.
+        Audio is accepted from the first message: ``session.created`` does
+        not wait for any model, appends are buffered and run through the
+        VAD, and a commit waits for the STT. A committed turn always gets a
+        closing event: ``conversation.item.input_audio_transcription.failed``
+        when the STT fails, or ``…transcription.completed`` with an empty
+        ``transcript`` and ``ignored_reason`` (``no_speech`` /
+        ``hallucination``) when there is nothing to answer.
 
     Note:
         Tool/function calling is supported: set ``tools``/``tool_choice`` via
