@@ -8,6 +8,8 @@ import { httpFetch, raiseForStatus, request } from "@/api/http"
 import { isRecord, type AnyRecord } from "@/api/_helpers"
 import { remotePath } from "@/lib/remoteNode"
 import type {
+  WakewordBoard,
+  WakewordDevice,
   WakewordJob,
   WakewordJobCreate,
   WakewordJobStatus,
@@ -314,6 +316,35 @@ async function upload<T>(path: string, form: FormData): Promise<T> {
   return res.json() as Promise<T>
 }
 
+export function normalizeBoard(raw: unknown): WakewordBoard {
+  const r = isRecord(raw) ? raw : {}
+  return {
+    id: str(r, "id") ?? "",
+    label: str(r, "label") ?? str(r, "id") ?? "",
+    chip: str(r, "chip") ?? "",
+    pins: r.pins === true,
+    available: r.available === true,
+    version: str(r, "version"),
+  }
+}
+
+export function normalizeDevice(raw: unknown): WakewordDevice {
+  const r = isRecord(raw) ? raw : {}
+  return {
+    id: str(r, "id") ?? "",
+    name: str(r, "name") ?? "",
+    board: str(r, "board") ?? "",
+    boardLabel: str(r, "board_label") ?? str(r, "board") ?? "",
+    mac: str(r, "mac"),
+    firmware: str(r, "firmware"),
+    lastSeenAt: str(r, "last_seen_at"),
+    online: r.online === true,
+    monitor: r.monitor === true,
+    recording: r.recording === true,
+    levelDbfs: numOrNull(r, "level_dbfs"),
+  }
+}
+
 export const wakewordApi = {
   resources: (language?: string) =>
     request<unknown>("GET", `${BASE_PATH}/resources${language ? `?language=${enc(language)}` : ""}`).then(normalizeResources),
@@ -373,6 +404,46 @@ export const wakewordApi = {
       const form = new FormData()
       form.append("file", file, filename)
       return upload<unknown>(`${BASE_PATH}/jobs/${enc(id)}/test`, form).then(normalizeTestResult)
+    },
+  },
+  /** Placas ESP grabadoras: graban tomas con su propio micrófono. */
+  devices: {
+    boards: () => request<unknown[]>("GET", `${BASE_PATH}/devices/boards`).then((r) => (Array.isArray(r) ? r.map(normalizeBoard) : [])),
+    list: () => request<unknown[]>("GET", `${BASE_PATH}/devices`).then((r) => (Array.isArray(r) ? r.map(normalizeDevice) : [])),
+    get: (id: string) => request<unknown>("GET", `${BASE_PATH}/devices/${enc(id)}`).then(normalizeDevice),
+    create: (data: { name: string; board: string }) => request<unknown>("POST", `${BASE_PATH}/devices`, data).then(normalizeDevice),
+    rename: (id: string, name: string) => request<unknown>("PATCH", `${BASE_PATH}/devices/${enc(id)}`, { name }).then(normalizeDevice),
+    remove: (id: string) => request<void>("DELETE", `${BASE_PATH}/devices/${enc(id)}`),
+    monitor: (id: string, on: boolean) => request<unknown>("POST", `${BASE_PATH}/devices/${enc(id)}/monitor`, { on }).then(normalizeDevice),
+    /** Graba ``ms`` con el micrófono de la placa y devuelve el WAV (no se guarda). */
+    capture: async (id: string, ms: number): Promise<Blob> => {
+      const res = await httpFetch(`${BASE_PATH}/devices/${enc(id)}/capture`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ms }),
+      })
+      if (!res.ok) await raiseForStatus(res)
+      return res.blob()
+    },
+    /** Imagen de fábrica del firmware y dónde va la partición NVS. */
+    firmware: async (board: string): Promise<{ image: Uint8Array; nvsOffset: number; version: string }> => {
+      const res = await httpFetch(`${BASE_PATH}/devices/firmware/${enc(board)}`)
+      if (!res.ok) await raiseForStatus(res)
+      return {
+        image: new Uint8Array(await res.arrayBuffer()),
+        nvsOffset: Number(res.headers.get("X-Nvs-Offset") ?? 0),
+        version: res.headers.get("X-Firmware-Version") ?? "",
+      }
+    },
+    /** Partición NVS con el WiFi y un token nuevo (el anterior deja de valer). */
+    install: async (id: string, data: { ssid: string; password: string }): Promise<{ image: Uint8Array; nvsOffset: number }> => {
+      const res = await httpFetch(`${BASE_PATH}/devices/${enc(id)}/install`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      })
+      if (!res.ok) await raiseForStatus(res)
+      return { image: new Uint8Array(await res.arrayBuffer()), nvsOffset: Number(res.headers.get("X-Nvs-Offset") ?? 0) }
     },
   },
   /** Casi palabras sugeridas por un LLM de oCabra (con las credenciales de quien pregunta). */

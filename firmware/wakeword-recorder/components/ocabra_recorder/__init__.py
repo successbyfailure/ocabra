@@ -19,6 +19,7 @@ AUTO_LOAD = ["json", "ring_buffer"]
 CONF_URL = "url"
 CONF_TOKEN = "token"
 CONF_BOARD = "board"
+CONF_ALWAYS_LISTEN = "always_listen"
 
 ocabra_recorder_ns = cg.esphome_ns.namespace("ocabra_recorder")
 OcabraRecorder = ocabra_recorder_ns.class_("OcabraRecorder", cg.Component)
@@ -32,6 +33,7 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Required(CONF_BOARD): cv.string_strict,
         cv.Optional(CONF_URL, default=""): cv.string,
         cv.Optional(CONF_TOKEN, default=""): cv.string,
+        cv.Optional(CONF_ALWAYS_LISTEN, default=False): cv.boolean,
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
@@ -54,4 +56,5 @@ async def to_code(config):
     cg.add(var.set_board(config[CONF_BOARD]))
     cg.add(var.set_default_url(config[CONF_URL]))
     cg.add(var.set_default_token(config[CONF_TOKEN]))
+    cg.add(var.set_always_listen(config[CONF_ALWAYS_LISTEN]))
     esp32.add_idf_component(name="espressif/esp_websocket_client", ref="1.4.0")

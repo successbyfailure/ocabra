@@ -26,6 +26,7 @@ static constexpr size_t RING_BUFFER_BYTES = SAMPLE_RATE * 2;     // 1 s
 static constexpr size_t SEND_CHUNK_BYTES = 2048;
 static constexpr uint32_t MAX_RECORD_MS = 120000;
 static constexpr uint32_t LEVEL_PERIOD_MS = 250;
+static constexpr uint32_t LEVEL_MEASURE_MS = 100;
 
 static std::string nvs_string(nvs_handle_t handle, const char *key) {
   size_t len = 0;
@@ -136,6 +137,20 @@ void OcabraRecorder::event_handler_(void *arg, esp_event_base_t base, int32_t ev
 }
 
 void OcabraRecorder::loop() {
+  const uint32_t now = millis();
+  if (now - this->last_level_ms_ >= LEVEL_MEASURE_MS) {
+    this->last_level_ms_ = now;
+    const uint32_t n = this->level_samples_.exchange(0);
+    const uint64_t sum = this->level_sum_sq_.exchange(0);
+    if (n > 0) {
+      const double rms = std::sqrt(static_cast<double>(sum) / n) / 32768.0;
+      this->last_level_dbfs_ = rms > 0 ? static_cast<float>(20.0 * std::log10(rms)) : -120.0f;
+    } else if (!this->mic_running_) {
+      this->last_level_dbfs_ = -120.0f;
+    }
+  }
+  if (this->always_listen_ && !this->mic_running_)
+    this->begin_capture_();
   if (this->client_ == nullptr) {
     if (!this->url_.empty() && !this->token_.empty() && wifi::global_wifi_component->is_connected())
       this->start_client_();
@@ -182,18 +197,11 @@ void OcabraRecorder::loop() {
     }
   }
 
-  const uint32_t now = millis();
-  if (this->monitor_ && now - this->last_level_ms_ >= LEVEL_PERIOD_MS) {
-    this->last_level_ms_ = now;
-    const uint32_t n = this->level_samples_.exchange(0);
-    const uint64_t sum = this->level_sum_sq_.exchange(0);
-    if (n > 0) {
-      const double rms = std::sqrt(static_cast<double>(sum) / n) / 32768.0;
-      const double dbfs = rms > 0 ? 20.0 * std::log10(rms) : -120.0;
-      char msg[64];
-      snprintf(msg, sizeof(msg), "{\"type\":\"level\",\"dbfs\":%.1f}", dbfs);
-      this->send_text_(msg);
-    }
+  if (this->monitor_ && now - this->last_level_sent_ms_ >= LEVEL_PERIOD_MS) {
+    this->last_level_sent_ms_ = now;
+    char msg[64];
+    snprintf(msg, sizeof(msg), "{\"type\":\"level\",\"dbfs\":%.1f}", this->last_level_dbfs_);
+    this->send_text_(msg);
   }
 }
 
@@ -235,7 +243,7 @@ void OcabraRecorder::begin_capture_() {
 }
 
 void OcabraRecorder::end_capture_() {
-  if (this->mic_running_) {
+  if (this->mic_running_ && !this->always_listen_) {
     this->mic_source_->stop();
     this->mic_running_ = false;
   }
@@ -256,6 +264,33 @@ void OcabraRecorder::send_hello_() {
 void OcabraRecorder::send_text_(const std::string &text) {
   if (this->client_ != nullptr && this->connected_)
     esp_websocket_client_send_text(this->client_, text.c_str(), text.size(), pdMS_TO_TICKS(1000));
+}
+
+uint8_t OcabraRecorder::status_code() const {
+  if (this->url_.empty() || this->token_.empty())
+    return 0;
+  if (!wifi::global_wifi_component->is_connected())
+    return 1;
+  if (!this->connected_)
+    return 2;
+  if (this->capturing_)
+    return 4;
+  return 3;
+}
+
+const char *OcabraRecorder::status_text() const {
+  switch (this->status_code()) {
+    case 0:
+      return "Sin configurar";
+    case 1:
+      return "Sin WiFi";
+    case 2:
+      return "Conectando con oCabra";
+    case 4:
+      return "Grabando";
+    default:
+      return "Conectada a oCabra";
+  }
 }
 
 void OcabraRecorder::dump_config() {

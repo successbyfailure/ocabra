@@ -25,7 +25,6 @@ import time
 import uuid
 import wave
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 import structlog
@@ -109,12 +108,15 @@ def nvs_image(entries: dict[str, str], size: int) -> bytes:
     return image
 
 
-def pcm_to_wav(pcm: bytes, path: Path) -> None:
-    with wave.open(str(path), "wb") as handle:
+def wav_bytes(pcm: bytes) -> bytes:
+    """PCM de la placa (16 bits LE, mono, 16 kHz) como WAV."""
+    out = io.BytesIO()
+    with wave.open(out, "wb") as handle:
         handle.setnchannels(1)
         handle.setsampwidth(2)
         handle.setframerate(SAMPLE_RATE)
         handle.writeframes(pcm)
+    return out.getvalue()
 
 
 @dataclass

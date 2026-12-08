@@ -36,6 +36,15 @@ class OcabraRecorder : public Component {
   void set_board(const std::string &board) { this->board_ = board; }
   void set_default_url(const std::string &url) { this->url_ = url; }
   void set_default_token(const std::string &token) { this->token_ = token; }
+  /// Micrófono siempre encendido (placas con pantalla: el vúmetro se mueve
+  /// aunque nadie esté grabando). El audio solo se envía cuando oCabra lo pide.
+  void set_always_listen(bool on) { this->always_listen_ = on; }
+
+  /// Para la pantalla: 0 sin configurar, 1 sin WiFi, 2 conectando, 3 conectada, 4 grabando.
+  uint8_t status_code() const;
+  const char *status_text() const;
+  /// Último nivel del micrófono en dBFS (-120 si no hay).
+  float level_dbfs() const { return this->last_level_dbfs_; }
 
  protected:
   void load_nvs_();
@@ -75,6 +84,9 @@ class OcabraRecorder : public Component {
   std::atomic<uint64_t> level_sum_sq_{0};
   std::atomic<uint32_t> level_samples_{0};
   uint32_t last_level_ms_{0};
+  uint32_t last_level_sent_ms_{0};
+  float last_level_dbfs_{-120.0f};
+  bool always_listen_{false};
 };
 
 }  // namespace esphome::ocabra_recorder

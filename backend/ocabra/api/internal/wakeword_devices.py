@@ -4,14 +4,14 @@ Flujo: el usuario da de alta la placa (``POST /devices``), la instala desde el
 navegador con el firmware (``GET /devices/firmware/{board}``) más la partición
 NVS que devuelve ``POST /devices/{id}/install`` (WiFi + URL + token nuevo), y
 la placa se conecta sola a ``/devices/ws``. Desde ahí la interfaz la hace
-grabar tomas a un conjunto de muestras (``POST /devices/{id}/record``).
+grabar tomas (``POST /devices/{id}/capture``), que sube a un conjunto de
+muestras como las del navegador.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from ocabra.api._deps_auth import UserContext, require_role
-from ocabra.api.internal.wakeword import _manager, public_base
+from ocabra.api.internal.wakeword import public_base
 from ocabra.config import settings
 from ocabra.core import wakeword_devices as wd
 from ocabra.database import AsyncSessionLocal
@@ -55,10 +55,8 @@ class MonitorBody(BaseModel):
     on: bool
 
 
-class RecordBody(BaseModel):
-    set_id: uuid.UUID
-    ms: int = Field(default=2000, ge=200, le=wd.MAX_RECORD_MS)
-    speaker: str | None = Field(default=None, max_length=80)
+class CaptureBody(BaseModel):
+    ms: int = Field(default=2500, ge=200, le=wd.MAX_RECORD_MS)
 
 
 def _hub(request: Request) -> wd.DeviceHub:
@@ -331,44 +329,32 @@ async def monitor_device(
     return _device_dict(row, _hub(request))
 
 
-@router.post("/training/wakeword/devices/{device_id}/record", summary="Record a take on a board")
-async def record_on_device(
+@router.post("/training/wakeword/devices/{device_id}/capture", summary="Record audio on a board")
+async def capture_on_device(
     device_id: uuid.UUID,
-    body: RecordBody,
+    body: CaptureBody,
     request: Request,
     user: UserContext = Depends(require_role("model_manager")),
-) -> dict[str, Any]:
-    """Record ``ms`` milliseconds with the board's microphone and add the take
-    to a sample set, like an upload.
+) -> Response:
+    """Record ``ms`` milliseconds with the board's microphone.
+
+    Nothing is stored: the interface checks the take and uploads it to a
+    sample set like a browser recording (``POST /sample-sets/{id}/files``).
 
     Parameters:
-        set_id: The sample set that receives the take.
-        ms: Length (200 ms – 120 s; 2 s for a take of the wake word).
-        speaker: Optional name of who speaks.
+        ms: Length (200 ms – 120 s; about 2.5 s for a take of the wake word).
 
     Returns:
-        ``{added, rejected, set}`` as in ``POST /sample-sets/{id}/files``.
+        ``audio/wav`` (16 kHz, mono, 16 bits).
     """
     await _own_device(device_id, user)
-    manager = _manager(request)
-    await manager.get_sample_set(body.set_id)
     try:
         pcm = await _hub(request).record(device_id, body.ms)
     except Exception as exc:  # noqa: BLE001
         raise _err(exc) from exc
-    from ocabra.api.internal.wakeword import _set_dict
-    from ocabra.core.wakeword_manager import _mkdtemp
-
-    tmp = Path(await asyncio.to_thread(_mkdtemp, manager.root / "tmp"))
-    try:
-        name = f"placa-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}.wav"
-        path = tmp / name
-        await asyncio.to_thread(wd.pcm_to_wav, pcm, path)
-        result = await manager.add_files(body.set_id, [(name, path)], body.speaker)
-        result["set"] = _set_dict(await manager.get_sample_set(body.set_id))
-        return result
-    finally:
-        await asyncio.to_thread(shutil.rmtree, tmp, True)
+    return Response(
+        wd.wav_bytes(pcm), media_type="audio/wav", headers={"Cache-Control": "no-store"}
+    )
 
 
 @device_router.websocket("/training/wakeword/devices/ws")

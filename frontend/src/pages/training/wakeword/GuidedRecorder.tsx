@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react"
 import { AlertTriangle, CheckCircle2, Lightbulb, SkipForward } from "lucide-react"
-import type { WakewordSampleFile } from "@/types/wakeword"
+import type { WakewordDevice, WakewordSampleFile } from "@/types/wakeword"
+import { DeviceRecorder } from "./devices/DeviceRecorder"
 import { SampleRecorder } from "./SampleRecorder"
 import { GUIDED_PROMPTS, assessTake, countTakes, decodeTake, guidedFilename, promptFor, promptFromFilename, type TakeQuality } from "./recordingQuality"
 
@@ -21,10 +22,13 @@ export function GuidedRecorder({
   disabled,
   upload,
   check = checkTake,
+  device = null,
 }: {
   speaker: string
   files: WakewordSampleFile[]
   disabled?: boolean
+  /** Grabar con el micrófono de esta placa en vez del navegador. */
+  device?: WakewordDevice | null
   upload: (blob: Blob, filename: string) => Promise<void>
   check?: (blob: Blob) => Promise<TakeQuality | null>
 }) {
@@ -65,7 +69,11 @@ export function GuidedRecorder({
           <SkipForward size={11} /> Otra indicación
         </button>
       </div>
-      <SampleRecorder mode="take" disabled={disabled || !!pending} onRecorded={onRecorded} />
+      {device ? (
+        <DeviceRecorder device={device} mode="take" disabled={disabled || !!pending} onRecorded={onRecorded} />
+      ) : (
+        <SampleRecorder mode="take" disabled={disabled || !!pending} onRecorded={onRecorded} />
+      )}
       {pending && (
         <div className="space-y-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-200" role="alert">
           <p className="flex items-start gap-1.5"><AlertTriangle size={13} className="mt-0.5 shrink-0" /> Esta toma no se ha subido:</p>

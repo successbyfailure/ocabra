@@ -73,8 +73,98 @@ microphone:
     adc_type: external
 
 ocabra_recorder:
+  id: recorder
   board: esp32-s3-box-3
+  always_listen: true
   microphone:
     microphone: box_mic
   url: ${url}
   token: ${token}
+
+# ── Pantalla: logo de oCabra, estado de la conexión y vúmetro ────────────────
+output:
+  - platform: ledc
+    pin: GPIO47
+    id: backlight_output
+
+light:
+  - platform: monochromatic
+    id: backlight
+    output: backlight_output
+    restore_mode: ALWAYS_ON
+
+spi:
+  - id: spi_bus
+    clk_pin: 7
+    mosi_pin: 6
+
+image:
+  - file: logo.png
+    id: ocabra_logo
+    type: RGB565
+    transparency: alpha_channel
+    resize: 120x120
+
+font:
+  - file: "gfonts://Roboto@500"
+    id: font_status
+    size: 22
+  - file: "gfonts://Roboto@400"
+    id: font_small
+    size: 14
+
+color:
+  - id: c_bg
+    hex: "0b1220"
+  - id: c_text
+    hex: "e2e8f0"
+  - id: c_muted
+    hex: "64748b"
+  - id: c_ok
+    hex: "22c55e"
+  - id: c_warn
+    hex: "f59e0b"
+  - id: c_bad
+    hex: "ef4444"
+  - id: c_track
+    hex: "1e293b"
+
+display:
+  - platform: mipi_spi
+    id: box_lcd
+    model: S3BOX
+    invert_colors: false
+    data_rate: 40MHz
+    cs_pin: 5
+    dc_pin: 4
+    reset_pin:
+      number: 48
+      inverted: true
+    update_interval: 100ms
+    lambda: |-
+      const int w = it.get_width();
+      it.fill(id(c_bg));
+      it.image(w / 2, 14, id(ocabra_logo), ImageAlign::TOP_CENTER);
+
+      const uint8_t code = id(recorder).status_code();
+      Color dot = code == 3 ? id(c_ok) : code == 4 ? id(c_bad) : code == 2 ? id(c_warn) : id(c_bad);
+      const char *text = id(recorder).status_text();
+      int tx, ty, tw, th;
+      it.get_text_bounds(0, 0, text, id(font_status), TextAlign::TOP_LEFT, &tx, &ty, &tw, &th);
+      const int x0 = (w - (tw + 20)) / 2;
+      it.filled_circle(x0 + 6, 152 + th / 2, 6, dot);
+      it.print(x0 + 20, 152, id(font_status), id(c_text), TextAlign::TOP_LEFT, text);
+
+      // Vúmetro: -60 dBFS = vacío, 0 = lleno; verde, ámbar desde -18, rojo desde -6.
+      const int bx = 24, by = 196, bw = w - 48, bh = 18;
+      it.filled_rectangle(bx, by, bw, bh, id(c_track));
+      float db = id(recorder).level_dbfs();
+      float frac = (db + 60.0f) / 60.0f;
+      if (frac < 0) frac = 0;
+      if (frac > 1) frac = 1;
+      const int fill = (int) (bw * frac);
+      Color bar = db > -6 ? id(c_bad) : db > -18 ? id(c_warn) : id(c_ok);
+      if (fill > 0)
+        it.filled_rectangle(bx, by, fill, bh, bar);
+      it.print(w / 2, 222, id(font_small), id(c_muted), TextAlign::TOP_CENTER,
+               code == 4 ? "Habla hacia la placa" : "Micrófono");

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import uuid
 import wave
@@ -137,8 +138,7 @@ async def test_nivel_del_microfono():
     await task
 
 
-def test_pcm_a_wav(tmp_path):
-    path = tmp_path / "toma.wav"
-    wd.pcm_to_wav(b"\x00\x00" * 16000, path)
-    with wave.open(str(path)) as handle:
+def test_pcm_a_wav():
+    data = wd.wav_bytes(b"\x00\x00" * 16000)
+    with wave.open(io.BytesIO(data)) as handle:
         assert handle.getframerate() == 16000 and handle.getnframes() == 16000

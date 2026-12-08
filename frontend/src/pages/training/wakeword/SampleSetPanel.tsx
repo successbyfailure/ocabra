@@ -3,9 +3,11 @@ import { Loader2, Plus, Trash2, Upload, Users } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { ConfirmDialog } from "@/components/common/ConfirmDialog"
-import type { WakewordSampleFile, WakewordSampleKind, WakewordSampleSet } from "@/types/wakeword"
+import type { WakewordDevice, WakewordSampleFile, WakewordSampleKind, WakewordSampleSet } from "@/types/wakeword"
 import { ConfirmAction } from "../common/ConfirmAction"
 import { GuidedRecorder } from "./GuidedRecorder"
+import { DeviceRecorder } from "./devices/DeviceRecorder"
+import { MicSourcePicker } from "./devices/MicSourcePicker"
 import { InlineName } from "./InlineName"
 import { SampleRecorder } from "./SampleRecorder"
 
@@ -45,6 +47,7 @@ export function SampleSetEditor({
   const [files, setFiles] = useState<WakewordSampleFile[]>([])
   const [uploading, setUploading] = useState(false)
   const [dragging, setDragging] = useState(false)
+  const [device, setDevice] = useState<WakewordDevice | null>(null)
 
   const loadFiles = useCallback(async () => {
     try {
@@ -103,8 +106,12 @@ export function SampleSetEditor({
         )}
       </div>
 
+      <MicSourcePicker value={device} onChange={setDevice} />
+
       {kind === "positive" ? (
-        <GuidedRecorder speaker={speaker} files={files} disabled={uploading} upload={(blob, filename) => upload([blob], filename)} />
+        <GuidedRecorder speaker={speaker} files={files} disabled={uploading} device={device} upload={(blob, filename) => upload([blob], filename)} />
+      ) : device ? (
+        <DeviceRecorder key={device.id} device={device} mode="long" disabled={uploading} onRecorded={(blob, filename) => upload([blob], filename)} />
       ) : (
         <SampleRecorder mode="long" disabled={uploading} onRecorded={(blob, filename) => upload([blob], filename)} />
       )}

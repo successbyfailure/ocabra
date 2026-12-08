@@ -259,3 +259,30 @@ export interface WakewordJobCreate {
   config: WakewordConfig
   gpu: number | null
 }
+
+/** Placa con firmware grabadora que oCabra sabe instalar. */
+export interface WakewordBoard {
+  id: string
+  label: string
+  chip: string
+  /** El usuario indica los pines del micrófono (INMP441 suelto). */
+  pins: boolean
+  /** Hay firmware compilado en este servidor. */
+  available: boolean
+  version: string | null
+}
+
+/** Una placa grabadora del usuario. */
+export interface WakewordDevice {
+  id: string
+  name: string
+  board: string
+  boardLabel: string
+  mac: string | null
+  firmware: string | null
+  lastSeenAt: string | null
+  online: boolean
+  monitor: boolean
+  recording: boolean
+  levelDbfs: number | null
+}
