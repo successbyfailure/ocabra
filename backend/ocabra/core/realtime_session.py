@@ -1085,6 +1085,8 @@ class RealtimeSession:
         if ok:
             self._tts_failed.clear()
             self._tts_ready.set()
+            # A new voice (session.update voice/tts_model): its waiting sounds.
+            spawn(self._prepare_waiting_sounds(), name="realtime-waiting-sounds")
         else:
             self._tts_failed.set()
         return ok
@@ -1435,6 +1437,19 @@ class RealtimeSession:
             self.thinking_sound = _thinking_sound(session_cfg["thinking_sound"])
         if "answer_cue" in session_cfg:
             self.answer_cue = _answer_cue(session_cfg["answer_cue"])
+        if self._tts_ready.is_set() and any(
+            key in session_cfg
+            for key in (
+                "thinking_audio",
+                "thinking_phrases",
+                "thinking_phrase",
+                "thinking_sound",
+                "answer_cue",
+                "voice",
+                "tts_model",
+            )
+        ):
+            spawn(self._prepare_waiting_sounds(), name="realtime-waiting-sounds")
 
         # STT model / language / prompt from input_audio_transcription (OpenAI standard)
         iat = session_cfg.get("input_audio_transcription")
@@ -2505,6 +2520,7 @@ class RealtimeSession:
                     f"http://127.0.0.1:{worker.port}/synthesize",
                     json={"input": "Hola.", "voice": self.voice, "response_format": "wav"},
                 )
+            await self._prepare_waiting_sounds()
 
         async def stt() -> None:
             if not stt_needed or not self.stt_model_id:
@@ -3318,6 +3334,28 @@ class RealtimeSession:
             )
             self._filler_cache[key] = encoder.feed(pcm) if pcm else b""
         return self._filler_cache[key]
+
+    async def _prepare_waiting_sounds(self) -> None:
+        """Synthesize/generate the waiting sounds before they are needed.
+
+        Done on the fly they took about as long as a short think (the first
+        phrase synthesis plus generating the music): by the time they were
+        ready the answer had started and nothing played (2026-12-08). Called
+        once the TTS is warm and again when the session changes them.
+        """
+        if self.thinking_audio != "on" or "audio" not in self.modalities:
+            return
+        try:
+            for phrase in self.thinking_phrases:
+                await self._filler_audio(phrase)
+            if self.thinking_sound != "none":
+                await self._thinking_loop_audio(self.thinking_sound)
+            if self.answer_cue != "none":
+                from ocabra.core.realtime_thinking_sounds import answer_cue_pcm16
+
+                await asyncio.to_thread(answer_cue_pcm16, self.answer_cue, self.output_audio_rate)
+        except Exception as exc:  # noqa: BLE001 - it would just be done later
+            logger.info("realtime_waiting_sounds_prepare_failed", error=str(exc)[:200])
 
     async def _thinking_filler(
         self,

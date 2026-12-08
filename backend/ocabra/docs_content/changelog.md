@@ -16,6 +16,14 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.22 — 2026-12-08
+
+- **Realtime: los sonidos de espera se preparan por adelantado.** Las frases
+  se sintetizaban y la música se generaba al empezar a pensar. Eso tardaba
+  casi lo que dura un razonamiento corto, así que el relleno solía no sonar.
+  Ahora se preparan al abrir la sesión y cada vez que cambian la voz o los
+  sonidos, y suenan al primer segundo de espera.
+
 ## 0.186.21 — 2026-12-08
 
 - **Realtime: varias frases de espera, con intervalo y señal de respuesta.**
