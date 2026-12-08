@@ -35,6 +35,7 @@ land in ``request_stats`` for the historical trail.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import uuid
 from collections.abc import Awaitable, Callable
@@ -44,6 +45,13 @@ from datetime import UTC, datetime, timedelta
 import structlog
 
 from ocabra.config import settings
+
+# The Realtime session a piece of work runs for (its response task). Routers
+# resolved inside it — the hops of an agent used as the session's model, and
+# their subagents — must not veto the worker this same session holds.
+current_session_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "ocabra_realtime_session_id", default=None
+)
 
 logger = structlog.get_logger(__name__)
 

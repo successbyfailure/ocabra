@@ -16,6 +16,16 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.23 — 2026-12-08
+
+- **Realtime con un agente sobre un router: respuestas de 50-77 s
+  arregladas.** La sesión de voz retiene el modelo que usa, por ejemplo
+  ornith. El router se lo saltaba en cada paso del agente y de sus
+  subagentes, porque estaba «retenido por una sesión», sin ver que era la
+  misma. Entonces intentaba cargar otro modelo al lado, no cabía y, tras
+  ~24 s, la herramienta fallaba con 409. Ahora los pasos de una respuesta
+  realtime no vetan el modelo de su propia sesión.
+
 ## 0.186.22 — 2026-12-08
 
 - **Realtime: los sonidos de espera se preparan por adelantado.** Las frases

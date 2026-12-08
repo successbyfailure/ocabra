@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import io
 import json
 import math
@@ -2091,9 +2092,19 @@ class RealtimeSession:
         await self._cancel_current_response()
 
         self._cancel_event = asyncio.Event()
+        # The response runs as this session (current_session_id): routers
+        # resolved inside it — an agent's hops and subagents — do not veto
+        # the worker the session itself holds. They did, and every hop of
+        # agent/glados-mks on recomendado-sota tried to cold-load another
+        # model next to ornith and failed with 409 (2026-12-08, 50-77 s turns).
+        from ocabra.core.session_registry import current_session_id
+
+        context = contextvars.copy_context()
+        context.run(current_session_id.set, self._session_id)
         self._response_task = asyncio.create_task(
             self._run_pipeline(instructions_override, response_overrides),
             name="realtime-pipeline",
+            context=context,
         )
 
     async def _run_pipeline(

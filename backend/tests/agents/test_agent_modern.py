@@ -7,7 +7,7 @@ import json
 import uuid
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -680,3 +680,61 @@ async def test_the_parent_lets_go_of_its_model_while_a_subagent_runs():
     assert held == [False]  # released while the child ran
     assert result.openai_response["choices"][0]["message"]["content"] == "hecho"
     assert lease_state["held"] is False  # and released at the end
+
+
+# ── Agente como modelo de una sesión Realtime + router (08/12) ─
+
+
+@pytest.mark.asyncio
+async def test_router_inside_a_realtime_session_does_not_veto_the_session_own_worker():
+    """agent/glados-mks on recomendado-sota in a voice session: every hop
+    vetoed ornith (held by that same session), tried to load another model
+    next to it and got 409 (50-77 s turns)."""
+    from ocabra.core.inference.resolution import resolve_profile
+    from ocabra.core.session_registry import current_session_id
+
+    router_profile = SimpleNamespace(
+        profile_id="recomendado-sota", base_model_id=None, enabled=True, routing_targets=["a"]
+    )
+    registry = SimpleNamespace(
+        engine_suffixed_name=AsyncMock(return_value=None),
+        resolve_alias=AsyncMock(return_value=None),
+        get=AsyncMock(return_value=router_profile),
+    )
+    seen = {}
+
+    class _Stop(Exception):
+        pass
+
+    async def pick(profile, **kwargs):
+        seen.update(kwargs)
+        raise _Stop
+
+    resolver = SimpleNamespace(is_router=lambda p: True, pick=pick)
+    token = current_session_id.set("sess_voice")
+    try:
+        with pytest.raises(_Stop):
+            await resolve_profile(
+                "recomendado-sota", MagicMock(), registry, router_resolver=resolver
+            )
+    finally:
+        current_session_id.reset(token)
+    assert seen["exclude_session_id"] == "sess_voice"
+
+
+@pytest.mark.asyncio
+async def test_realtime_response_runs_as_its_session():
+    from ocabra.core.session_registry import current_session_id
+    from tests.test_realtime_session_routing import _make_session
+
+    session = _make_session(audio_input_capable=False)
+    seen = []
+
+    async def pipeline(*args, **kwargs):
+        seen.append(current_session_id.get())
+
+    session._run_pipeline = pipeline  # noqa: SLF001
+    await session._generate_response()  # noqa: SLF001
+    await session._response_task  # noqa: SLF001
+    assert seen == [session._session_id]  # noqa: SLF001
+    assert current_session_id.get() is None  # not leaked to the caller

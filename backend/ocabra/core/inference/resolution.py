@@ -346,11 +346,16 @@ async def resolve_profile(
             from ocabra.core.router_resolver import NoRoutableTargetError
 
             try:
+                from ocabra.core.session_registry import current_session_id
+
                 resolved = await router_resolver.pick(
                     profile,
                     request_body=request_body,
                     required_capability=required_capability,
                     exclude_targets=getattr(request_state, "router_excluded_targets", None),
+                    # Inside a Realtime session (an agent as its model): the
+                    # worker the session holds is not vetoed for itself.
+                    exclude_session_id=current_session_id.get(),
                 )
             except NoRoutableTargetError as exc:
                 raise router_pick_error(exc) from exc
