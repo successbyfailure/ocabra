@@ -287,3 +287,122 @@ async def test_the_proactive_eviction_spares_models_that_can_shrink_live(monkeyp
 
     await mm.evict_for_whisper(whisper.model_id)
     mm.unload.assert_awaited_once_with(qwen.model_id, reason="pressure")
+
+
+# ── Una GPU con algo que no se puede desalojar (08/12) ─────────
+
+
+def _gpu(index, used, processes):
+    from ocabra.core.gpu_manager import GPUProcessInfo, GPUState
+
+    return GPUState(
+        index=index,
+        name="RTX 3090",
+        total_vram_mb=24576,
+        free_vram_mb=24576 - used,
+        used_vram_mb=used,
+        utilization_pct=0,
+        temperature_c=40,
+        power_draw_w=100,
+        power_limit_w=350,
+        processes=[
+            GPUProcessInfo(pid=p, process_name=None, process_type="C", used_vram_mb=mb)
+            for p, mb in processes
+        ],
+    )
+
+
+def _resident(model_id, *, policy, pin_permanent, pid, vram, gpus=(1,)):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        model_id=model_id,
+        status=SimpleNamespace(value="loaded"),
+        load_policy=SimpleNamespace(value=policy),
+        pin_permanent=pin_permanent,
+        current_gpu=list(gpus),
+        vram_used_mb=vram,
+        worker_info=SimpleNamespace(pid=pid),
+    )
+
+
+_ORNITH_NORMAL_PROBE = {
+    "used_mb": {"1": 23570},
+    "limit_mb": {"1": 23601},
+    "kv_mb_per_1k": {"1": 13.64},
+}
+
+
+def _ornith_overrides():
+    return {"llama_cpp": {"ctx_size": 229376}, "_runtime": {"capacity_vram_mb": 23570}}
+
+
+def _manager(*states):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        _states={s.model_id: s for s in states},
+        _is_reserved_by_realtime_session=lambda model_id: False,
+    )
+
+
+def test_one_gpu_preset_starts_smaller_next_to_a_hard_pinned_whisper():
+    """ornith-1.5:35b «normal» fills an empty 3090; with whisper hard-pinned on
+    that card every load answered 409 «need 23570 MB, only 21808 MB available
+    after eviction». It starts below its maximum instead, sized by what cannot
+    be evicted, and the on-demand whisper next to it still counts as room."""
+    from ocabra.core.runtime_coordinator import _apply_resident_reserve
+
+    pinned = _resident("whisper/turbo", policy="pin", pin_permanent=True, pid=11, vram=2700)
+    on_demand = _resident(
+        "whisper/latam", policy="on_demand", pin_permanent=False, pid=12, vram=3600
+    )
+    gpu1 = _gpu(1, 4583, [(11, 2346), (12, 2208)])
+    overrides = _ornith_overrides()
+    _apply_resident_reserve(
+        overrides,
+        {"context_probe": {"normal": _ORNITH_NORMAL_PROBE}},
+        "normal",
+        (1,),
+        model_manager=_manager(pinned, on_demand),
+        gpu_states=[gpu1],
+        required_tokens=8000,
+    )
+    launch = overrides["llama_cpp"]["launch_ctx_size"]
+    assert 32768 <= launch < 229376 and launch % 4096 == 0
+    assert overrides["_runtime"]["launch_context"] == launch
+    # What admission now asks for fits next to the pinned whisper.
+    assert overrides["_runtime"]["capacity_vram_mb"] <= 24576 - 2375 - 512
+
+
+def test_one_gpu_preset_untouched_when_everything_can_be_evicted_or_request_is_bigger():
+    from ocabra.core.runtime_coordinator import _apply_resident_reserve
+
+    on_demand = _resident(
+        "whisper/latam", policy="on_demand", pin_permanent=False, pid=12, vram=3600
+    )
+    policy = {"context_probe": {"normal": _ORNITH_NORMAL_PROBE}}
+    overrides = _ornith_overrides()
+    _apply_resident_reserve(
+        overrides,
+        policy,
+        "normal",
+        (1,),
+        model_manager=_manager(on_demand),
+        gpu_states=[_gpu(1, 2208, [(12, 2208)])],
+        required_tokens=8000,
+    )
+    assert "launch_ctx_size" not in overrides["llama_cpp"]
+
+    pinned = _resident("whisper/turbo", policy="pin", pin_permanent=True, pid=11, vram=2700)
+    overrides = _ornith_overrides()
+    _apply_resident_reserve(
+        overrides,
+        policy,
+        "normal",
+        (1,),
+        model_manager=_manager(pinned),
+        gpu_states=[_gpu(1, 2346, [(11, 2346)])],
+        required_tokens=200_000,  # does not fit the smaller start: fail as before
+    )
+    assert "launch_ctx_size" not in overrides["llama_cpp"]

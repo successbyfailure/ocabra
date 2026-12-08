@@ -620,8 +620,7 @@ def _vision_capable(
     capable = [
         item
         for item in candidates
-        if (_vision_context(policy, item.preset_key) or item.effective_context)
-        >= required_tokens
+        if (_vision_context(policy, item.preset_key) or item.effective_context) >= required_tokens
     ]
     if capable and len(capable) < len(candidates):
         logger.info(
@@ -711,6 +710,113 @@ def _apply_multi_gpu_reserve(overrides: dict, policy: dict, preset_key: str, gpu
     # otherwise every load would evict whatever the reserve is for.
     runtime["capacity_vram_by_gpu_mb"] = at_launch
     runtime["capacity_vram_mb"] = sum(at_launch.values())
+
+
+def _unmovable_mb_on_gpu(model_manager: Any, gpu: int, gpu_states: list[Any]) -> int:
+    """MB on ``gpu`` that a load's eviction cannot give back: other processes
+    (a training job, a desktop) and hard-pinned or Realtime-held workers.
+
+    Physical figures per process where the GPU poll has them (the tracked
+    ``vram_used_mb`` of a whisper read 3600 MB for 2208 real); the tracked one
+    otherwise, split evenly across a worker's GPUs.
+    """
+    from ocabra.core.vram_arbiter import is_hard_pin
+
+    gpu_state = next((g for g in gpu_states if int(getattr(g, "index", -1)) == gpu), None)
+    if gpu_state is None:
+        return 0
+    used = int(getattr(gpu_state, "used_vram_mb", 0) or 0)
+    by_pid = {
+        int(getattr(p, "pid", 0) or 0): int(getattr(p, "used_vram_mb", 0) or 0)
+        for p in (getattr(gpu_state, "processes", None) or [])
+    }
+    held_by_session = getattr(model_manager, "_is_reserved_by_realtime_session", None)
+    evictable = 0
+    for state in (getattr(model_manager, "_states", None) or {}).values():
+        status = getattr(getattr(state, "status", None), "value", getattr(state, "status", None))
+        gpus = [int(g) for g in (getattr(state, "current_gpu", None) or [])]
+        if str(status) != "loaded" or gpu not in gpus or is_hard_pin(state):
+            continue
+        if callable(held_by_session) and held_by_session(state.model_id):
+            continue
+        pid = getattr(getattr(state, "worker_info", None), "pid", None)
+        if pid and int(pid) in by_pid:
+            evictable += by_pid[int(pid)]
+        else:
+            evictable += int(getattr(state, "vram_used_mb", 0) or 0) // max(1, len(gpus))
+    return max(0, used - evictable)
+
+
+def _apply_resident_reserve(
+    overrides: dict,
+    policy: dict,
+    preset_key: str,
+    gpus,
+    *,
+    model_manager: Any,
+    gpu_states: list[Any],
+    required_tokens: int,
+) -> None:
+    """Start a probed one-GPU preset below its maximum when what stays on its
+    card leaves no room for the maximum.
+
+    ornith-1.5:35b's "normal" fills an empty 3090 (229k context, 23.5 GB).
+    When a hard-pinned whisper ended up on that card (the 3060 was busy with a
+    wake-word training), every load answered 409 «need 23570 MB, only 21808 MB
+    available after eviction» (2026-12-08). Two-GPU presets already start
+    smaller to keep a reserve (``_apply_multi_gpu_reserve``); this does the
+    same for one GPU, sized by what cannot be evicted right now, and the
+    worker grows in place later if the room comes back. Only when the
+    starting context still holds the request; otherwise nothing changes and
+    the load fails as before.
+
+    Called after the worker key is computed: the starting context depends on
+    the card at this moment and must not make a new worker out of the same
+    preset.
+    """
+    gpus = tuple(gpus or ())
+    if len(gpus) != 1:
+        return
+    section = overrides.get("llama_cpp")
+    runtime = overrides.get("_runtime")
+    probes = policy.get("context_probe") if isinstance(policy, dict) else None
+    probe = probes.get(preset_key) if isinstance(probes, dict) else None
+    if (
+        not isinstance(section, dict)
+        or not isinstance(runtime, dict)
+        or not isinstance(probe, dict)
+        or section.get("launch_ctx_size")
+    ):
+        return
+    gpu = int(gpus[0])
+    held = _unmovable_mb_on_gpu(model_manager, gpu, gpu_states)
+    if held <= 0:
+        return
+    try:
+        max_context = int(section.get("ctx_size") or 0)
+    except (TypeError, ValueError):
+        return
+    plan = multi_gpu_launch_context(max_context, probe, {gpu: held}) if max_context else None
+    if plan is None:
+        return
+    launch, at_launch = plan
+    if required_tokens and launch < int(required_tokens):
+        return
+    section["launch_ctx_size"] = launch
+    runtime["launch_context"] = launch
+    runtime["context_probe_used_mb"] = {
+        str(g): int(mb) for g, mb in (probe.get("used_mb") or {}).items()
+    }
+    runtime["capacity_vram_by_gpu_mb"] = at_launch
+    runtime["capacity_vram_mb"] = sum(at_launch.values())
+    logger.info(
+        "runtime_plan_resident_reserve",
+        preset_key=preset_key,
+        gpu_index=gpu,
+        unmovable_mb=held,
+        max_context=max_context,
+        launch_context=launch,
+    )
 
 
 async def plan_profile_runtime(
@@ -955,9 +1061,7 @@ async def plan_profile_runtime(
         candidate_overrides = dict(profile.load_overrides or {})
         _apply_llama_cpp_preset_placement(candidate_overrides, state, candidate, gpu_states)
         candidate_placement = preset_placement(candidate_preset)
-        _apply_preset_placement_options(
-            candidate_overrides, state, candidate, candidate_placement
-        )
+        _apply_preset_placement_options(candidate_overrides, state, candidate, candidate_placement)
         unified_pool = False
         if is_llama_cpp_family(getattr(state, "backend_type", "")):
             section = candidate_overrides.get("llama_cpp")
@@ -1048,6 +1152,17 @@ async def plan_profile_runtime(
         )
         overrides["_runtime"]["default_load_overrides"] = default_overrides
     worker_key = compute_worker_key(profile.base_model_id, overrides)
+    loaded_state = getattr(model_manager, "_states", {}).get(worker_key)
+    if getattr(getattr(loaded_state, "status", None), "value", None) != "loaded":
+        _apply_resident_reserve(
+            overrides,
+            policy,
+            chosen.preset_key,
+            chosen.gpu_indices,
+            model_manager=model_manager,
+            gpu_states=gpu_states,
+            required_tokens=required_tokens,
+        )
     preferred_gpu = chosen.gpu_indices[0] if len(chosen.gpu_indices) == 1 else None
     # load_policy lives on the base model (ModelConfig), not per-preset
     # (2026-10-30 — presets used to carry their own load_policy, which

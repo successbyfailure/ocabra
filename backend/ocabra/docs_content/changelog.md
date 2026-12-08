@@ -16,6 +16,23 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.11 — 2026-12-08
+
+- **Sesiones Realtime que acababan en `409 insufficient_vram` («need … MB,
+  only … MB available after eviction»).** Al abrir la sesión, la carga del
+  modelo de transcripción podía desalojar el LLM de esa misma sesión para
+  hacerse sitio, y después el LLM ya no cabía junto al whisper que la sesión
+  retenía. Ahora la sesión protege su LLM desde el principio. Si el
+  transcriptor elegido por un router (`recomendado-stt`) no cabe, prueba el
+  siguiente destino del router, por ejemplo el whisper en CPU, en vez de
+  quedarse sin transcripción.
+- **Modelos de llama.cpp de una sola GPU que no cargaban junto a algo que no
+  se puede desalojar** (un whisper fijado, el modelo de una sesión Realtime,
+  un trabajo de entrenamiento). Antes la carga fallaba con 409 aunque solo
+  faltaran 1-2 GB. Ahora el modelo arranca con el contexto que cabe y crece
+  después si hace falta y hay sitio. Si la petición necesita más contexto
+  del que cabe, falla como antes.
+
 ## 0.186.10 — 2026-12-08
 
 - **Palabras de activación:** el entrenamiento ya arranca en una GPU de 12 GB

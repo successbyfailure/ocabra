@@ -144,3 +144,76 @@ async def test_no_injected_profile_registry_skips_resolution(
     await session._resolve_stt_tts_defaults()  # noqa: SLF001
 
     assert session.stt_model_id == "some-literal-id"
+
+
+# ── STT sin sitio junto al LLM de la sesión (08/12) ───────────
+
+
+@pytest.mark.asyncio
+async def test_stt_from_a_router_falls_back_to_the_next_target_when_it_does_not_load(monkeypatch):
+    """Glados-box3, 2026-12-08: ``recomendado-stt`` picked whisper-latam (GPU),
+    which only fit by evicting the session's own LLM. With the LLM held by the
+    session that load fails; the session must try the router's next target
+    (the CPU whisper.cpp) instead of ending without STT."""
+    profiles = {
+        "recomendado-stt": _profile("recomendado-stt", None),
+        "latam": _profile("latam", "whisper/latam"),
+        "cpu": _profile("cpu", "whisper_cpp/turbo-cpu"),
+    }
+    registry = _registry(profiles)
+    registry.list_by_model = AsyncMock(
+        side_effect=lambda base: [p for p in profiles.values() if p.base_model_id == base]
+    )
+    router = MagicMock()
+    router.is_router = MagicMock(side_effect=lambda p: p.base_model_id is None)
+    picks = []
+
+    async def pick(profile, **kwargs):
+        picks.append(set(kwargs.get("exclude_targets") or ()))
+        excluded = kwargs.get("exclude_targets") or set()
+        target = "cpu" if "latam" in excluded else "latam"
+        return SimpleNamespace(target_profile_id=target)
+
+    router.pick = AsyncMock(side_effect=pick)
+    session = _make_session(
+        monkeypatch=monkeypatch,
+        default_stt="recomendado-stt",
+        profile_registry=registry,
+        router_resolver=router,
+    )
+    await session._resolve_stt_tts_defaults()  # noqa: SLF001
+    assert session.stt_model_id == "whisper/latam"
+
+    loads = []
+
+    async def load_model(role, model_id, **kwargs):
+        loads.append((model_id, kwargs.get("report", True)))
+        return model_id == "whisper_cpp/turbo-cpu"
+
+    session._load_model_with_progress = load_model  # noqa: SLF001
+    session._register_workers = AsyncMock()  # noqa: SLF001
+
+    assert await session._load_stt() is True  # noqa: SLF001
+    assert session.stt_model_id == "whisper_cpp/turbo-cpu"
+    assert loads[0] == ("whisper/latam", False)  # the failure is not sent to the client
+    assert picks[-1] == {"latam"}
+    session._register_workers.assert_awaited()  # noqa: SLF001 - holds the new STT
+
+
+@pytest.mark.asyncio
+async def test_run_holds_the_llm_before_choosing_and_loading_the_stt(monkeypatch):
+    session = _make_session(monkeypatch=monkeypatch, default_stt="whisper/x")
+    order = []
+
+    async def register(*, only_llm=False):
+        order.append(("register", only_llm))
+
+    async def resolve():
+        order.append(("resolve_stt", None))
+        raise RuntimeError("stop here")
+
+    session._register_workers = register  # noqa: SLF001
+    session._resolve_stt_tts_defaults = resolve  # noqa: SLF001
+    with pytest.raises(RuntimeError, match="stop here"):
+        await session.run()
+    assert order[:2] == [("register", True), ("resolve_stt", None)]

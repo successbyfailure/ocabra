@@ -498,17 +498,28 @@ class RealtimeSession:
         """
         self._session_registry = registry
 
-    async def _register_workers(self) -> None:
+    async def _register_workers(self, *, only_llm: bool = False) -> None:
         """Notify the SessionRegistry which workers this session pins.
 
         Best-effort — a failure here must never break the WebSocket. The
         workers list depends on the routing decisions made during ``run``
         so we call this once STT/LLM/TTS ids are known.
+
+        ``only_llm``: the early registration at the start of ``run``, before
+        the STT is chosen and loaded. Without it the STT's cold load could
+        evict this very session's LLM to make room (2026-12-08, Glados-box3:
+        whisper-latam evicted ornith-1.5:35b, which then could not come back
+        next to the whisper the session was holding: 409 insufficient_vram).
         """
         if self._session_registry is None:
             return
         workers: list[str] = []
-        for worker_id in (self.stt_model_id, self.llm_worker_key, self.tts_model_id):
+        roles = (
+            (self.llm_worker_key,)
+            if only_llm
+            else (self.stt_model_id, self.llm_worker_key, self.tts_model_id)
+        )
+        for worker_id in roles:
             if worker_id and worker_id not in workers:
                 workers.append(worker_id)
         if not workers:
@@ -692,6 +703,7 @@ class RealtimeSession:
         from ocabra.api.openai.realtime import resolve_realtime_model_id
 
         if self.stt_model_id:
+            self._stt_requested = self.stt_model_id
             resolved = await resolve_realtime_model_id(
                 self.stt_model_id,
                 profile_registry=self._profile_registry,
@@ -808,6 +820,10 @@ class RealtimeSession:
                 await self._unregister_workers()
             return
 
+        # Hold the LLM first: choosing and loading the STT/TTS below must not
+        # evict the model this session is about to talk to.
+        await self._register_workers(only_llm=True)
+
         # Resolve the configured STT/TTS defaults (profile id, router profile
         # id, or literal model id) before anything below reads them.
         await self._resolve_stt_tts_defaults()
@@ -828,7 +844,7 @@ class RealtimeSession:
         # Phase 1: Load STT synchronously only when it's on the critical
         # path (classic Whisper -> text -> LLM flow).
         if stt_needed and not will_use_native:
-            await self._load_model_with_progress("stt", self.stt_model_id)
+            await self._load_stt()
 
         # Phase 2: Session is usable — send created, client can start talking
         await self._send_session_created()
@@ -876,8 +892,12 @@ class RealtimeSession:
         load_overrides: dict | None = None,
         preferred_gpu: int | None = None,
         load_policy: str | None = None,
+        report: bool = True,
     ) -> bool:
         """Load a single model, sending progress events. Returns True if ready.
+
+        ``report=False``: a failure is not sent to the client (the caller
+        has another model to try).
 
         Safe to call concurrently for the same model — model_manager.load()
         holds a per-model lock so the second caller waits for the first.
@@ -927,10 +947,52 @@ class RealtimeSession:
             return True
         except Exception as exc:
             logger.warning("realtime_auto_load_failed", model_id=key, role=role, error=str(exc))
-            await self._send_error(
-                f"Failed to load {role} model '{model_id}': {exc}", "model_load_error"
-            )
+            if report:
+                await self._send_error(
+                    f"Failed to load {role} model '{model_id}': {exc}", "model_load_error"
+                )
             return False
+
+    async def _load_stt(self) -> bool:
+        """Load the session's STT; when it was picked by a router and does not
+        load (no room next to what this session holds), try the router's next
+        target — the CPU whisper.cpp in ``recomendado-stt`` — before giving up.
+        """
+        requested = getattr(self, "_stt_requested", None)
+        router = None
+        if requested and requested != self.stt_model_id and self._router_resolver is not None:
+            profile = (
+                await self._profile_registry.get(requested)
+                if self._profile_registry is not None
+                else None
+            )
+            if profile is not None and self._router_resolver.is_router(profile):
+                router = profile
+        if router is None:
+            return await self._load_model_with_progress("stt", self.stt_model_id)
+        tried: set[str] = set()
+        for _ in range(4):
+            if await self._load_model_with_progress("stt", self.stt_model_id, report=False):
+                return True
+            failed = self.stt_model_id
+            tried.update(p.profile_id for p in await self._profile_registry.list_by_model(failed))
+            try:
+                picked = await self._router_resolver.pick(
+                    router, exclude_session_id=self._session_id, exclude_targets=tried
+                )
+            except Exception as exc:  # noqa: BLE001 - nothing else to try
+                logger.info("realtime_stt_no_fallback", router=requested, error=str(exc))
+                break
+            target = await self._profile_registry.get(picked.target_profile_id)
+            next_id = getattr(target, "base_model_id", None)
+            if not next_id or next_id == failed or picked.target_profile_id in tried:
+                break
+            logger.info(
+                "realtime_stt_fallback", router=requested, failed=failed, next_model=next_id
+            )
+            self.stt_model_id = next_id
+            await self._register_workers()
+        return await self._load_model_with_progress("stt", self.stt_model_id)
 
     async def _load_remaining_models(self, include_stt: bool = False) -> None:
         """Background task: load LLM, TTS, optionally STT after session starts."""
@@ -956,7 +1018,7 @@ class RealtimeSession:
                 self._tts_ready.set()
 
         async def _load_stt():
-            await self._load_model_with_progress("stt", self.stt_model_id)
+            await self._load_stt()
 
         coros = [_load_llm(), _load_tts()]
         if include_stt and self.stt_model_id:
