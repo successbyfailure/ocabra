@@ -14,6 +14,7 @@ import pytest
 from ocabra.agents import trace as trace_mod
 from ocabra.agents.executor import (
     AgentExecutor,
+    AgentExecutorResult,
     ChatStreamAccumulator,
     WorkerInvoker,
 )
@@ -625,3 +626,57 @@ def test_a_group_granting_every_model_grants_every_agent():
     assert _is_accessible(makers, all_models)
     assert not _is_accessible(makers, other)
     assert _is_accessible(None, other)  # public agent
+
+
+@pytest.mark.asyncio
+async def test_the_parent_lets_go_of_its_model_while_a_subagent_runs():
+    """Parent on ornith (via a router) delegating to a gemma4 subagent: the
+    child's load waited for ornith to drain while the parent held it waiting
+    for the child (2026-12-08, 5 min hang)."""
+    import contextlib
+
+    held: list[bool] = []
+    lease_state = {"held": False}
+
+    class LeasedWorker(FakeWorker):
+        def acquire_run_lease(self):
+            @contextlib.asynccontextmanager
+            async def lease():
+                lease_state["held"] = True
+                try:
+                    yield
+                finally:
+                    lease_state["held"] = False
+
+            return lease()
+
+    worker = LeasedWorker(
+        [
+            _assistant_response(
+                tool_calls=[
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "delegate_child",
+                            "arguments": json.dumps({"task": "t"}),
+                        },
+                    }
+                ],
+                finish="tool_calls",
+            ),
+            _assistant_response(content="hecho"),
+        ]
+    )
+
+    async def runner(*args):
+        held.append(lease_state["held"])
+        return AgentExecutorResult(openai_response=_assistant_response(content="hijo"), hops_used=0)
+
+    executor = AgentExecutor(_registry(), subagent_runner=runner)
+    result = await executor.run(
+        _agent(subagents=["child"]), [{"role": "user", "content": "x"}], {}, _user(), worker
+    )
+    assert held == [False]  # released while the child ran
+    assert result.openai_response["choices"][0]["message"]["content"] == "hecho"
+    assert lease_state["held"] is False  # and released at the end

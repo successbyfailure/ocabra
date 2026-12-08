@@ -16,6 +16,19 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.19 — 2026-12-08
+
+- **Agentes sobre un router.** Un agente puede usar un router
+  (`recomendado-sota`, por ejemplo) como modelo: en cada paso, el router
+  elige destino con las herramientas del paso a la vista. En el editor de
+  agentes, los routers aparecen en el desplegable del modelo base.
+- **Agentes que delegan en subagentes de otro modelo ya no se cuelgan.** El
+  agente padre retenía su modelo mientras esperaba al subagente. Si el modelo
+  del subagente necesitaba la misma GPU, su carga esperaba a que el del
+  padre quedara libre, y el padre esperaba al subagente: la petición se
+  quedaba colgada hasta ~5 min y fallaba. Ahora el padre suelta su modelo
+  mientras espera y, si hace falta, lo recarga en el paso siguiente.
+
 ## 0.186.18 — 2026-12-08
 
 - **Agentes y el grupo «all».** Una clave de un grupo con acceso a todos los

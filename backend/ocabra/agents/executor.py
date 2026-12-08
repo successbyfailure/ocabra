@@ -588,6 +588,46 @@ def _rename_tool_calls(
     return renamed
 
 
+class _RunLease:
+    """The worker's run lease (``WorkerInvoker.acquire_run_lease``), which can be
+    let go while the agent waits for its subagents.
+
+    The lease keeps the parent's model busy for the whole run so it is not
+    evicted between hops. While a subagent runs the parent generates nothing,
+    and if the child's model needs the same card the child's load waits for
+    the parent's model to drain while the parent waits for the child: a
+    deadlock until the drain timeout (2026-12-08: an agent on
+    ``recomendado-sota`` → ornith delegating to a gemma4:26b subagent hung
+    5 min). Released for that wait and taken back after; if the parent's
+    model was evicted meanwhile, its next hop loads it again.
+    """
+
+    def __init__(self, worker: WorkerInvoker) -> None:
+        self._worker = worker
+        self._cm: Any = None
+
+    async def acquire(self) -> None:
+        if self._cm is None:
+            cm = self._worker.acquire_run_lease()
+            await cm.__aenter__()
+            self._cm = cm
+
+    async def release(self) -> None:
+        if self._cm is not None:
+            cm, self._cm = self._cm, None
+            await cm.__aexit__(None, None, None)
+
+
+@contextlib.asynccontextmanager
+async def _run_lease(worker: WorkerInvoker) -> AsyncIterator[_RunLease]:
+    lease = _RunLease(worker)
+    await lease.acquire()
+    try:
+        yield lease
+    finally:
+        await lease.release()
+
+
 class AgentExecutor:
     """Orchestrate the tool-loop for one agent invocation.
 
@@ -1218,6 +1258,16 @@ class AgentExecutor:
             return "approval"
         return "execute"
 
+    @staticmethod
+    def _delegates(setup: _LoopSetup, outcome: _HopOutcome) -> bool:
+        """The hop calls at least one subagent."""
+        for tc in outcome.tool_calls:
+            name = (tc.get("function") or {}).get("name") if isinstance(tc, dict) else None
+            target = setup.lookup.get(name or "")
+            if target is not None and target.kind == "subagent":
+                return True
+        return False
+
     def _build_tool_tasks(
         self,
         setup: _LoopSetup,
@@ -1299,7 +1349,7 @@ class AgentExecutor:
         # Hold the worker busy for the entire loop (LLM hops + tool execution)
         # so the idle eviction watchdog cannot desalojate the model between
         # hops. See ProfileWorkerInvoker.acquire_run_lease.
-        async with worker.acquire_run_lease():
+        async with _run_lease(worker) as lease:
             for hop in range(agent.max_tool_hops + 1):
                 body = self._build_hop_body(setup, loop_messages)
                 t_hop_start = time.monotonic()
@@ -1354,7 +1404,14 @@ class AgentExecutor:
                     per_request_allowed_tools=per_request_allowed_tools,
                     tool_timeout_seconds=agent.tool_timeout_seconds,
                 )
-                results = await asyncio.gather(*tasks, return_exceptions=False)
+                delegates = self._delegates(setup, outcome)
+                if delegates:
+                    await lease.release()
+                try:
+                    results = await asyncio.gather(*tasks, return_exceptions=False)
+                finally:
+                    if delegates:
+                        await lease.acquire()
                 for tool_msg, record in results:
                     loop_messages.append(tool_msg)
                     records.append(record)
@@ -1437,7 +1494,7 @@ class AgentExecutor:
         # execution + keepalives) so the idle eviction watchdog cannot
         # desalojate the model between hops. See
         # ProfileWorkerInvoker.acquire_run_lease.
-        async with worker.acquire_run_lease():
+        async with _run_lease(worker) as lease:
             for hop in range(agent.max_tool_hops + 1):
                 body = self._build_hop_body(setup, loop_messages, stream=True)
                 t_hop_start = time.monotonic()
@@ -1541,6 +1598,9 @@ class AgentExecutor:
                 # tens of seconds while the SSE stream emits nothing, which makes
                 # proxies and browsers drop the connection. Emit an SSE comment
                 # every _KEEPALIVE_INTERVAL_S seconds while the gather runs.
+                delegates = self._delegates(setup, outcome)
+                if delegates:
+                    await lease.release()
                 gather_task = asyncio.ensure_future(asyncio.gather(*tasks, return_exceptions=False))
                 try:
                     while not gather_task.done():
@@ -1557,6 +1617,8 @@ class AgentExecutor:
                     # and give their cleanup (MCP sessions, subagents) a moment.
                     if not gather_task.done():
                         await _cancel_and_drain(gather_task)
+                    if delegates:
+                        await lease.acquire()
                 results = gather_task.result()
                 for tool_msg, record in results:
                     loop_messages.append(tool_msg)

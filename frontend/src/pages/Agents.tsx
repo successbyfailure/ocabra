@@ -52,6 +52,17 @@ function AgentFormModal({ open, onClose, initial, models, servers, groups, agent
   const [baseModelId, setBaseModelId] = useState<string>("")
   const [profileId, setProfileId] = useState<string>("")
   const [profiles, setProfiles] = useState<ModelProfile[]>([])
+  // Routers (perfiles sin modelo propio que eligen destino en cada petición):
+  // también valen como modelo de un agente.
+  const [routers, setRouters] = useState<ModelProfile[]>([])
+  useEffect(() => {
+    if (!open) return
+    api.profiles
+      .listAll()
+      .then((all) => setRouters(all.filter((p) => p.profileKind === "router" && p.enabled)))
+      .catch(() => setRouters([]))
+  }, [open])
+  const routerSelected = Boolean(profileId) && routers.some((r) => r.profileId === profileId)
   const [systemPrompt, setSystemPrompt] = useState("")
   const [toolChoice, setToolChoice] = useState<AgentToolChoice>("auto")
   const [requireApproval, setRequireApproval] = useState<AgentRequireApproval>("never")
@@ -353,19 +364,36 @@ function AgentFormModal({ open, onClose, initial, models, servers, groups, agent
                 </label>
                 <select
                   id="agent-base-model"
-                  value={baseModelId}
+                  value={routerSelected ? `router:${profileId}` : baseModelId}
                   onChange={(e) => {
-                    setBaseModelId(e.target.value)
-                    setProfileId("")
+                    const value = e.target.value
+                    if (value.startsWith("router:")) {
+                      setProfileId(value.slice("router:".length))
+                      setBaseModelId("")
+                    } else {
+                      setBaseModelId(value)
+                      setProfileId("")
+                    }
                   }}
                   className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
                 >
                   <option value="">— elegir —</option>
-                  {models.map((m) => (
-                    <option key={m.modelId} value={m.modelId}>
-                      {m.displayName}
-                    </option>
-                  ))}
+                  {routers.length > 0 && (
+                    <optgroup label="Routers (eligen modelo en cada paso)">
+                      {routers.map((r) => (
+                        <option key={r.profileId} value={`router:${r.profileId}`}>
+                          {r.displayName || r.profileId}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Modelos">
+                    {models.map((m) => (
+                      <option key={m.modelId} value={m.modelId}>
+                        {m.displayName}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
               </div>
               <div>
@@ -374,7 +402,7 @@ function AgentFormModal({ open, onClose, initial, models, servers, groups, agent
                 </label>
                 <select
                   id="agent-profile"
-                  value={profileId}
+                  value={routerSelected ? "" : profileId}
                   onChange={(e) => {
                     setProfileId(e.target.value)
                     if (e.target.value) setBaseModelId("")
