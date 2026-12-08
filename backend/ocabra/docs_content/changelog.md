@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.10 — 2026-12-08
+
+- **Palabras de activación:** el entrenamiento ya arranca en una GPU de 12 GB
+  aunque tenga Whisper cargado. Antes pedía 8,7 GB libres para un TensorFlow
+  limitado a 7 GB (el margen se sumaba dos veces) y se quedaba esperando sin
+  fin en «reservando».
+- **Palabras de activación:** un trabajo que esperaba la GPU cuando se reinició
+  el servidor vuelve a la cola en vez de fallar (TensorFlow aún no había
+  empezado). Al reanudar una preparación se conservan las cifras del informe
+  (clones, filtro STT); antes solo quedaban las de lo hecho tras el reinicio.
+
 ## 0.186.8 — 2026-12-07
 
 - **Palabras de activación:** si se corta la preparación de un trabajo (por

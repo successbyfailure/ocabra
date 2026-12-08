@@ -301,3 +301,22 @@ def test_stage_subtasks_follow_the_config():
         "Clones de prueba",
     ]
     assert wt.feature_tasks(False, True, True, False) == ["Casi palabras", "Habla real"]
+
+
+def test_stt_filter_reanudado_suma_las_cifras_de_antes(tmp_path):
+    """08/12: una preparación reanudada solo transcribe lo que faltaba y el
+    informe mostraba solo esos clips."""
+    folder = tmp_path / "seen"
+    folder.mkdir()
+
+    class FakeApi:
+        def transcribe(self, path, language):
+            return "oye cabra" if "ok" in path.name else "otra cosa"
+
+    for name in ("piper_ok1.wav", "piper_no1.wav"):
+        (folder / name).write_bytes(b"RIFF")
+    first = wv.stt_filter(FakeApi(), folder, ["oye cabra"], "es", ("piper_",), lambda *a, **k: None)
+    assert first == {"piper": {"kept": 1, "rejected": 1}}
+    (folder / "piper_ok2.wav").write_bytes(b"RIFF")
+    again = wv.stt_filter(FakeApi(), folder, ["oye cabra"], "es", ("piper_",), lambda *a, **k: None)
+    assert again == {"piper": {"kept": 2, "rejected": 1}}

@@ -76,10 +76,12 @@ async def test_reinicio_reanuda_preparacion_pero_no_entrenamiento(manager, monke
         started_at=wm.datetime.now(wm.UTC),
     )
     training = WakewordJob(status="training", phase="training")
+    # 08/12: esperaba la GPU (TensorFlow sin empezar): se reanuda, no falla
+    reserving = WakewordJob(status="training", phase="reserving")
 
     class Session(_FakeSession):
         async def execute(self, _query):
-            return _FakeRows([preparing, training])
+            return _FakeRows([preparing, training, reserving])
 
     monkeypatch.setattr(wm, "AsyncSessionLocal", lambda: Session({}))
 
@@ -89,6 +91,7 @@ async def test_reinicio_reanuda_preparacion_pero_no_entrenamiento(manager, monke
     assert preparing.started_at is None and preparing.finished_at is None
     assert preparing.progress["done"] == 75
     assert "reanudará sola" in preparing.progress["waiting"]["reason"]
+    assert reserving.status == "queued" and reserving.phase is None
     assert training.status == "failed"
     assert "reinició durante el entrenamiento" in training.error
     assert manager._wake.is_set()

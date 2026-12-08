@@ -187,9 +187,7 @@ class Api:
                     # storm. Unlike background_waiting, this still consumes
                     # the ordinary retry budget.
                     self._waiting("El worker TTS CUDA se está reiniciando")
-                    retry_after = float(
-                        exc.headers.get("Retry-After") or CUDA_RESTART_RETRY_S
-                    )
+                    retry_after = float(exc.headers.get("Retry-After") or CUDA_RESTART_RETRY_S)
                     time.sleep(max(1.0, min(60.0, retry_after)))
                     continue
                 reason = background_waiting_reason(exc.code, body)
@@ -407,9 +405,7 @@ def generate_clones(
         if missing:
             with ThreadPoolExecutor(API_THREADS) as pool:
                 texts = list(
-                    pool.map(
-                        lambda r: _safe_transcribe(api, cache / r["path"], language), missing
-                    )
+                    pool.map(lambda r: _safe_transcribe(api, cache / r["path"], language), missing)
                 )
             for ref, text in zip(missing, texts, strict=True):
                 ref["text"] = text or None
@@ -567,4 +563,25 @@ def stt_filter(
         tmp = kept_file.with_suffix(".tmp")
         tmp.write_text("\n".join(sorted(kept)) + "\n")
         tmp.replace(kept_file)
+        stats = _accumulate_stats(folder / ".stt_stats.json", stats)
     return stats
+
+
+def _accumulate_stats(path: Path, new: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
+    """Suma ``new`` a las cifras de pasadas anteriores del filtro en esta carpeta.
+
+    Una preparación reanudada solo transcribe lo que faltaba: sin esto el
+    informe mostraba solo esos pocos clips (08/12, al reanudar «Oye Pepe»).
+    """
+    try:
+        total = json.loads(path.read_text()) if path.exists() else {}
+    except (OSError, ValueError):
+        total = {}
+    for source, entry in new.items():
+        acc = total.setdefault(source, {"kept": 0, "rejected": 0})
+        acc["kept"] = int(acc.get("kept", 0)) + entry["kept"]
+        acc["rejected"] = int(acc.get("rejected", 0)) + entry["rejected"]
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(total, sort_keys=True))
+    tmp.replace(path)
+    return total

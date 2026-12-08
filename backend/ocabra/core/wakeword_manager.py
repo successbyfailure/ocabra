@@ -91,8 +91,11 @@ SAMPLE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.wav$")
 # Carpetas de ``samples/`` de un trabajo que se pueden escuchar desde la UI
 JOB_SAMPLE_FOLDERS = ("seen", "holdout", "adversarial")
 PROFILE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,200}$")
-# Margen sobre el tope de TensorFlow (contexto CUDA, cuDNN…).
-VRAM_MARGIN_MB = 1024
+# Margen sobre el tope de TensorFlow (contexto CUDA, cuDNN…). Se suma al
+# ``vram_buffer_mb`` que ya descuenta ``get_free_vram``: con 1024 pedía 8,7 GB
+# reales para un TF de 7 GB y, con whisper (PIN) en la 3060, no cabía nunca
+# (08/12, «Oye Pepe» esperando en «reserving» con 8,5 GB libres).
+VRAM_MARGIN_MB = 512
 # Política ``free_only``: cada cuánto se mira si ya hay VRAM libre.
 GPU_WAIT_POLL_S = 10.0
 # Probar el modelo con tu voz: audio corto y pocas inferencias a la vez (CPU).
@@ -563,16 +566,20 @@ class WakewordManager:
         """Recupera lo que estaba en marcha cuando murió la API.
 
         La preparación es reanudable: el generador omite los WAV que ya
-        existen, por lo que vuelve a la cola conservando el trabajo hecho. El
-        entrenamiento TensorFlow no tiene un checkpoint reanudable y se marca
-        como fallido para no mezclar una ejecución parcial con otra nueva.
+        existen, por lo que vuelve a la cola conservando el trabajo hecho. Lo
+        mismo un trabajo que esperaba la GPU (``training`` en ``reserving``):
+        TensorFlow aún no había empezado. El entrenamiento TensorFlow ya en
+        marcha no tiene un checkpoint reanudable y se marca como fallido para
+        no mezclar una ejecución parcial con otra nueva.
         """
         async with AsyncSessionLocal() as session:
             rows = (
                 await session.execute(select(WakewordJob).where(WakewordJob.status.in_(RUNNING)))
             ).scalars()
             for job in rows:
-                if job.status == "preparing":
+                if job.status == "preparing" or (
+                    job.status == "training" and job.phase in (None, "reserving")
+                ):
                     job.status = "queued"
                     job.error = None
                     job.started_at = None
@@ -1174,7 +1181,9 @@ class WakewordManager:
             if job is None or job.status != "queued":
                 return None
             job.status, job.phase, job.started_at = "preparing", "copying", datetime.now(UTC)
-            job.error, job.progress, job.curve, job.report = None, None, None, None
+            # El informe se conserva: un trabajo nuevo no lo tiene y uno que se
+            # reanuda tras un reinicio sigue con sus cifras (clones, filtro STT).
+            job.error, job.progress, job.curve = None, None, None
             await session.commit()
             await session.refresh(job)
             return job
