@@ -12,10 +12,17 @@ from __future__ import annotations
 import pytest
 
 from ocabra.config import settings
-from ocabra.core.background_requests import BACKGROUND, current_request_class
+from ocabra.core.background_requests import (
+    BACKGROUND,
+    BACKGROUND_EVICT_IDLE_S,
+    current_request_class,
+)
 from ocabra.core.model_manager import LoadPolicy, ModelStatus
 from ocabra.core.scheduler import InsufficientVRAMError
 from tests.core.vram_world import GPU_3060, GPU_3090, Env, assert_quiescent
+
+#: Uso reciente: por debajo de ``BACKGROUND_EVICT_IDLE_S``.
+RECENT_S = 300
 
 
 @pytest.fixture(autouse=True)
@@ -39,15 +46,21 @@ def background():
         current_request_class.reset(token)
 
 
-async def _crowded_3090(env: Env) -> None:
-    """3060 llena con un PIN duro; en la 3090, expulsables que no dejan sitio."""
+async def _crowded_3090(env: Env, warm_idle_s: int = 1_000) -> None:
+    """3060 llena con un PIN duro; en la 3090, expulsables que no dejan sitio.
+
+    Las de fondo usan ``warm_idle_s`` por debajo de ``BACKGROUND_EVICT_IDLE_S``:
+    desde la 0.186.7 un on_demand/warm ocioso más tiempo sí lo pueden descargar.
+    """
     await env.resident("whisper", 11_500, [GPU_3060], policy=LoadPolicy.PIN, pin_permanent=True)
     await env.resident("od", 8_000, [GPU_3090], last_used_s_ago=10)
-    await env.resident("warm", 8_000, [GPU_3090], policy=LoadPolicy.WARM, last_used_s_ago=1_000)
+    await env.resident(
+        "warm", 8_000, [GPU_3090], policy=LoadPolicy.WARM, last_used_s_ago=warm_idle_s
+    )
 
 
 async def test_carga_de_fondo_sin_sitio_no_expulsa_y_deja_el_modelo_como_estaba(env, background):
-    await _crowded_3090(env)
+    await _crowded_3090(env, warm_idle_s=RECENT_S)
     env.configure("tts", 10_000, preferred_gpu=GPU_3090)
     with pytest.raises(InsufficientVRAMError):
         await env.mm.load("tts")
@@ -58,6 +71,17 @@ async def test_carga_de_fondo_sin_sitio_no_expulsa_y_deja_el_modelo_como_estaba(
     assert env.mm._states["tts"].error_message is None
     assert env.mm.background_load_gave_up("tts")
     assert_quiescent(env)
+
+
+async def test_de_fondo_descarga_un_warm_ocioso_mas_de_15_min(env, background):
+    """0.186.7: un warm sin peticiones desde hace más de BACKGROUND_EVICT_IDLE_S
+    sí lo descarga una carga de fondo (el on_demand reciente y el PIN, no)."""
+    await _crowded_3090(env, warm_idle_s=BACKGROUND_EVICT_IDLE_S + 100)
+    env.configure("tts", 10_000, preferred_gpu=GPU_3090)
+    await env.mm.load("tts")
+    assert env.backend.unloads == ["warm"]
+    assert env.status("od") == ModelStatus.LOADED
+    assert env.status("tts") == ModelStatus.LOADED
 
 
 async def test_la_misma_carga_interactiva_si_hace_sitio(env):
@@ -71,7 +95,7 @@ async def test_la_misma_carga_interactiva_si_hace_sitio(env):
 
 
 async def test_colocacion_forzada_de_fondo_tampoco_expulsa(env, background):
-    await _crowded_3090(env)
+    await _crowded_3090(env, warm_idle_s=RECENT_S)
     env.configure("tts", 10_000, extra_config={"_runtime": {"gpu_indices": [GPU_3090]}})
     with pytest.raises(InsufficientVRAMError):
         await env.mm.load("tts")
