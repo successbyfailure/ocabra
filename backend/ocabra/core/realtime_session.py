@@ -20,10 +20,12 @@ import asyncio
 import base64
 import io
 import json
+import math
 import re
 import time
 import uuid
 import wave
+from array import array
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -295,6 +297,72 @@ def _split_sentences(text: str) -> list[str]:
     """Split text into sentences for incremental TTS."""
     parts = _SENTENCE_RE.split(text)
     return [p.strip() for p in parts if p.strip()]
+
+
+_CLAUSE_RE = re.compile(r"[,;:—–]\s")
+# First audio of a response: speak a clause as soon as it has this many words
+# (at a comma/semicolon/colon/dash), or this many words without one.
+_FIRST_CLAUSE_MIN_WORDS = 2
+_FIRST_CHUNK_MAX_WORDS = 10
+
+
+def _first_clause(text: str) -> tuple[str, str] | None:
+    """Split off an early first chunk for TTS, or ``None`` to keep waiting.
+
+    The voice used to wait for the first full sentence (a period): a long
+    opening sentence held the first audio 1-3 s. The first chunk now goes at
+    the first clause break with at least ``_FIRST_CLAUSE_MIN_WORDS`` words, or
+    after ``_FIRST_CHUNK_MAX_WORDS`` words at a word boundary. Only for the
+    first chunk: later ones stay whole sentences, which sound more natural.
+    """
+    for match in _CLAUSE_RE.finditer(text):
+        head = text[: match.start() + 1]
+        if len(head.split()) >= _FIRST_CLAUSE_MIN_WORDS:
+            return head.strip(), text[match.end() :]
+    words = text.split(" ")
+    # Only cut at a boundary already followed by more text (the last word may
+    # still be growing).
+    if len(words) > _FIRST_CHUNK_MAX_WORDS:
+        head = " ".join(words[:_FIRST_CHUNK_MAX_WORDS])
+        return head.strip(), " ".join(words[_FIRST_CHUNK_MAX_WORDS:])
+    return None
+
+
+_TRIM_FRAME_MS = 30
+_TRIM_PAD_MS = 300
+_TRIM_MIN_RMS = 300  # PCM16; below this a frame is silence whatever the noise floor
+
+
+def _trim_silence(pcm: bytes, rate: int = 16000) -> bytes:
+    """Drop leading and trailing silence before Whisper (PCM16 mono).
+
+    Turns arrived with 8-14 s of audio for 2-6 words (2026-12-08): Whisper
+    spent its time on silence and invented text on it. Frames louder than
+    the noise floor (3x the 20th percentile of frame RMS, at least
+    ``_TRIM_MIN_RMS``) mark the speech; ``_TRIM_PAD_MS`` is kept around it.
+    Audio with no frame above the threshold is returned unchanged, so a
+    quiet speaker is never cut to nothing here.
+    """
+    samples = array("h")
+    samples.frombytes(pcm[: len(pcm) // 2 * 2])
+    frame = max(1, rate * _TRIM_FRAME_MS // 1000)
+    if len(samples) < frame * 4:
+        return pcm
+    rms = []
+    for start in range(0, len(samples) - frame + 1, frame):
+        chunk = samples[start : start + frame]
+        rms.append(math.sqrt(sum(x * x for x in chunk) / frame))
+    floor = sorted(rms)[len(rms) // 5]
+    threshold = max(_TRIM_MIN_RMS, floor * 3)
+    loud = [i for i, value in enumerate(rms) if value >= threshold]
+    if not loud:
+        return pcm
+    pad = max(1, _TRIM_PAD_MS // _TRIM_FRAME_MS)
+    first = max(0, loud[0] - pad) * frame
+    last = min(len(samples), (loud[-1] + 1 + pad) * frame)
+    if first == 0 and last >= len(samples):
+        return pcm
+    return samples[first:last].tobytes()
 
 
 def _message_word_count(messages: list[dict[str, Any]]) -> int:
@@ -915,6 +983,9 @@ class RealtimeSession:
                 self._load_remaining_models(include_stt=stt_bg),
                 name="realtime-bg-load",
             )
+        # First synthesis/transcription of a session ran 2-3.6 s against
+        # ~0.5 s afterwards: warm both up now, before the first turn needs them.
+        spawn(self._warm_up(stt_needed=stt_needed), name="realtime-warm-up")
 
         try:
             while True:
@@ -1885,7 +1956,7 @@ class RealtimeSession:
                 )
             except TimeoutError:
                 pass
-        transcript = await self._transcribe(pcm_data)
+        transcript = await self._transcribe(_trim_silence(pcm_data))
 
         if transcript:
             self.conversation.append({"id": item_id, "role": "user", "content": transcript})
@@ -2031,6 +2102,7 @@ class RealtimeSession:
         )
 
         filler_task: asyncio.Task[None] | None = None
+        tts_task: asyncio.Task[None] | None = None
         thinking = asyncio.Event()
         thinking_done: list[bool] = []  # appended once ``response.thinking`` done is sent
         try:
@@ -2051,6 +2123,24 @@ class RealtimeSession:
             full_text = ""
             sentence_buffer = ""
             audio_sent = False
+            # Sentences go to their own task, so reading the LLM never waits
+            # for a synthesis and the next sentence is synthesized while the
+            # previous one plays.
+            tts_queue: asyncio.Queue[str | None] = asyncio.Queue()
+            tts_spoken: list[bool] = []
+            queued_any = False
+
+            async def _speak_queue() -> None:
+                while True:
+                    sentence = await tts_queue.get()
+                    if sentence is None:
+                        return
+                    if self._cancel_event.is_set():
+                        continue
+                    await self._synthesize_and_send(sentence, response_id, output_item_id)
+                    tts_spoken.append(True)
+
+            tts_task = asyncio.create_task(_speak_queue(), name="realtime-tts-queue")
             # index -> accumulated tool call fragments (id/name arrive once,
             # on the first fragment for that index; arguments stream in
             # pieces, same shape OpenAI's own chat/completions streaming
@@ -2106,8 +2196,16 @@ class RealtimeSession:
                         delta=text_chunk,
                     )
 
-                    # Buffer text and send TTS for complete sentences
+                    # Buffer text and queue TTS for complete sentences (the
+                    # first chunk earlier, see _first_clause).
                     sentence_buffer += text_chunk
+                    if tts_enabled and not queued_any:
+                        early = _first_clause(sentence_buffer)
+                        sentences_now = _split_sentences(sentence_buffer)
+                        if early is not None and len(sentences_now) <= 1:
+                            head, sentence_buffer = early
+                            tts_queue.put_nowait(head)
+                            queued_any = True
                     sentences = _split_sentences(sentence_buffer)
 
                     if len(sentences) > 1:
@@ -2116,10 +2214,8 @@ class RealtimeSession:
                             if self._cancel_event.is_set():
                                 break
                             if tts_enabled:
-                                await self._synthesize_and_send(
-                                    sentence, response_id, output_item_id
-                                )
-                                audio_sent = True
+                                tts_queue.put_nowait(sentence)
+                                queued_any = True
                         sentence_buffer = sentences[-1]
 
                 elif event["type"] == "tool_call_delta":
@@ -2169,11 +2265,13 @@ class RealtimeSession:
                 elif event["type"] == "finish":
                     pass  # finish_reason available for logging only today
 
-            # Flush remaining text
-            if sentence_buffer.strip() and not self._cancel_event.is_set():
-                if "audio" in self.modalities and self.tts_model_id:
-                    await self._synthesize_and_send(sentence_buffer, response_id, output_item_id)
-                    audio_sent = True
+            # Flush remaining text, then wait for the voice to catch up.
+            if sentence_buffer.strip() and not self._cancel_event.is_set() and tts_enabled:
+                tts_queue.put_nowait(sentence_buffer)
+                queued_any = True
+            tts_queue.put_nowait(None)
+            await tts_task
+            audio_sent = audio_sent or bool(tts_spoken)
 
             if not self._cancel_event.is_set():
                 output_items: list[dict[str, Any]] = []
@@ -2293,6 +2391,8 @@ class RealtimeSession:
                 },
             )
         finally:
+            if tts_task is not None and not tts_task.done():
+                tts_task.cancel()
             if filler_task is not None and not filler_task.done():
                 filler_task.cancel()
             if thinking.is_set() and not thinking_done:
@@ -2335,6 +2435,52 @@ class RealtimeSession:
             logger.warning("realtime_stt_bg_load_failed", error=str(exc))
         finally:
             self._stt_ready.set()
+
+    async def _warm_up(self, *, stt_needed: bool) -> None:
+        """One throwaway synthesis and transcription as soon as each model is
+        ready, so the first real turn does not pay for the warm-up (onnx/CUDA
+        lazy init): 2.8-3.6 s for the first TTS of a session, 1.4-1.8 s for
+        the first STT, against ~0.5 s afterwards (2026-12-08). Not recorded
+        in the stats; failures are ignored."""
+        from ocabra.config import settings
+
+        wait_s = max(1, int(settings.model_load_wait_timeout_s))
+
+        async def tts() -> None:
+            if not self.tts_model_id or "audio" not in self.modalities:
+                return
+            await self._wait_first(self._tts_ready, self._tts_failed, max_s=wait_s)
+            worker = self._worker_pool.get_worker(self.tts_model_id)
+            if not self._tts_ready.is_set() or worker is None:
+                return
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                await client.post(
+                    f"http://127.0.0.1:{worker.port}/synthesize",
+                    json={"input": "Hola.", "voice": self.voice, "response_format": "wav"},
+                )
+
+        async def stt() -> None:
+            if not stt_needed or not self.stt_model_id:
+                return
+            try:
+                await asyncio.wait_for(self._stt_ready.wait(), timeout=wait_s)
+            except TimeoutError:
+                return
+            worker = self._worker_pool.get_worker(self.stt_model_id)
+            if worker is None:
+                return
+            silence = _pcm16_to_wav(b"\x00\x00" * (_INPUT_SAMPLE_RATE // 2), _INPUT_SAMPLE_RATE)
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                await client.post(
+                    f"http://127.0.0.1:{worker.port}/transcribe",
+                    files={"file": ("warmup.wav", silence, "audio/wav")},
+                    data=self._stt_data({"response_format": "json"}),
+                )
+
+        results = await asyncio.gather(tts(), stt(), return_exceptions=True)
+        for result in results:
+            if isinstance(result, Exception):
+                logger.info("realtime_warm_up_failed", error=str(result)[:200])
 
     def _stt_data(self, base: dict[str, Any]) -> dict[str, Any]:
         """Add the session's language/prompt hints to a Whisper request body."""

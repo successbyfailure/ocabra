@@ -16,6 +16,25 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.20 — 2026-12-08
+
+- **Realtime: la voz empieza antes.**
+  - **Primer trozo más corto.** La primera frase de cada respuesta ya no
+    espera al punto: sale en la primera pausa (coma, punto y coma, dos
+    puntos o raya) a partir de 2 palabras, o tras 10 palabras. Las
+    siguientes siguen siendo frases enteras.
+  - **Modelos calentados al abrir la sesión.** El TTS y el STT se calientan
+    nada más conectar. La primera síntesis de cada sesión tardaba 2,8-3,6 s
+    y la primera transcripción 1,4-1,8 s; ahora el primer turno no lo paga.
+  - **Menos silencio para Whisper.** Se recorta el silencio del principio y
+    del final antes de transcribir, dejando 0,3 s de margen. Llegaban turnos
+    de 8-14 s de audio para 2-6 palabras: ahora se transcriben más rápido y
+    con menos texto inventado sobre ruido.
+  - **El texto ya no espera a la voz.** Las frases se sintetizan en paralelo
+    a la lectura del LLM: el texto (`response.audio_transcript.delta`) sigue
+    llegando mientras suena el audio, y cada frase se prepara mientras suena
+    la anterior.
+
 ## 0.186.19 — 2026-12-08
 
 - **Agentes sobre un router.** Un agente puede usar un router

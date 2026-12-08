@@ -403,3 +403,89 @@ async def test_realtime_refuses_a_canonical_id_whose_profiles_are_all_disabled()
         )
         == "llamacpp_mks/gemma4:26b"
     )
+
+
+# ── Latencia (0.186.20) ───────────────────────────────────────
+
+
+def test_first_clause_goes_early_and_later_chunks_stay_sentences():
+    from ocabra.core.realtime_session import _first_clause
+
+    assert _first_clause("Sí, ") is None  # one word does not stand alone
+    head, rest = _first_clause("Claro que sí, mañana lo miramos")
+    assert head == "Claro que sí," and rest == "mañana lo miramos"
+    long = "uno dos tres cuatro cinco seis siete ocho nueve diez once"
+    head, rest = _first_clause(long)
+    assert head.split() == long.split()[:10] and rest == "once"
+    assert _first_clause("uno dos tres") is None
+
+
+@pytest.mark.asyncio
+async def test_first_audio_starts_at_the_first_clause_and_order_is_kept():
+    session = _thinking_session("off")
+    spoken: list[str] = []
+
+    async def synth(text, response_id, item_id):
+        spoken.append(text)
+        await session._send_audio(b"\x01\x00" * 480, response_id, item_id)  # noqa: SLF001
+
+    session._synthesize_and_send = synth  # noqa: SLF001
+
+    async def answer(messages, **kwargs):
+        for piece in ["Pues mira, ", "la respuesta ", "es cuarenta y dos. ", "Y nada más."]:
+            yield {"type": "content", "text": piece}
+        yield {"type": "finish", "reason": "stop"}
+
+    session._stream_llm = answer  # noqa: SLF001
+    await asyncio.wait_for(session._run_pipeline(), timeout=5)  # noqa: SLF001
+    assert spoken[0] == "Pues mira,"  # the first clause, not the whole sentence
+    assert " ".join(spoken) == "Pues mira, la respuesta es cuarenta y dos. Y nada más."
+    events = [e["type"] for e in _sent(session)]
+    assert events.index("response.audio.done") > max(
+        i for i, t in enumerate(events) if t == "response.audio.delta"
+    )
+
+
+@pytest.mark.asyncio
+async def test_slow_tts_does_not_hold_the_transcript_of_the_answer():
+    """Sentences are synthesized in their own task: the text keeps streaming."""
+    session = _thinking_session("off")
+    release = asyncio.Event()
+
+    async def slow_synth(text, response_id, item_id):
+        await release.wait()
+
+    session._synthesize_and_send = slow_synth  # noqa: SLF001
+
+    async def answer(messages, **kwargs):
+        for piece in ["Primera frase. ", "Segunda frase. ", "Tercera."]:
+            yield {"type": "content", "text": piece}
+        yield {"type": "finish", "reason": "stop"}
+
+    session._stream_llm = answer  # noqa: SLF001
+    run = asyncio.create_task(session._run_pipeline())  # noqa: SLF001
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+        deltas = [e for e in _sent(session) if e["type"] == "response.audio_transcript.delta"]
+        if len(deltas) == 3:
+            break
+    assert len(deltas) == 3  # all the text went out while the voice was still busy
+    release.set()
+    await asyncio.wait_for(run, timeout=5)
+
+
+def test_trim_silence_keeps_the_speech_and_leaves_silence_alone():
+    import math
+    import random
+    from array import array
+
+    from ocabra.core.realtime_session import _trim_silence
+
+    rng = random.Random(1)
+    sr = 16000
+    quiet = [int(rng.gauss(0, 40)) for _ in range(sr * 3)]
+    voice = [int(4000 * math.sin(2 * math.pi * 220 * i / sr)) for i in range(sr)]
+    out = _trim_silence(array("h", quiet + voice + quiet).tobytes())
+    assert 1.0 <= len(out) / 2 / sr <= 1.8
+    only_quiet = array("h", quiet).tobytes()
+    assert _trim_silence(only_quiet) == only_quiet
