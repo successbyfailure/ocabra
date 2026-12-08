@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 397 variables, pero una instalación solo necesita las de la
+oCabra lee 400 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -26,7 +26,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 
 ## Se cambian en el panel
 
-- **Ajustes → General**: `IDLE_TIMEOUT_SECONDS`, `DEFAULT_REASONING_EFFORT`, `ENERGY_COST_EUR_KWH`, `LOG_LEVEL`, `REALTIME_DEFAULT_STT_MODEL`, `REALTIME_DEFAULT_TTS_MODEL`, `REQUIRE_API_KEY_OPENAI`, `REQUIRE_API_KEY_OLLAMA`, `NEW_USER_GROUP_NAMES`, `PRIVACY_MODE`, `OPENAI_FILES_RETENTION_HOURS`, `SELF_UPDATE_POLICY`, `SELF_UPDATE_IDLE_MINUTES`
+- **Ajustes → General**: `IDLE_TIMEOUT_SECONDS`, `DEFAULT_REASONING_EFFORT`, `ENERGY_COST_EUR_KWH`, `LOG_LEVEL`, `REALTIME_DEFAULT_STT_MODEL`, `REALTIME_DEFAULT_TTS_MODEL`, `REALTIME_DEFAULT_REASONING_EFFORT`, `REALTIME_DEFAULT_THINKING_AUDIO`, `REALTIME_THINKING_PHRASE`, `REALTIME_THINKING_SOUND`, `REQUIRE_API_KEY_OPENAI`, `REQUIRE_API_KEY_OLLAMA`, `NEW_USER_GROUP_NAMES`, `PRIVACY_MODE`, `OPENAI_FILES_RETENTION_HOURS`, `SELF_UPDATE_POLICY`, `SELF_UPDATE_IDLE_MINUTES`
 - **Ajustes → GPUs**: `DEFAULT_GPU_INDEX`, `IDLE_EVICTION_CHECK_INTERVAL_SECONDS`, `MAX_INFLIGHT_PER_MODEL`, `MAX_TEMPERATURE_C`, `VRAM_BUFFER_MB`, `VRAM_PRESSURE_THRESHOLD_PCT`, `EVICTION_FOLLOWUP_GRACE_S`, `EVICTION_FOLLOWUP_MAX_CHAIN_S`, `MODEL_LOAD_WAIT_TIMEOUT_S`, `PIN_RELOAD_POLL_INTERVAL_S`, `PRESSURE_EVICTION_DRAIN_TIMEOUT_S`, `GPU_THROTTLE_ENABLED`, `GPU_THROTTLE_POWER_REDUCTION_PCT`, `GPU_THROTTLE_COOLDOWN_S`, `GPU_THROTTLE_RECOVERY_MARGIN_C`, `LLAMA_CPP_MULTI_GPU_RESERVE_MB`, `LLAMA_CPP_RETURN_TO_INITIAL_SECONDS`
 - **Ajustes → Almacenamiento**: `DOWNLOAD_DIR`
 - **Ajustes → Generación**: `GENERATION_GPU_UTIL_THRESHOLD_PCT`, `COMFYUI_IDLE_UNLOAD_SECONDS`, `COMFYUI_GENERATION_GRACE_PERIOD_S`, `COMFYUI_PREFERRED_GPU`, `A1111_IDLE_UNLOAD_SECONDS`, `A1111_GENERATION_GRACE_PERIOD_S`, `A1111_PREFERRED_GPU`, `TRELLIS2_IDLE_UNLOAD_SECONDS`, `TRELLIS2_GENERATION_GRACE_PERIOD_S`, `TRELLIS2_PREFERRED_GPU`, `ACESTEP_IDLE_UNLOAD_SECONDS`, `ACESTEP_GENERATION_GRACE_PERIOD_S`, `ACESTEP_PREFERRED_GPU`, `UNSLOTH_IDLE_UNLOAD_SECONDS`, `UNSLOTH_GENERATION_GRACE_PERIOD_S`, `UNSLOTH_PREFERRED_GPU`
@@ -255,8 +255,11 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `REALTIME_DEFAULT_STT_MODEL` | — | Ajustes → General | Modelos STT/TTS por defecto de /v1/realtime y tope de razonamiento por sesión (0 = sin tope por defecto). |
 | `REALTIME_DEFAULT_TTS_MODEL` | — | Ajustes → General | Modelos STT/TTS por defecto de /v1/realtime y tope de razonamiento por sesión (0 = sin tope por defecto). |
 | `REALTIME_DEFAULT_REASONING_BUDGET` | `300` | .env (avanzado; casi nunca hace falta) | Modelos STT/TTS por defecto de /v1/realtime y tope de razonamiento por sesión (0 = sin tope por defecto). |
-| `REALTIME_DEFAULT_THINKING_AUDIO` | `off` | .env (avanzado; casi nunca hace falta) | Balbuceo mientras el LLM piensa: «filler» reproduce muletillas cortas con la voz del TTS de la sesión si tras ~1 s aún no ha salido texto de la respuesta; «off» no. Cada cliente lo cambia con session.update thinking_audio. |
-| `REALTIME_THINKING_PHRASES` | `["Mmm…", "A ver…", "Déjame pensar…", "Un momento…"]` | .env (avanzado; casi nunca hace falta) | Muletillas, en orden (lista JSON). |
+| `REALTIME_DEFAULT_REASONING_EFFORT` | `low` | Ajustes → General | Razonamiento de las sesiones que no piden uno (en voz, pensar es esperar). Vacío = el del modelo. |
+| `REALTIME_DEFAULT_THINKING_AUDIO` | `off` | Ajustes → General | Sonido mientras el LLM piensa antes de sus primeras palabras: «on» dice la frase una vez y después repite el sonido hasta la respuesta; «off» no. Cada sesión lo cambia con session.update (o una respuesta con response.create): thinking_audio, thinking_phrase y thinking_sound. |
+| `REALTIME_THINKING_PHRASE` | `Déjame pensar…` | Ajustes → General | Sonido mientras el LLM piensa antes de sus primeras palabras: «on» dice la frase una vez y después repite el sonido hasta la respuesta; «off» no. Cada sesión lo cambia con session.update (o una respuesta con response.create): thinking_audio, thinking_phrase y thinking_sound. |
+| `REALTIME_THINKING_SOUND` | `music` | Ajustes → General | Sonido tras la frase: music (música de ascensor suave), tone (campanita cada 2,5 s) o none. Y el tope de segundos de sonido por respuesta. |
+| `REALTIME_THINKING_MAX_S` | `60` | .env (avanzado; casi nunca hace falta) | Sonido tras la frase: music (música de ascensor suave), tone (campanita cada 2,5 s) o none. Y el tope de segundos de sonido por respuesta. |
 
 ### Ollama (un único daemon para todos sus modelos)
 

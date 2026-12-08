@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.186.16"
+APP_VERSION = "0.186.17"
 
 
 class Settings(BaseSettings):
@@ -559,16 +559,34 @@ class Settings(BaseSettings):
     # Realtime API defaults (STT/TTS models for /v1/realtime sessions)
     realtime_default_stt_model: str = ""
     realtime_default_tts_model: str = ""
+    realtime_default_reasoning_effort: str = Field(
+        default="low",
+        description="reasoning_effort of every Realtime session unless the client "
+        "sets one (session.update / response.create). In voice, thinking is "
+        "waiting: low by default. Empty = the model's own default.",
+    )
     realtime_default_thinking_audio: str = Field(
         default="off",
-        description="Realtime «babble» while the LLM thinks: 'filler' plays short "
-        "phrases in the session's TTS voice when no answer text has come out "
-        "after a second, until it does; 'off' does not. A client sets it per "
-        "session with session.update thinking_audio.",
+        description="Realtime sound while the LLM thinks before its first words: "
+        "'on' plays realtime_thinking_phrase once and then "
+        "realtime_thinking_sound in a loop until the answer starts; 'off' "
+        "does not. Per session/response: thinking_audio.",
     )
-    realtime_thinking_phrases: list[str] = Field(
-        default_factory=lambda: ["Mmm…", "A ver…", "Déjame pensar…", "Un momento…"],
-        description="Filler phrases for thinking_audio=filler, in order.",
+    realtime_thinking_phrase: str = Field(
+        default="Déjame pensar…",
+        description="Phrase said once, in the session's voice, when thinking "
+        "starts (empty = none). Per session/response: thinking_phrase.",
+    )
+    realtime_thinking_sound: str = Field(
+        default="music",
+        description="Loop after the phrase while it thinks: music (soft elevator "
+        "music), tone (a soft chime every 2.5 s) or none. Per "
+        "session/response: thinking_sound.",
+    )
+    realtime_thinking_max_s: int = Field(
+        default=60,
+        ge=1,
+        description="Most seconds of thinking sound per response.",
     )
     realtime_default_reasoning_budget: int = Field(
         default=300,

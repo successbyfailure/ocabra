@@ -15,6 +15,7 @@ or allows anonymous access when ``require_api_key_openai`` is disabled.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 from datetime import UTC, datetime
 
@@ -145,6 +146,21 @@ async def resolve_realtime_model_id(
             if target is not None and target.base_model_id is not None:
                 return target.base_model_id
         return None
+    if "/" in model and profile_registry is not None:
+        # A canonical id is served through its profiles, as on the REST
+        # endpoints (``has no enabled profile``): a deployment whose profiles
+        # are all disabled — a retired one, like ollama/gemma4:26b — must not
+        # be loadable here either. Until 0.186.17 Realtime loaded it anyway,
+        # next to the live one and mostly in RAM (2026-12-08, Playground).
+        lister = getattr(profile_registry, "list_by_model", None)
+        profiles = lister(model) if lister is not None else None
+        if inspect.isawaitable(profiles):
+            profiles = await profiles
+            if isinstance(profiles, list) and profiles and not any(
+                getattr(p, "enabled", False) for p in profiles
+            ):
+                logger.info("realtime_model_without_enabled_profile", model=model)
+                return None
     if "/" not in model:
         # Not a profile and not a canonical id: the same legacy match as the
         # REST endpoints. Taking the first state that matched made the answer
@@ -327,10 +343,14 @@ async def realtime_ws(
             the session; ``session.loading`` while a turn waits for one;
             ``response.thinking`` {response_id, status: started|done, source:
             reasoning|waiting} while the LLM thinks before its first words.
-        ``session.update`` ``thinking_audio``: ``"filler"`` plays short
-        phrases in the session's voice (``thinking_phrases``) while it
-        thinks, as ``response.audio.delta`` with ``filler: true`` (never in the
-        transcript); ``"off"`` (default) does not.
+        ``session.update`` (or ``response.create`` for one response):
+        ``thinking_audio`` ``"on"``/``"off"`` — while it thinks, say
+        ``thinking_phrase`` once in the session's voice and then loop
+        ``thinking_sound`` (``music``/``tone``/``none``) at playback speed
+        until the answer starts, as ``response.audio.delta`` with
+        ``filler: true`` (never in the transcript). ``reasoning_effort``
+        defaults to ``low`` in Realtime. Server defaults: Settings → General
+        → Realtime API.
         Audio is accepted from the first message: ``session.created`` does
         not wait for any model, appends are buffered and run through the
         VAD, and a commit waits for the STT. A committed turn always gets a

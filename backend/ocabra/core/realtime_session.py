@@ -69,6 +69,23 @@ _GA_EVENT_NAMES = {
 
 # OpenAI voice names; a voice in this set is looked up in the TTS
 # compatibility map (``openai_tts_voice_map``) to pick the oCabra voice.
+# Most filler phrases per response (thinking_audio=filler): ~1 s + 4 × 3.5 s.
+_FILLER_MAX = 4  # kept for the 0.186.16 phrase-list clients; unused by the loop
+
+
+def _thinking_mode(value: Any) -> str:
+    """``thinking_audio``: "on" or "off" ("filler", from 0.186.16, is "on")."""
+    text = str(value or "off").strip().lower()
+    return "on" if text in ("on", "filler", "true", "1", "yes") else "off"
+
+
+def _thinking_sound(value: Any) -> str:
+    from ocabra.core.realtime_thinking_sounds import SOUNDS
+
+    text = str(value or "none").strip().lower()
+    return text if text in SOUNDS else "none"
+
+
 _OPENAI_TTS_MODELS_FOR_VOICES = ("gpt-4o-mini-tts", "tts-1", "tts-1-hd")
 
 # Sentence-splitting regex: split on period, exclamation, question mark, or newline
@@ -445,12 +462,15 @@ class RealtimeSession:
         # it at 200 tokens cut a qwen3.8:27b turn from "several minutes" to
         # 29s. A client can still opt out by sending reasoning_budget: null
         # explicitly in session.update.
-        self.reasoning_effort: str | None = None
+        # Voice waits while the model thinks: low unless the client says
+        # otherwise (realtime_default_reasoning_effort, "" = model default).
+        self.reasoning_effort: str | None = settings.realtime_default_reasoning_effort or None
         self.reasoning_budget: int | None = settings.realtime_default_reasoning_budget or None
         # «Babble» while the LLM thinks (oCabra extension, session.update
         # ``thinking_audio``): "filler" or "off".
-        self.thinking_audio: str = str(settings.realtime_default_thinking_audio or "off")
-        self.thinking_phrases: list[str] = list(settings.realtime_thinking_phrases or [])
+        self.thinking_audio: str = _thinking_mode(settings.realtime_default_thinking_audio)
+        self.thinking_phrase: str = str(settings.realtime_thinking_phrase or "")
+        self.thinking_sound: str = _thinking_sound(settings.realtime_thinking_sound)
         # Synthesized filler phrases, keyed by what changes their sound.
         self._filler_cache: dict[tuple, bytes] = {}
         # One sender of response audio at a time: a filler and the first
@@ -1307,11 +1327,15 @@ class RealtimeSession:
         if "reasoning_budget" in session_cfg:
             self.reasoning_budget = session_cfg["reasoning_budget"]
         if "thinking_audio" in session_cfg:
-            value = str(session_cfg["thinking_audio"] or "off").lower()
-            self.thinking_audio = value if value in ("off", "filler") else "off"
-        if isinstance(session_cfg.get("thinking_phrases"), list):
-            phrases = [str(p).strip() for p in session_cfg["thinking_phrases"] if str(p).strip()]
-            self.thinking_phrases = phrases[:12]
+            self.thinking_audio = _thinking_mode(session_cfg["thinking_audio"])
+        if "thinking_phrase" in session_cfg:
+            self.thinking_phrase = str(session_cfg["thinking_phrase"] or "").strip()[:200]
+        elif isinstance(session_cfg.get("thinking_phrases"), list):
+            # 0.186.16 took a list; the first one is the phrase now.
+            first = [str(p).strip() for p in session_cfg["thinking_phrases"] if str(p).strip()]
+            self.thinking_phrase = first[0][:200] if first else ""
+        if "thinking_sound" in session_cfg:
+            self.thinking_sound = _thinking_sound(session_cfg["thinking_sound"])
 
         # STT model / language / prompt from input_audio_transcription (OpenAI standard)
         iat = session_cfg.get("input_audio_transcription")
@@ -1536,6 +1560,9 @@ class RealtimeSession:
                 "max_response_output_tokens",
                 "reasoning_effort",
                 "reasoning_budget",
+                "thinking_audio",
+                "thinking_phrase",
+                "thinking_sound",
             )
             if key in create_cfg
         }
@@ -2020,6 +2047,7 @@ class RealtimeSession:
             # Thinking: ``response.thinking`` events and, with
             # ``thinking_audio=filler``, babble until the first answer text.
             answer_started = asyncio.Event()
+            per_response = response_overrides or {}
             filler_task = asyncio.create_task(
                 self._thinking_filler(
                     response_id,
@@ -2027,6 +2055,9 @@ class RealtimeSession:
                     answer_started,
                     thinking,
                     audio=bool(tts_enabled),
+                    mode=_thinking_mode(per_response.get("thinking_audio", self.thinking_audio)),
+                    phrase=str(per_response.get("thinking_phrase", self.thinking_phrase) or ""),
+                    sound=_thinking_sound(per_response.get("thinking_sound", self.thinking_sound)),
                 ),
                 name="realtime-thinking-filler",
             )
@@ -3032,7 +3063,7 @@ class RealtimeSession:
                 )
 
     async def _filler_audio(self, phrase: str) -> bytes | None:
-        """A filler phrase in the session's voice and output format, cached."""
+        """The thinking phrase in the session's voice and output format, cached."""
         key = (
             self.tts_model_id,
             self.voice,
@@ -3054,12 +3085,25 @@ class RealtimeSession:
                     json={"input": phrase, "voice": self.voice, "response_format": "wav"},
                 )
                 resp.raise_for_status()
-        except Exception as exc:  # noqa: BLE001 - a missing filler is only silence
+        except Exception as exc:  # noqa: BLE001 - a missing phrase is only silence
             logger.info("realtime_filler_synth_failed", error=str(exc)[:200])
             return None
         audio, _ = self._encode_tts_audio(resp.content)
         self._filler_cache[key] = audio
         return audio
+
+    async def _thinking_loop_audio(self, sound: str) -> bytes:
+        """The thinking sound loop in the session's output format, cached."""
+        from ocabra.core.realtime_thinking_sounds import thinking_sound_pcm16
+
+        key = ("loop", sound, self.output_audio_format, self.output_audio_rate)
+        if key not in self._filler_cache:
+            pcm = await asyncio.to_thread(thinking_sound_pcm16, sound, self.output_audio_rate)
+            encoder = OutputAudioEncoder(
+                self.output_audio_format, self.output_audio_rate, self.output_audio_rate
+            )
+            self._filler_cache[key] = encoder.feed(pcm) if pcm else b""
+        return self._filler_cache[key]
 
     async def _thinking_filler(
         self,
@@ -3069,14 +3113,23 @@ class RealtimeSession:
         thinking: asyncio.Event,
         *,
         audio: bool = True,
+        mode: str = "off",
+        phrase: str = "",
+        sound: str = "none",
     ) -> None:
-        """Babble while no answer text has come out (``thinking_audio=filler``).
+        """Sound while no answer text has come out (``thinking_audio=on``).
 
-        After ~1 s without text (reasoning, a long prefill), play the
-        session's filler phrases one at a time, every ~3.5 s, until the first
-        text arrives or the response is cancelled. Also tells the client
-        with ``response.thinking`` (sent whether or not there is filler).
+        After ~1 s without text (reasoning, a long prefill): ``phrase`` once
+        («Déjame pensar…», in the session's voice), then ``sound`` in a loop
+        (soft elevator music or a chime) until the first words arrive, the
+        response is cancelled or ``realtime_thinking_max_s`` runs out. The
+        loop goes out at playback speed, at most ~0.5 s ahead, so it stops
+        almost as soon as the answer starts; a burst would have left minutes
+        of music queued in the client. Chunks carry ``filler: true``.
+        ``response.thinking`` is sent whether or not there is sound.
         """
+        from ocabra.config import settings
+
         try:
             await asyncio.wait_for(answer_started.wait(), timeout=1.0)
             return
@@ -3087,19 +3140,43 @@ class RealtimeSession:
             await self._send_event(
                 "response.thinking", response_id=response_id, status="started", source="waiting"
             )
-        phrases = self.thinking_phrases or ["Mmm…"]
-        turn = 0
-        while not answer_started.is_set() and not self._cancel_event.is_set():
-            if audio and self.thinking_audio == "filler":
-                clip = await self._filler_audio(phrases[turn % len(phrases)])
-                if clip and not answer_started.is_set() and not self._cancel_event.is_set():
-                    self._filler_played_for = response_id
-                    await self._send_audio(clip, response_id, item_id, filler=True)
-            turn += 1
-            try:
-                await asyncio.wait_for(answer_started.wait(), timeout=3.5)
-            except TimeoutError:
+        if not audio or mode != "on":
+            return
+
+        bps = bytes_per_second(self.output_audio_format, self.output_audio_rate)
+        started = time.monotonic()
+        sent_s = 0.0
+
+        def stopped() -> bool:
+            return answer_started.is_set() or self._cancel_event.is_set()
+
+        if phrase:
+            clip = await self._filler_audio(phrase)
+            if clip and not stopped():
+                self._filler_played_for = response_id
+                await self._send_audio(clip, response_id, item_id, filler=True)
+                sent_s += len(clip) / bps
+        loop = await self._thinking_loop_audio(sound) if sound != "none" else b""
+        if not loop:
+            return
+        step = max(2, int(bps * 0.25) // 2 * 2)  # 0.25 s, whole samples
+        position = 0
+        max_s = float(settings.realtime_thinking_max_s)
+        while not stopped() and time.monotonic() - started < max_s:
+            ahead = sent_s - (time.monotonic() - started)
+            if ahead > 0.5:
+                try:
+                    await asyncio.wait_for(answer_started.wait(), timeout=ahead - 0.4)
+                except TimeoutError:
+                    pass
                 continue
+            chunk = loop[position : position + step]
+            if len(chunk) < step:  # wrap around the loop
+                chunk += loop[: step - len(chunk)]
+            position = (position + step) % len(loop)
+            self._filler_played_for = response_id
+            await self._send_audio(chunk, response_id, item_id, filler=True)
+            sent_s += len(chunk) / bps
 
     async def _end_thinking(
         self, response_id: str, thinking: asyncio.Event, done: list[bool]
@@ -3214,7 +3291,8 @@ class RealtimeSession:
             "reasoning_effort": self.reasoning_effort,
             "reasoning_budget": self.reasoning_budget,
             "thinking_audio": self.thinking_audio,
-            "thinking_phrases": self.thinking_phrases,
+            "thinking_phrase": self.thinking_phrase,
+            "thinking_sound": self.thinking_sound,
             "input_audio_routing": self._input_audio_routing,
             "transcribe_user_audio": self._transcribe_user_audio,
         }

@@ -565,6 +565,10 @@ export interface ServerConfig {
   defaultReasoningEffort: "low" | "medium" | "high" | "off";
   realtimeDefaultSttModel: string;
   realtimeDefaultTtsModel: string;
+  realtimeDefaultReasoningEffort?: string;
+  realtimeThinkingAudio?: string;
+  realtimeThinkingPhrase?: string;
+  realtimeThinkingSound?: string;
   federationEnabled: boolean;
   federationNodeName: string;
   federationAcceptJoinRequests: boolean;

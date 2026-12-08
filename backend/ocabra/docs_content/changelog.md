@@ -16,6 +16,30 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.186.17 — 2026-12-08
+
+- **Realtime ya no carga modelos sin perfil habilitado.** Con un id canónico
+  (`ollama/gemma4:26b`), Realtime cargaba despliegues que los endpoints REST
+  rechazan con «has no enabled profile», por ejemplo uno retirado. Lo hacía
+  junto al despliegue activo y, sin sitio en la GPU, sobre todo en RAM. Ahora
+  la sesión se rechaza igual que en REST (`model_not_found`).
+- **Realtime: el balbuceo ahora es una frase y música de espera.** Antes
+  eran muletillas que se repetían sin parar si el modelo tardaba. Ahora,
+  mientras el modelo piensa, dice una frase una vez («Déjame pensar…», con la
+  voz de la sesión) y después suena un fondo suave hasta la respuesta: música
+  de ascensor o una campanita. El fondo se envía al ritmo de reproducción,
+  así que se corta casi en cuanto empiezan las palabras. Tiene un tope de
+  60 s.
+  **Acción:** `thinking_audio` pasa a ser `"on"`/`"off"` (`"filler"` sigue
+  valiendo como `"on"`). Nuevos `thinking_phrase` (texto, vacío = sin frase)
+  y `thinking_sound` (`music`, `tone` o `none`), en `session.update` o, para
+  una sola respuesta, en `response.create`. `thinking_phrases` (lista) se
+  sustituye por `thinking_phrase`; si se manda, se usa la primera.
+  Los valores por defecto se cambian en Ajustes → General → Realtime API.
+- **Realtime razona en bajo por defecto.** Las sesiones que no piden
+  `reasoning_effort` usan `low` (antes, el del modelo). Se cambia por sesión
+  o en Ajustes → General → Realtime API.
+
 ## 0.186.16 — 2026-12-08
 
 - **Realtime: balbuceo mientras el modelo piensa.** Con `session.update`

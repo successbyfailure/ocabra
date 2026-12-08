@@ -103,7 +103,15 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
   const chatModels = useMemo(
     () =>
       models
-        .filter((m) => m.capabilities.chat && !m.capabilities.rerank && !m.capabilities.score)
+        // Solo los que tienen un perfil habilitado: un despliegue retirado
+        // (ollama/gemma4:26b) se colaba aquí con el mismo nombre que el bueno.
+        .filter(
+          (m) =>
+            m.capabilities.chat &&
+            !m.capabilities.rerank &&
+            !m.capabilities.score &&
+            (m.profiles === undefined || m.profiles.some((p) => p.enabled)),
+        )
         .sort((a, b) => {
           const al = a.status === "loaded" ? 0 : 1
           const bl = b.status === "loaded" ? 0 : 1
@@ -174,7 +182,11 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
   useEffect(() => {
     api.config
       .get()
-      .then((c) => setServerConfig(c))
+      .then((c) => {
+        setServerConfig(c)
+        // El interruptor parte del valor por defecto del servidor.
+        setBabble(c?.realtimeThinkingAudio === "on")
+      })
       .catch(() => setServerConfig(null))
   }, [])
 
@@ -415,7 +427,7 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
       voice: "alloy",
       input_audio_routing: audioNative ? "auto" : "stt",
       transcribe_user_audio: transcribeUserAudio,
-      thinking_audio: babble ? "filler" : "off",
+      thinking_audio: babble ? "on" : "off",
       turn_detection:
         inputMode === "vad"
           ? { type: "server_vad", threshold: 0.5, silence_duration_ms: 600, prefix_padding_ms: 300 }
@@ -788,7 +800,7 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
         </label>
         <label
           className="flex items-center gap-2 text-xs text-muted-foreground"
-          title="Mientras el modelo piensa y aún no ha empezado a contestar, suenan muletillas cortas («Mmm…», «A ver…») con la voz de la sesión."
+          title="Mientras el modelo piensa y aún no ha empezado a contestar: una frase («Déjame pensar…») con la voz de la sesión y después un sonido suave hasta la respuesta. Frase y sonido por defecto en Ajustes → General → Realtime."
         >
           <input
             type="checkbox"
@@ -800,13 +812,13 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
                 wsRef.current.send(
                   JSON.stringify({
                     type: "session.update",
-                    session: { thinking_audio: e.target.checked ? "filler" : "off" },
+                    session: { thinking_audio: e.target.checked ? "on" : "off" },
                   }),
                 )
               }
             }}
           />
-          Balbuceo al pensar (muletillas mientras el modelo razona)
+          Sonido mientras piensa (frase y música suave)
         </label>
 
         {inputMode === "ptt" ? (

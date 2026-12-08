@@ -234,7 +234,8 @@ def _thinking_session(thinking_audio: str):
     session._llm_ready.set()  # noqa: SLF001
     session.modalities = ["text", "audio"]
     session.thinking_audio = thinking_audio
-    session.thinking_phrases = ["Mmm…"]
+    session.thinking_phrase = "Mmm…"
+    session.thinking_sound = "none"
     session._filler_audio = AsyncMock(return_value=b"\x00\x00" * 4800)  # noqa: SLF001
 
     async def synth(text, response_id, item_id):
@@ -307,3 +308,98 @@ def test_session_update_sets_thinking_audio():
     session = _session()
     snapshot = session._session_snapshot_beta()  # noqa: SLF001
     assert snapshot["thinking_audio"] == "off"
+
+
+def _filler_seconds(session) -> list[float]:
+    """Seconds of each filler chunk sent (PCM16 at the session's output rate)."""
+    bps = session.output_audio_rate * 2
+    return [len(base64.b64decode(e["delta"])) / bps for e in _sent(session) if e.get("filler")]
+
+
+@pytest.mark.asyncio
+async def test_thinking_says_the_phrase_once_then_loops_the_sound_at_playback_speed():
+    """The 0.186.16 babble repeated phrases; now: «Déjame pensar…» once, then a
+    soft loop sent at playback speed (never far ahead), cut by the answer."""
+    session = _thinking_session("on")
+    session.thinking_phrase = "Déjame pensar…"
+    session.thinking_sound = "tone"
+    session._filler_audio = AsyncMock(return_value=b"\x00\x00" * 4800)  # noqa: SLF001 - 0.2 s
+
+    async def thinker(messages, **kwargs):
+        for _ in range(30):  # ~3 s of thinking
+            await asyncio.sleep(0.1)
+            yield {"type": "reasoning"}
+        yield {"type": "content", "text": "Listo."}
+        yield {"type": "finish", "reason": "stop"}
+
+    session._stream_llm = thinker  # noqa: SLF001
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    await asyncio.wait_for(session._run_pipeline(), timeout=8)  # noqa: SLF001
+    elapsed = loop.time() - t0
+    assert session._filler_audio.await_count == 1  # noqa: SLF001 - the phrase, once
+    chunks = _filler_seconds(session)
+    assert len(chunks) >= 4  # phrase + several loop chunks
+    # Never queued much more than was played: the answer is not stuck behind
+    # minutes of music.
+    assert sum(chunks) <= (elapsed - 1.0) + 0.8
+
+
+@pytest.mark.asyncio
+async def test_thinking_sound_stops_at_its_time_limit(monkeypatch):
+    from ocabra.config import settings
+
+    monkeypatch.setattr(settings, "realtime_thinking_max_s", 1)
+    session = _thinking_session("on")
+    session.thinking_phrase = ""
+    session.thinking_sound = "tone"
+    answer_started = asyncio.Event()
+    await asyncio.wait_for(
+        session._thinking_filler(  # noqa: SLF001
+            "r1", "i1", answer_started, asyncio.Event(), mode="on", phrase="", sound="tone"
+        ),
+        timeout=4,
+    )
+    assert 0 < sum(_filler_seconds(session)) <= 1.8
+
+
+@pytest.mark.asyncio
+async def test_response_create_can_turn_the_thinking_sound_off_for_one_response():
+    session = _thinking_session("on")
+    session._stream_llm = _slow_thinker  # noqa: SLF001
+    await asyncio.wait_for(  # noqa: SLF001
+        session._run_pipeline(response_overrides={"thinking_audio": "off"}), timeout=5
+    )
+    assert not _filler_seconds(session)
+
+
+def test_realtime_reasons_low_by_default():
+    session = _session()
+    assert session.reasoning_effort == "low"
+    assert session._session_snapshot_beta()["thinking_sound"] in ("music", "tone", "none")  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_realtime_refuses_a_canonical_id_whose_profiles_are_all_disabled():
+    from ocabra.api.openai.realtime import resolve_realtime_model_id
+
+    registry = MagicMock()
+    registry.get = AsyncMock(return_value=None)
+    registry.list_by_model = AsyncMock(
+        return_value=[SimpleNamespace(profile_id="gemma4:26b-ollama", enabled=False)]
+    )
+    assert (
+        await resolve_realtime_model_id(
+            "ollama/gemma4:26b", profile_registry=registry, model_manager=MagicMock()
+        )
+        is None
+    )
+    registry.list_by_model = AsyncMock(
+        return_value=[SimpleNamespace(profile_id="gemma4:26b", enabled=True)]
+    )
+    assert (
+        await resolve_realtime_model_id(
+            "llamacpp_mks/gemma4:26b", profile_registry=registry, model_manager=MagicMock()
+        )
+        == "llamacpp_mks/gemma4:26b"
+    )

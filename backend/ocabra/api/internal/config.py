@@ -187,6 +187,27 @@ class ServerConfigPatch(BaseModel):
             "(profile_id, router profile_id, or literal model_id)"
         ),
     )
+    realtime_default_reasoning_effort: str | None = Field(
+        default=None,
+        alias="realtimeDefaultReasoningEffort",
+        description="reasoning_effort of Realtime sessions that do not set one "
+        "('' = the model's default).",
+    )
+    realtime_default_thinking_audio: str | None = Field(
+        default=None,
+        alias="realtimeThinkingAudio",
+        description="Sound while the LLM thinks in Realtime: on/off.",
+    )
+    realtime_thinking_phrase: str | None = Field(
+        default=None,
+        alias="realtimeThinkingPhrase",
+        description="Phrase said once when thinking starts ('' = none).",
+    )
+    realtime_thinking_sound: str | None = Field(
+        default=None,
+        alias="realtimeThinkingSound",
+        description="Loop after the phrase: music, tone or none.",
+    )
     federation_enabled: bool | None = Field(
         default=None,
         alias="federationEnabled",
@@ -401,6 +422,10 @@ def _build_config_response(request: Request) -> dict[str, Any]:
         "defaultReasoningEffort": settings.default_reasoning_effort,
         "realtimeDefaultSttModel": settings.realtime_default_stt_model,
         "realtimeDefaultTtsModel": settings.realtime_default_tts_model,
+        "realtimeDefaultReasoningEffort": settings.realtime_default_reasoning_effort,
+        "realtimeThinkingAudio": settings.realtime_default_thinking_audio,
+        "realtimeThinkingPhrase": settings.realtime_thinking_phrase,
+        "realtimeThinkingSound": settings.realtime_thinking_sound,
         "federationEnabled": settings.federation_enabled,
         "federationNodeName": settings.federation_node_name,
         "federationAcceptJoinRequests": settings.federation_accept_join_requests,
@@ -744,6 +769,40 @@ async def patch_config(
     if "realtime_default_tts_model" in payload:
         settings.realtime_default_tts_model = str(payload["realtime_default_tts_model"] or "")
         await _persist("realtime_default_tts_model", settings.realtime_default_tts_model)
+    if "realtime_default_reasoning_effort" in payload:
+        from ocabra.api.openai._deps import (
+            _REASONING_EFFORT_LEVELS,
+            _REASONING_EFFORT_OFF,
+        )
+
+        value = str(payload["realtime_default_reasoning_effort"] or "").strip().lower()
+        if value and value not in (_REASONING_EFFORT_LEVELS | _REASONING_EFFORT_OFF):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "realtimeDefaultReasoningEffort must be empty or one of "
+                    f"{sorted(_REASONING_EFFORT_LEVELS | _REASONING_EFFORT_OFF)}"
+                ),
+            )
+        settings.realtime_default_reasoning_effort = value
+        await _persist("realtime_default_reasoning_effort", value)
+    if "realtime_default_thinking_audio" in payload:
+        value = str(payload["realtime_default_thinking_audio"] or "off").strip().lower()
+        if value not in ("on", "off"):
+            raise HTTPException(status_code=422, detail="realtimeThinkingAudio must be on or off")
+        settings.realtime_default_thinking_audio = value
+        await _persist("realtime_default_thinking_audio", value)
+    if "realtime_thinking_phrase" in payload:
+        settings.realtime_thinking_phrase = str(payload["realtime_thinking_phrase"] or "")[:200]
+        await _persist("realtime_thinking_phrase", settings.realtime_thinking_phrase)
+    if "realtime_thinking_sound" in payload:
+        value = str(payload["realtime_thinking_sound"] or "none").strip().lower()
+        if value not in ("music", "tone", "none"):
+            raise HTTPException(
+                status_code=422, detail="realtimeThinkingSound must be music, tone or none"
+            )
+        settings.realtime_thinking_sound = value
+        await _persist("realtime_thinking_sound", value)
 
     if "federation_node_name" in payload:
         settings.federation_node_name = str(payload["federation_node_name"] or "")

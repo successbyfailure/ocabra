@@ -21,6 +21,10 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
   const [realtimeDefaultSttModel, setRealtimeDefaultSttModel] = useState(config.realtimeDefaultSttModel ?? "")
   const [realtimeDefaultTtsModel, setRealtimeDefaultTtsModel] = useState(config.realtimeDefaultTtsModel ?? "")
   const [defaultReasoningEffort, setDefaultReasoningEffort] = useState(config.defaultReasoningEffort)
+  const [rtReasoning, setRtReasoning] = useState(config.realtimeDefaultReasoningEffort ?? "low")
+  const [rtThinkingAudio, setRtThinkingAudio] = useState(config.realtimeThinkingAudio ?? "off")
+  const [rtThinkingPhrase, setRtThinkingPhrase] = useState(config.realtimeThinkingPhrase ?? "")
+  const [rtThinkingSound, setRtThinkingSound] = useState(config.realtimeThinkingSound ?? "music")
 
   const [sttModels, setSttModels] = useState<ModelOption[]>([])
   const [ttsModels, setTtsModels] = useState<ModelOption[]>([])
@@ -32,6 +36,10 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     setRealtimeDefaultSttModel(config.realtimeDefaultSttModel ?? "")
     setRealtimeDefaultTtsModel(config.realtimeDefaultTtsModel ?? "")
     setDefaultReasoningEffort(config.defaultReasoningEffort)
+    setRtReasoning(config.realtimeDefaultReasoningEffort ?? "low")
+    setRtThinkingAudio(config.realtimeThinkingAudio ?? "off")
+    setRtThinkingPhrase(config.realtimeThinkingPhrase ?? "")
+    setRtThinkingSound(config.realtimeThinkingSound ?? "music")
   }, [
     config.energyCostEurKwh,
     config.idleTimeoutSeconds,
@@ -39,6 +47,10 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     config.realtimeDefaultSttModel,
     config.realtimeDefaultTtsModel,
     config.defaultReasoningEffort,
+    config.realtimeDefaultReasoningEffort,
+    config.realtimeThinkingAudio,
+    config.realtimeThinkingPhrase,
+    config.realtimeThinkingSound,
   ])
 
   useEffect(() => {
@@ -96,6 +108,10 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
         realtimeDefaultSttModel,
         realtimeDefaultTtsModel,
         defaultReasoningEffort,
+        realtimeDefaultReasoningEffort: rtReasoning,
+        realtimeThinkingAudio: rtThinkingAudio,
+        realtimeThinkingPhrase: rtThinkingPhrase,
+        realtimeThinkingSound: rtThinkingSound,
       })
       toast.success("General settings guardadas")
     } catch {
@@ -200,7 +216,61 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
             ]}
           />
         </div>
+        <div className="space-y-1">
+          <span className="text-sm text-muted-foreground">Razonamiento por defecto</span>
+          <StyledSelect
+            value={rtReasoning}
+            onValueChange={setRtReasoning}
+            className="w-full"
+            options={[
+              { value: "low", label: "Bajo (recomendado en voz)" },
+              { value: "medium", label: "Medio" },
+              { value: "high", label: "Alto" },
+              { value: "off", label: "Sin razonar" },
+              { value: "", label: "El del modelo" },
+            ]}
+          />
+        </div>
+        <div className="space-y-1">
+          <span className="text-sm text-muted-foreground">Sonido mientras piensa</span>
+          <StyledSelect
+            value={rtThinkingAudio}
+            onValueChange={setRtThinkingAudio}
+            className="w-full"
+            options={[
+              { value: "off", label: "Desactivado" },
+              { value: "on", label: "Activado" },
+            ]}
+          />
+        </div>
+        <div className="space-y-1">
+          <span className="text-sm text-muted-foreground">Frase al empezar a pensar</span>
+          <input
+            value={rtThinkingPhrase}
+            onChange={(e) => setRtThinkingPhrase(e.target.value)}
+            placeholder="Vacío = sin frase"
+            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+          />
+        </div>
+        <div className="space-y-1">
+          <span className="text-sm text-muted-foreground">Sonido de fondo después</span>
+          <StyledSelect
+            value={rtThinkingSound}
+            onValueChange={setRtThinkingSound}
+            className="w-full"
+            options={[
+              { value: "music", label: "Música suave (ascensor)" },
+              { value: "tone", label: "Tono suave cada 2,5 s" },
+              { value: "none", label: "Ninguno" },
+            ]}
+          />
+        </div>
       </div>
+      <p className="text-xs text-muted-foreground -mt-1">
+        Cada sesión puede cambiarlos con <code>session.update</code> (o para una sola respuesta en{" "}
+        <code>response.create</code>): <code>reasoning_effort</code>, <code>thinking_audio</code>,{" "}
+        <code>thinking_phrase</code>, <code>thinking_sound</code>.
+      </p>
 
       <button
         type="button"
