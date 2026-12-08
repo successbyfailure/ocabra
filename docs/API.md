@@ -468,6 +468,17 @@ la ruta (regla propia en Caddy).
 | POST | `/ocabra/training/wakeword/estimate` | Estimate a job's duration per stage (measured rates or defaults) | `model_manager` |
 | PATCH | `/ocabra/training/wakeword/jobs/{job_id}/cutoff` | Save the served threshold (rewrites the ESPHome manifest) | `model_manager` |
 | POST | `/ocabra/training/wakeword/jobs/{job_id}/test` | Try the trained model on a recording (≤15 s) | `model_manager` |
+| GET | `/ocabra/training/wakeword/devices/boards` | Boards the recorder firmware supports (and whether it is published here) | `model_manager` |
+| GET | `/ocabra/training/wakeword/devices/firmware/{board}` | Recorder firmware image (flash at 0x0; `X-Nvs-Offset` says where the NVS goes) | `model_manager` |
+| GET | `/ocabra/training/wakeword/devices` | The caller's recorder boards (admin: all), with connection and mic level | `model_manager` |
+| POST | `/ocabra/training/wakeword/devices` | Register a recorder board (`{name, board}`) | `model_manager` |
+| GET | `/ocabra/training/wakeword/devices/{device_id}` | One board: connected, monitor, `level_dbfs` | `model_manager` (dueño) |
+| PATCH | `/ocabra/training/wakeword/devices/{device_id}` | Rename a board | `model_manager` (dueño) |
+| DELETE | `/ocabra/training/wakeword/devices/{device_id}` | Forget a board (its token stops working) | `model_manager` (dueño) |
+| POST | `/ocabra/training/wakeword/devices/{device_id}/install` | NVS image with WiFi, URL and a new token (`{ssid, password}`; the password is not stored) | `model_manager` (dueño) |
+| POST | `/ocabra/training/wakeword/devices/{device_id}/monitor` | Turn the mic level meter on/off (`{on}`) | `model_manager` (dueño) |
+| POST | `/ocabra/training/wakeword/devices/{device_id}/record` | Record a take with the board's mic into a sample set (`{set_id, ms, speaker}`) | `model_manager` (dueño) |
+| WS | `/ocabra/training/wakeword/devices/ws` | The recorder firmware's connection (`Authorization: Bearer owd_…`) | token de la placa |
 | GET | `/wakewords/{job_id}/{token}/{filename}` | Trained wake word for ESPHome (`<slug>.json` / `<slug>.tflite`) | token en la ruta (sin auth) |
 
 ## Daemon Ollama

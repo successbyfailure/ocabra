@@ -41,6 +41,9 @@ dependencies = [
     "ai-edge-litert>=2.4",
     "pymicro-features>=2.0",
     "numpy>=1.26",
+    # Partición NVS (WiFi + token) de las placas grabadoras de palabras de
+    # activación, generada al instalar el firmware desde el navegador.
+    "esp-idf-nvs-partition-gen>=0.4",
 ]
 
 [project.optional-dependencies]

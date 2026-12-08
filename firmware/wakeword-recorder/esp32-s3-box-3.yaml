@@ -1,0 +1,80 @@
+# Grabadora de oCabra para la ESP32-S3-BOX-3.
+#
+# Pines del micrófono (ES7210 por I2C + I2S) copiados de la configuración
+# oficial de ESPHome para la BOX-3 (esphome/wake-word-voice-assistants).
+# La URL, el token y el WiFi los graba oCabra en la partición NVS al instalar;
+# para probar a mano: esphome run con --substitutions url=... token=...
+substitutions:
+  url: ""
+  token: ""
+
+esphome:
+  name: ocabra-grabadora
+  friendly_name: oCabra grabadora
+  name_add_mac_suffix: true
+  project:
+    name: ocabra.wakeword-recorder
+    version: "0.1.0"
+
+esp32:
+  board: esp32s3box
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+
+wifi:
+  ap:
+    ssid: "oCabra grabadora"
+
+captive_portal:
+
+improv_serial:
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+i2c:
+  - id: i2c_adc_dac
+    scl: GPIO18
+    sda: GPIO8
+
+i2s_audio:
+  - id: i2s_audio_bus
+    i2s_lrclk_pin:
+      number: GPIO45
+      ignore_strapping_warning: true
+    i2s_bclk_pin: GPIO17
+    i2s_mclk_pin: GPIO2
+
+audio_adc:
+  - platform: es7210
+    i2c_id: i2c_adc_dac
+    id: es7210_adc
+    bits_per_sample: 16bit
+    sample_rate: 16000
+
+microphone:
+  - platform: i2s_audio
+    id: box_mic
+    i2s_audio_id: i2s_audio_bus
+    sample_rate: 16000
+    i2s_din_pin: GPIO16
+    bits_per_sample: 16bit
+    adc_type: external
+
+ocabra_recorder:
+  board: esp32-s3-box-3
+  microphone:
+    microphone: box_mic
+  url: ${url}
+  token: ${token}

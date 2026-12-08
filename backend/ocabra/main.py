@@ -315,6 +315,10 @@ from ocabra.api.internal.trtllm import router as trtllm_router  # noqa: E402
 from ocabra.api.internal.users import router as users_router  # noqa: E402
 from ocabra.api.internal.wakeword import public_router as wakeword_public_router  # noqa: E402
 from ocabra.api.internal.wakeword import router as wakeword_router  # noqa: E402
+from ocabra.api.internal.wakeword_devices import (  # noqa: E402
+    device_router as wakeword_device_socket_router,
+)
+from ocabra.api.internal.wakeword_devices import router as wakeword_devices_router  # noqa: E402
 from ocabra.api.metrics import router as metrics_router  # noqa: E402
 from ocabra.core.privacy import require_storage_allowed  # noqa: E402
 
@@ -333,6 +337,14 @@ app.include_router(
     include_in_schema=False,
     dependencies=[Depends(require_storage_allowed)],
 )
+app.include_router(
+    wakeword_devices_router,
+    prefix="/ocabra",
+    include_in_schema=False,
+    dependencies=[Depends(require_storage_allowed)],
+)
+# Las placas grabadoras se autentican con su token (y comprueban zero_data ellas).
+app.include_router(wakeword_device_socket_router, prefix="/ocabra", include_in_schema=False)
 # Sin auth: ESPHome descarga aquí la palabra de activación (token en la ruta).
 app.include_router(
     wakeword_public_router,

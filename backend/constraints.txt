@@ -26,6 +26,8 @@ charset-normalizer==3.5.2
 click==8.5.1
 cryptography==50.0.2
 docker==7.2.0
+esp-idf-nvs-partition-gen==0.4.0
+esp-pylib==1.2.1
 fastapi==0.163.1
 filelock==4.2.10
 flatbuffers==25.12.19
@@ -44,9 +46,11 @@ idna==3.20
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
 Mako==1.4.3
+markdown-it-py==4.3.0
 MarkupSafe==3.0.4
 mcp==2.3.0
 mcp-types==2.3.0
+mdurl==0.1.2
 ml_dtypes==0.7.0
 numpy==2.4.6
 nvidia-ml-py==13.615.71
@@ -66,6 +70,7 @@ pycparser==3.12
 pydantic==2.14.3
 pydantic-settings==2.16.3
 pydantic_core==2.50.4
+pygments==2.21.0
 PyJWT==2.15.1
 pymicro-features==2.0.2
 pynvml==13.0.1
@@ -75,6 +80,8 @@ PyYAML==6.0.3
 redis==8.1.0
 referencing==0.37.0
 requests==2.34.2
+rich==15.0.0
+rich-click==1.9.9
 rpds-py==2026.9.1
 SQLAlchemy==2.1.9
 sse-starlette==3.7.0

@@ -73,3 +73,27 @@ class WakewordJob(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WakewordDevice(Base):
+    """Una placa ESP con el firmware grabadora de oCabra (graba muestras con su micrófono).
+
+    Se conecta sola a oCabra por WebSocket con ``token`` (aquí solo su hash);
+    oCabra lo genera al instalar el firmware desde el navegador y lo graba en
+    la partición NVS junto al WiFi. Es de quien la instaló: solo él (o un
+    administrador) puede hacerla grabar.
+    """
+
+    __tablename__ = "wakeword_devices"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    # esp32-s3-box-3 | atom-echo | waveshare-s3-audio | esp32-inmp441 | esp32s3-inmp441
+    board: Mapped[str] = mapped_column(Text, nullable=False)
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    # Lo que la placa dice al conectarse (hello).
+    mac: Mapped[str | None] = mapped_column(Text, nullable=True)
+    firmware: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
