@@ -154,6 +154,9 @@ export function normalizeJob(raw: unknown): WakewordJob {
     esphomeYaml: str(r, "esphome_yaml"),
     parentId: str(r, "parent_id"),
     error: str(r, "error"),
+    trainerUpdates: list(pick(r, "trainer_updates"))
+      .filter(isRecord)
+      .map((u) => ({ version: numOrNull(u, "version") ?? 0, text: str(u, "text") ?? "", needsUserTakes: u.needs_user_takes === true })),
     createdAt: str(r, "created_at"),
     startedAt: str(r, "started_at"),
     finishedAt: str(r, "finished_at"),
@@ -236,7 +239,9 @@ export function normalizeSampleSet(raw: unknown): WakewordSampleSet {
   return {
     id: String(r.id ?? ""),
     name: String(r.name ?? ""),
-    kind: (str(r, "kind") === "ambient" ? "ambient" : "positive") as WakewordSampleKind,
+    // Los tres tipos; antes todo lo que no era «ambient» pasaba por «positive» y
+    // los conjuntos de frases parecidas se tomaban por tomas de la palabra (09/12).
+    kind: (["ambient", "near_miss"].includes(str(r, "kind") ?? "") ? str(r, "kind") : "positive") as WakewordSampleKind,
     language: str(r, "language"),
     phrase: str(r, "phrase"),
     sampleCount: numOrNull(r, "sample_count") ?? 0,

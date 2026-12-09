@@ -969,7 +969,7 @@ export function normalizePhrase(text: string | null | undefined): string {
     .trim()
 }
 
-type SetLike = { id: string; kind: string; language: string | null; phrase: string | null; sampleCount: number }
+type SetLike = { id: string; kind: string; language: string | null; phrase: string | null; sampleCount: number; totalSeconds?: number }
 
 const sameLanguage = (a: string | null, b: string) => !a || a.split("-")[0] === b.split("-")[0]
 
@@ -1055,4 +1055,38 @@ export function iteratePayload(
 /** Config completa del trabajo nuevo (como la mezcla el backend), para pedir la estimación. */
 export function iteratedConfig(job: Pick<WakewordJob, "id" | "config">, payload: ReturnType<typeof iteratePayload>): WakewordConfig {
   return deepMerge(deepMerge(defaultConfig(), job.config ?? {}), payload.config)
+}
+
+
+/** Un motivo para reentrenar una palabra terminada. */
+export interface RetrainReason {
+  kind: "takes" | "near" | "ambient" | "trainer"
+  text: string
+}
+
+/**
+ * Por qué convendría reentrenar: grabaciones nuevas que el modelo no usó y
+ * mejoras del entrenador posteriores que le afectan. Vacío si no hace falta.
+ */
+export function retrainReasons(
+  job: Pick<WakewordJob, "status" | "config" | "report" | "trainerUpdates">,
+  sets: { positive: SetLike | null; near: SetLike | null; ambient: SetLike | null; all: SetLike[] },
+): RetrainReason[] {
+  if (job.status !== "completed") return []
+  const out: RetrainReason[] = []
+  const fresh = sets.positive ? newTakes(sets.positive, sets.all, job) : null
+  if (fresh != null && fresh > 0) out.push({ kind: "takes", text: `${fmtInt(fresh)} toma${fresh === 1 ? "" : "s"} vuestra${fresh === 1 ? "" : "s"} de la palabra que este modelo aún no ha usado.` })
+  const nearUsed = job.config.negatives?.near_miss_sets ?? []
+  if (sets.near && sets.near.sampleCount > 0 && !nearUsed.includes(sets.near.id)) {
+    out.push({ kind: "near", text: `${fmtInt(sets.near.sampleCount)} frase${sets.near.sampleCount === 1 ? "" : "s"} parecida${sets.near.sampleCount === 1 ? "" : "s"} grabadas que este modelo no conoce.` })
+  }
+  const ambientUsed = job.config.negatives?.ambient_sets ?? []
+  if (sets.ambient && sets.ambient.sampleCount > 0 && !ambientUsed.includes(sets.ambient.id)) {
+    out.push({ kind: "ambient", text: `${Math.round((sets.ambient.totalSeconds ?? 0) / 60)} min de ruido de la casa que este modelo no ha usado.` })
+  }
+  const usedTakes = (job.config.sources?.user_sets ?? []).length > 0
+  for (const update of job.trainerUpdates ?? []) {
+    if (!update.needsUserTakes || usedTakes) out.push({ kind: "trainer", text: update.text })
+  }
+  return out
 }

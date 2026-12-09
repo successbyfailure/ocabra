@@ -61,6 +61,32 @@ logger = structlog.get_logger(__name__)
 SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "training" / "wakeword"
 ACTIVE = ("queued", "preparing", "training")
 RUNNING = ("preparing", "training")
+#: Versión del entrenador con la que se crea un trabajo (``config._trainer``; los
+#: anteriores a esto no la llevan y cuentan como 1). Súbela cuando un cambio del
+#: entrenador haga que merezca la pena reentrenar, y explica por qué en
+#: ``TRAINER_CHANGES``: la ficha de cada palabra avisa de lo que le afecta.
+TRAINER_VERSION = 2
+#: version → (qué mejoró, solo afecta a los trabajos con tomas propias)
+TRAINER_CHANGES: dict[int, tuple[str, bool]] = {
+    2: (
+        "El entrenamiento recorta ahora el silencio de vuestras tomas: con él, la palabra "
+        "quedaba medio fuera de lo que mira el modelo y aprendía peor de vuestra voz.",
+        True,
+    ),
+}
+
+
+def trainer_updates(config: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Mejoras del entrenador posteriores a las de este trabajo: ``[{version,
+    text, needs_user_takes}]``."""
+    version = int((config or {}).get("_trainer") or 1)
+    return [
+        {"version": v, "text": text, "needs_user_takes": needs}
+        for v, (text, needs) in sorted(TRAINER_CHANGES.items())
+        if v > version
+    ]
+
+
 #: Pausa antes de reintentar un trabajo que no pudo arrancar su contenedor.
 AGENT_RETRY_S = 20.0
 #: Veces que una preparación cortada vuelve a la cola antes de darla por fallida.
@@ -974,6 +1000,8 @@ class WakewordManager:
     ) -> WakewordJob:
         config = dict(data.get("config") or {})
         config.pop("_owner", None)
+        # El que lo va a entrenar, no el del trabajo del que sale («Mejorar»).
+        config["_trainer"] = TRAINER_VERSION
         await self._check_gpu(data.get("gpu"))
         await self._check_sets(config)
         await self._check_reuse(config)

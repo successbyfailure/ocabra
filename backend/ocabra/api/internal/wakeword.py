@@ -100,7 +100,7 @@ def job_dict(row: WakewordJob, base: str | None, *, full: bool = True) -> dict[s
         else None
     )
     public_url = f"{base}{public_path}" if (public_path and base) else public_path
-    from ocabra.core.wakeword_manager import esphome_yaml
+    from ocabra.core.wakeword_manager import TRAINER_VERSION, esphome_yaml, trainer_updates
 
     return {
         "id": str(row.id),
@@ -121,6 +121,10 @@ def job_dict(row: WakewordJob, base: str | None, *, full: bool = True) -> dict[s
         "public_url": public_url,
         "esphome_yaml": esphome_yaml(public_url) if public_url else None,
         "error": row.error,
+        "trainer_version": int((row.config or {}).get("_trainer") or 1),
+        "trainer_current": TRAINER_VERSION,
+        # Lo que ha mejorado el entrenador desde este trabajo (aviso de reentrenar).
+        "trainer_updates": trainer_updates(row.config),
         "created_at": _iso(row.created_at),
         "started_at": _iso(row.started_at),
         "finished_at": _iso(row.finished_at),

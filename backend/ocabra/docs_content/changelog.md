@@ -16,6 +16,16 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.190.2 — 2026-12-09
+
+- **Palabras de activación:** cada trabajo dice con qué versión del entrenador
+  se hizo (`trainer_version`, `trainer_current`) y qué ha mejorado desde
+  entonces (`trainer_updates`: `[{version, text, needs_user_takes}]`). La
+  interfaz lo usa para avisar de cuándo conviene reentrenar. Los trabajos
+  anteriores cuentan como versión 1.
+- Corregido: los conjuntos de frases parecidas (`near_miss`) se mostraban en la
+  interfaz como tomas de la palabra y su guía no llegaba a abrirse.
+
 ## 0.190.0 — 2026-12-09
 
 - **Palabras de activación: tus grabaciones se recortan antes de entrenar.**

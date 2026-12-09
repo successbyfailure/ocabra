@@ -12,7 +12,7 @@ import { elapsed, formatBytes, pct } from "../common/format"
 import { LogViewer } from "../common/LogViewer"
 import { MetricCards } from "../common/MetricCards"
 import { StatusBadge } from "../common/StatusBadge"
-import { ImproveWithVoice, useImproveSets } from "./ImproveWithVoice"
+import { ImproveWithVoice, RetrainNotice, useImproveSets } from "./ImproveWithVoice"
 import { InlineName } from "./InlineName"
 import { PhaseTimeline } from "./PhaseTimeline"
 import { SourceExamples } from "./SourceExamples"
@@ -492,6 +492,8 @@ export function WakewordJobDetail({
           )}
         </div>
       </section>
+
+      <RetrainNotice job={job} improve={improve} />
 
       {job.status !== "completed" && (
         <SectionCard icon={ListChecks} tone="sky" title="Progreso" description="Cada fase del entrenamiento, cuánto lleva y cuánto queda.">

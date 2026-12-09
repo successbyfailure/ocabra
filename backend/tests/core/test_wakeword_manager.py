@@ -663,3 +663,10 @@ def test_un_stream_cortado_no_es_lo_mismo_que_uno_que_no_empezo():
     from ocabra.core import docker_ops
 
     assert issubclass(docker_ops.AgentNotStarted, docker_ops.AgentUnavailable)
+
+
+def test_mejoras_del_entrenador_desde_un_trabajo():
+    assert wm.trainer_updates({}) and wm.trainer_updates({})[0]["version"] == 2
+    assert wm.trainer_updates({}) == wm.trainer_updates({"_trainer": 1})
+    assert wm.trainer_updates({"_trainer": wm.TRAINER_VERSION}) == []
+    assert all("text" in u and "needs_user_takes" in u for u in wm.trainer_updates(None))

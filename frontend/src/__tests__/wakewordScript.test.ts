@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest"
+import { normalizeJob, normalizeSampleSet } from "@/api/wakeword"
+import { retrainReasons } from "@/pages/training/wakeword/wakewordLogic"
 import { basicNearPhrases } from "@/pages/training/wakeword/NearMissPhrases"
 import {
   contributionStatus,
@@ -72,5 +74,41 @@ describe("estado del guion en la ficha", () => {
     expect(by.D.state).toBe("partial")
     expect(by.D.people[0]).toEqual({ speaker: "Ana", done: 1, target: 2 })
     expect(by.F.state).toBe("optional")
+  })
+})
+
+it("los conjuntos de frases parecidas no se confunden con tomas de la palabra", () => {
+  expect(normalizeSampleSet({ id: "n", kind: "near_miss", phrase: "Oye Glados" }).kind).toBe("near_miss")
+  expect(normalizeSampleSet({ id: "a", kind: "ambient" }).kind).toBe("ambient")
+  expect(normalizeSampleSet({ id: "p", kind: "positive" }).kind).toBe("positive")
+})
+
+describe("aviso de reentrenar", () => {
+  const update = { version: 2, text: "Recorta el silencio de vuestras tomas.", needs_user_takes: true }
+  const set = (id: string, kind: string, sample_count: number, total_seconds = 0) =>
+    normalizeSampleSet({ id, kind, language: "es", phrase: "oye pepe", sample_count, total_seconds })
+
+  it("tomas nuevas, frases parecidas y ruido sin usar, y mejoras del entrenador que le afectan", () => {
+    const job = normalizeJob({
+      id: "j",
+      status: "completed",
+      config: { sources: { user_sets: ["p"] }, negatives: { ambient_sets: [] } },
+      report: { user_samples: { train: 7, holdout: 3 } },
+      trainer_updates: [update],
+    })
+    const positive = set("p", "positive", 25)
+    const near = set("n", "near_miss", 12)
+    const ambient = set("a", "ambient", 4, 900)
+    const reasons = retrainReasons(job, { positive, near, ambient, all: [positive, near, ambient] })
+    expect(reasons.map((r) => r.kind)).toEqual(["takes", "near", "ambient", "trainer"])
+    expect(reasons[0].text).toContain("15 tomas")
+    expect(reasons[2].text).toContain("15 min")
+  })
+
+  it("sin tomas propias, la mejora del recorte no le afecta; sin terminar, nada", () => {
+    const job = normalizeJob({ id: "j", status: "completed", config: { sources: { user_sets: [] } }, trainer_updates: [update] })
+    expect(retrainReasons(job, { positive: null, near: null, ambient: null, all: [] })).toEqual([])
+    const running = normalizeJob({ id: "j", status: "training", trainer_updates: [{ ...update, needs_user_takes: false }] })
+    expect(retrainReasons(running, { positive: null, near: null, ambient: null, all: [] })).toEqual([])
   })
 })

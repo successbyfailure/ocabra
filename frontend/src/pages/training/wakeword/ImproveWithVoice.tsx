@@ -29,6 +29,7 @@ import {
   matchNearSet,
   matchPositiveSet,
   newTakes,
+  retrainReasons,
   usedUserTakes,
 } from "./wakewordLogic"
 
@@ -101,6 +102,38 @@ export function useImproveSets(job: WakewordJob): ImproveSets {
   )
 
   return { sets, positive, ambient, near, loaded, reload, ensure, reloadToken, addTake }
+}
+
+/** Evento con el id del trabajo: abre «Reentrenar» de su ficha. */
+export const RETRAIN_EVENT = "ocabra:wakeword-retrain"
+
+/** «Conviene reentrenar»: arriba de la ficha, con los motivos y el botón. */
+export function RetrainNotice({ job, improve }: { job: WakewordJob; improve: ImproveSets }) {
+  const reasons = retrainReasons(job, { positive: improve.positive, near: improve.near, ambient: improve.ambient, all: improve.sets })
+  if (!improve.loaded || reasons.length === 0) return null
+  return (
+    <section className="flex flex-wrap items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4" data-testid="ww-retrain-notice" role="status">
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/20 text-amber-200">
+        <RefreshCw size={18} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <h2 className="text-base font-semibold">Conviene reentrenar</h2>
+        <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm">
+          {reasons.map((r) => (
+            <li key={r.kind + r.text}>{r.text}</li>
+          ))}
+        </ul>
+        <p className="mt-1 text-xs text-muted-foreground">Se reutiliza lo ya generado: solo se rehacen la preparación y el entrenamiento. Este modelo se queda para comparar.</p>
+      </div>
+      <button
+        type="button"
+        onClick={() => window.dispatchEvent(new CustomEvent(RETRAIN_EVENT, { detail: job.id }))}
+        className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground"
+      >
+        <RefreshCw size={14} /> Reentrenar
+      </button>
+    </section>
+  )
 }
 
 const btn = "inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-muted disabled:opacity-50"
@@ -221,11 +254,23 @@ export function ImproveWithVoice({
     }
   }
 
+  const hasSomething = (positive?.sampleCount ?? 0) > 0 || includeNear || includeAmbient
   const retrainBlocker = active
     ? "Espera a que termine este entrenamiento; mientras, podéis seguir grabando."
-    : !positive || positive.sampleCount === 0
+    : !hasSomething
       ? "Graba o sube primero algunas tomas."
       : null
+
+  // El aviso «Conviene reentrenar» de arriba de la ficha abre esta misma confirmación.
+  useEffect(() => {
+    const onAsk = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== job.id || retrainBlocker) return
+      document.getElementById("ww-improve")?.scrollIntoView({ behavior: "smooth", block: "start" })
+      void askRetrain()
+    }
+    window.addEventListener(RETRAIN_EVENT, onAsk)
+    return () => window.removeEventListener(RETRAIN_EVENT, onAsk)
+  })
   const freshText =
     fresh == null
       ? null
@@ -453,7 +498,11 @@ function GuideDialog({
             <li className="rounded-md border border-border p-2.5 text-muted-foreground"><strong>F · Susurrando</strong> (opcional): 5 veces.</li>
             <li className="flex items-start gap-1.5 rounded-md border border-border p-2.5 text-muted-foreground">
               <Zap size={14} className="mt-0.5 shrink-0 text-amber-300" />
-              <span><strong>«{job.wakeWord}, enciende la luz»</strong> no se graba para entrenar (aprende con la palabra al final): pruébalo en directo en «Probar».</span>
+              <span>
+                <strong>No grabes la palabra seguida de una orden</strong> («{job.wakeWord}, enciende la luz»). El modelo se fija en el final de cada
+                toma: con una orden detrás, aprendería «enciende la luz» en vez de la palabra. Para comprobar que funciona en una frase así, dila en
+                «Probar» con un dispositivo remoto.
+              </span>
             </li>
           </ol>
           <nav className="flex flex-wrap gap-1 border-b border-border" aria-label="Qué grabar">

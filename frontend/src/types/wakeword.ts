@@ -157,6 +157,8 @@ export interface WakewordJob {
   esphomeYaml: string | null
   parentId: string | null
   error: string | null
+  /** Mejoras del entrenador posteriores a este trabajo (aviso de reentrenar). */
+  trainerUpdates: { version: number; text: string; needsUserTakes: boolean }[]
   createdAt: string | null
   startedAt: string | null
   finishedAt: string | null
