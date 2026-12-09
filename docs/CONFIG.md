@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 417 variables, pero una instalación solo necesita las de la
+oCabra lee 418 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -324,8 +324,9 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `LLAMA_CPP_LIVE_CONTEXT_ENABLED` | `false` | .env (avanzado; casi nunca hace falta) | Contexto en vivo (solo el fork): cambiar el contexto sin recargar, encoger antes de expulsar y volver a crecer en reposo. |
 | `LLAMA_CPP_LIVE_CONTEXT_DRAIN_TIMEOUT_S` | `30.0` | .env (avanzado; casi nunca hace falta) | Contexto en vivo (solo el fork): cambiar el contexto sin recargar, encoger antes de expulsar y volver a crecer en reposo. |
 | `LLAMA_CPP_SHRINK_BEFORE_EVICT` | `true` | .env (avanzado; casi nunca hace falta) | Contexto en vivo (solo el fork): cambiar el contexto sin recargar, encoger antes de expulsar y volver a crecer en reposo. |
-| `LLAMA_CPP_SHRINK_MIN_CONTEXT` | `32768` | .env (avanzado; casi nunca hace falta) | Contexto en vivo (solo el fork): cambiar el contexto sin recargar, encoger antes de expulsar y volver a crecer en reposo. |
-| `LLAMA_CPP_REGROW_WHEN_IDLE` | `true` | .env (avanzado; casi nunca hace falta) | Contexto en vivo (solo el fork): cambiar el contexto sin recargar, encoger antes de expulsar y volver a crecer en reposo. |
+| `LLAMA_CPP_AUTO_SPLIT_REBALANCE` | `true` | .env (avanzado; casi nunca hace falta) | Un reparto entre varias GPUs calculado por oCabra (preset con reparto automático) se adapta al cargar si una tarjeta no puede liberar su parte y las otras tienen sitio. Uno puesto a mano no se toca nunca. |
+| `LLAMA_CPP_SHRINK_MIN_CONTEXT` | `32768` | .env (avanzado; casi nunca hace falta) | Un reparto entre varias GPUs calculado por oCabra (preset con reparto automático) se adapta al cargar si una tarjeta no puede liberar su parte y las otras tienen sitio. Uno puesto a mano no se toca nunca. |
+| `LLAMA_CPP_REGROW_WHEN_IDLE` | `true` | .env (avanzado; casi nunca hace falta) | Un reparto entre varias GPUs calculado por oCabra (preset con reparto automático) se adapta al cargar si una tarjeta no puede liberar su parte y las otras tienen sitio. Uno puesto a mano no se toca nunca. |
 | `LLAMA_CPP_MULTI_GPU_RESERVE_MB` | `{}` | Ajustes → GPUs | MB que los presets de dos GPU dejan libres por GPU al arrancar (JSON {"índice": MB}), y cuándo vuelven a ese contexto inicial tras crecer. Para otro modelo fijo en esa GPU (el hub: {"0":3300}, el whisper de su 3060). |
 | `LLAMA_CPP_RETURN_TO_INITIAL_SECONDS` | `120` | Ajustes → GPUs | MB que los presets de dos GPU dejan libres por GPU al arrancar (JSON {"índice": MB}), y cuándo vuelven a ese contexto inicial tras crecer. Para otro modelo fijo en esa GPU (el hub: {"0":3300}, el whisper de su 3060). |
 

@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.197.0"
+APP_VERSION = "0.198.0"
 
 
 class Settings(BaseSettings):
@@ -327,6 +327,10 @@ class Settings(BaseSettings):
     # context (halving it, measuring what each step frees on that GPU) and keep
     # it loaded when that is enough. Needs llama_cpp_live_context_enabled.
     llama_cpp_shrink_before_evict: bool = True
+    # An automatic multi-GPU split (preset placement.auto) adapts at load
+    # time when one card cannot free its share but the others have room
+    # (core/split_rebalance.py). Splits set by hand are never changed.
+    llama_cpp_auto_split_rebalance: bool = True
     # Never shrink a context below this many tokens (KV pool).
     llama_cpp_shrink_min_context: int = 32768
     # Grow shrunk workers back once they are idle and their GPUs have room.

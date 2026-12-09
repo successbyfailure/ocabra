@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.198.0 — 2026-12-09
+
+- **Los modelos repartidos entre dos GPUs ya no fallan con «GPU N shard: need
+  … MB» cuando la otra tarjeta tiene sitio.** El reparto entre tarjetas de un
+  modelo se calculaba una vez, al darlo de alta. Si después algo ajeno a
+  oCabra ocupaba parte de una tarjeta, su parte dejaba de caber, y cada
+  petición al modelo acababa en `409 insufficient_vram` tras ~25 s, aunque la
+  otra tarjeta tuviera sitio de sobra. Le pasó hoy a qwen4 durante unas
+  horas.
+  - Ahora, si el reparto lo calculó oCabra, la carga lo adapta: lo que no
+    cabe en una tarjeta pasa a la otra.
+  - La primera carga así tarda esos ~25 s más; las siguientes, durante una
+    hora, entran directamente con el reparto adaptado.
+  - Un reparto puesto a mano no se toca.
+
 ## 0.197.0 — 2026-12-09
 
 - **Claves de API con menos permisos que su dueño.** Hasta ahora una clave

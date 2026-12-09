@@ -1136,6 +1136,17 @@ por el lease de la petición con nivel ``REALTIME``. Las vueltas de Realtime
 sin agente también pasan por la reja (``reuse_gate=True``: no cambian el
 tamaño del pool KV de la reja existente).
 
+**Reparto automático que se adapta a la VRAM libre (0.198).** Un preset con
+`placement.auto` (reparto calculado por `auto_setup`, visible en
+`_runtime.placement`; no se añade otra clave a `_runtime`, que entra en el
+hash de la clave del worker). Si al admitir una tarjeta no puede liberar su parte
+aunque las otras tengan sitio, `ModelManager._admit_rebalancing_shards` mueve
+la diferencia, con margen, a las demás (`core/split_rebalance`). Lanza el
+worker con un `tensor_split` recalculado para esa carga, sin cambiar el preset
+y sin enseñar a `observed_vram` lo medido con él. El reparto adaptado se
+reutiliza durante una hora (`REMEMBER_S`) para no esperar otra vez a la
+tarjeta corta. `LLAMA_CPP_AUTO_SPLIT_REBALANCE=false` lo desactiva.
+
 **Admisión computacional adaptativa de llama.cpp.** Los slots declarados por
 el runtime siguen siendo físicos y no se redimensiona el pool KV. Antes de
 conceder cada lease, el mismo ``FairSlotGate`` calcula un límite efectivo a

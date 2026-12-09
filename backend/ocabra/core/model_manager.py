@@ -386,11 +386,17 @@ class _LoadPlacement:
     base_allowed_gpus: list[int] | None
     base_allow_split: bool
     observed_fingerprint: str | None
+    # Automatic multi-GPU split (preset ``placement.auto``) that admission may
+    # adapt to the free VRAM: {"order": [...], "ratios": [...]}.
+    split_rebalance: dict | None = None
 
 
 class ModelManager:
     def __init__(self, worker_pool, gpu_manager=None, gpu_scheduler=None) -> None:
         self._worker_pool = worker_pool
+        # Automatic multi-GPU splits adapted to the free VRAM, per model
+        # (core/split_rebalance): reused by the next loads for a while.
+        self._rebalanced_splits: dict[str, dict] = {}
         self._gpu_manager = gpu_manager
         self._gpu_scheduler = gpu_scheduler
         self._service_manager = None
@@ -2723,6 +2729,7 @@ class ModelManager:
         # not exclude (see _llama_cpp_base_placement).
         base_allowed_gpus: list[int] | None = None
         base_allow_split = True
+        split_rebalance: dict | None = None
         if (
             is_llama_cpp_family(state.backend_type)
             and gpu_managed
@@ -2760,6 +2767,32 @@ class ModelManager:
                         }
                 except (TypeError, ValueError):
                     required_gpu_vram_mb = None
+        # An automatic split (oCabra computed it) may adapt to the free
+        # VRAM at admission; one set by hand never does.
+        if (
+            is_llama_cpp_family(state.backend_type)
+            and required_gpu_indices
+            and len(required_gpu_indices) > 1
+            and isinstance(_runtime_meta, dict)
+            # ``placement.auto``: oCabra computed the split (auto_setup). Read
+            # from the placement already in ``_runtime`` — a new ``_runtime``
+            # key would change the worker key of every loaded preset.
+            and isinstance(_runtime_meta.get("placement"), dict)
+            and _runtime_meta["placement"].get("auto")
+            and settings.llama_cpp_auto_split_rebalance
+        ):
+            llama_section = state.extra_config.get("llama_cpp")
+            auto_split = (
+                llama_section.get("tensor_split") if isinstance(llama_section, dict) else None
+            )
+            if isinstance(auto_split, list) and len(auto_split) == len(required_gpu_indices):
+                try:
+                    split_rebalance = {
+                        "order": list(required_gpu_indices),
+                        "ratios": [max(0.0, float(v)) for v in auto_split],
+                    }
+                except (TypeError, ValueError):
+                    split_rebalance = None
         # Raise the estimate to what this exact configuration
         # was measured to hold last time (see observed_vram).
         # Fingerprinted here, before use-case resolution
@@ -2812,6 +2845,7 @@ class ModelManager:
             base_allowed_gpus=base_allowed_gpus,
             base_allow_split=base_allow_split,
             observed_fingerprint=observed_fingerprint,
+            split_rebalance=split_rebalance if required_gpu_vram_mb else None,
         )
 
     async def _resolve_use_case_extra(
@@ -3237,11 +3271,25 @@ class ModelManager:
                                 allow_pressure_eviction=allow_pressure_eviction,
                                 allowed_gpus=placement.base_allowed_gpus,
                                 allow_split=placement.base_allow_split,
+                                split_rebalance=placement.split_rebalance,
                             )
 
                             effective_extra = await self._resolve_use_case_extra(
                                 state, gpu_indices, gpu_managed
                             )
+                            rebalanced = (placement.split_rebalance or {}).get("tensor_split")
+                            if rebalanced and isinstance(effective_extra, dict):
+                                section = effective_extra.get("llama_cpp")
+                                effective_extra = {
+                                    **effective_extra,
+                                    "llama_cpp": {
+                                        **(section if isinstance(section, dict) else {}),
+                                        "tensor_split": rebalanced,
+                                    },
+                                }
+                                # What this load measures belongs to the adapted
+                                # split, not to the preset's: do not teach it.
+                                observed_fingerprint = None
 
                             worker_info, raw_before = await self._start_backend_worker(
                                 state, backend, gpu_indices, assigned_port, effective_extra
@@ -3856,8 +3904,14 @@ class ModelManager:
         allow_pressure_eviction: bool = True,
         allowed_gpus: list[int] | None = None,
         allow_split: bool = True,
+        split_rebalance: dict | None = None,
     ) -> list[int]:
         """Assign and validate GPUs immediately before a backend starts.
+
+        ``split_rebalance`` (an automatic multi-GPU split): when a card cannot
+        free its share but the others can take it, the shares move and
+        ``split_rebalance["tensor_split"]`` carries the split to launch with
+        (see ``core/split_rebalance``).
 
         The caller must hold ``_backend_load_gate``. Keeping admission and the
         backend start in one critical section prevents another cold load from
@@ -4012,7 +4066,16 @@ class ModelManager:
                 # validate and evict against each known shard. A combined
                 # check can pass while one card is a few MiB short for its
                 # tensor_split allocation and the backend then OOMs.
-                if required_gpu_vram_mb:
+                if required_gpu_vram_mb and split_rebalance is not None:
+                    await self._admit_rebalancing_shards(
+                        model_id,
+                        gpu_indices,
+                        required_gpu_vram_mb,
+                        split_rebalance,
+                        free_card,
+                        admission_free_vram,
+                    )
+                elif required_gpu_vram_mb:
                     for gpu_idx in gpu_indices:
                         await free_card(
                             gpu_idx,
@@ -4076,6 +4139,99 @@ class ModelManager:
                     )
 
         return gpu_indices
+
+    async def _admit_rebalancing_shards(
+        self,
+        model_id: str,
+        gpu_indices: list[int],
+        required_gpu_vram_mb: dict[int, int],
+        split_rebalance: dict,
+        free_card: Any,
+        admission_free_vram: Any,
+    ) -> None:
+        """Per-card admission of an automatic split that moves the share of a
+        card that cannot free it to the cards that can. Updates
+        ``required_gpu_vram_mb`` in place and leaves the split to launch with
+        in ``split_rebalance["tensor_split"]``."""
+        from ocabra.core.scheduler import InsufficientVRAMError
+        from ocabra.core.split_rebalance import (
+            REMEMBER_S,
+            rebalanced_ratios,
+            rebalanced_shards,
+        )
+
+        order = [int(g) for g in split_rebalance.get("order") or gpu_indices]
+        ratios = list(split_rebalance.get("ratios") or [1.0] * len(order))
+        original = dict(required_gpu_vram_mb)
+        # A split adapted recently for this same preset goes first: finding
+        # a card short again costs ~24 s of waiting for memory that is not
+        # coming. If it does not fit, start over from the preset's split.
+        remembered = self._rebalanced_splits.get(model_id)
+        if (
+            remembered is not None
+            and remembered["original"] == original
+            and time.monotonic() - remembered["at"] < REMEMBER_S
+        ):
+            try:
+                for gpu_idx in gpu_indices:
+                    await free_card(
+                        gpu_idx,
+                        remembered["required"].get(gpu_idx, 0),
+                        f"GPU {gpu_idx} shard (rebalanced)",
+                    )
+            except InsufficientVRAMError:
+                self._rebalanced_splits.pop(model_id, None)
+            else:
+                split_rebalance["tensor_split"] = list(remembered["tensor_split"])
+                required_gpu_vram_mb.update(remembered["required"])
+                logger.info(
+                    "llama_cpp_split_rebalanced",
+                    model_id=model_id,
+                    remembered=True,
+                    required_after_mb=remembered["required"],
+                    tensor_split=split_rebalance["tensor_split"],
+                )
+                return
+
+        short: dict[int, int] = {}
+        first_error: InsufficientVRAMError | None = None
+        for gpu_idx in gpu_indices:
+            try:
+                await free_card(
+                    gpu_idx, required_gpu_vram_mb.get(gpu_idx, 0), f"GPU {gpu_idx} shard"
+                )
+            except InsufficientVRAMError as exc:
+                first_error = first_error or exc
+                short[gpu_idx] = int(await admission_free_vram(gpu_idx))
+        if not short:
+            self._rebalanced_splits.pop(model_id, None)
+            return
+        new_required = rebalanced_shards(required_gpu_vram_mb, short)
+        if new_required is None:
+            raise first_error  # type: ignore[misc]
+        for gpu_idx in gpu_indices:
+            if gpu_idx not in short:
+                await free_card(
+                    gpu_idx, new_required[gpu_idx], f"GPU {gpu_idx} shard (rebalanced)"
+                )
+        split_rebalance["tensor_split"] = rebalanced_ratios(
+            order, ratios, required_gpu_vram_mb, new_required
+        )
+        self._rebalanced_splits[model_id] = {
+            "original": original,
+            "required": dict(new_required),
+            "tensor_split": list(split_rebalance["tensor_split"]),
+            "at": time.monotonic(),
+        }
+        logger.info(
+            "llama_cpp_split_rebalanced",
+            model_id=model_id,
+            short_available_mb=short,
+            required_before_mb=dict(required_gpu_vram_mb),
+            required_after_mb=new_required,
+            tensor_split=split_rebalance["tensor_split"],
+        )
+        required_gpu_vram_mb.update(new_required)
 
     async def _assign_gpus_for_load(
         self,
