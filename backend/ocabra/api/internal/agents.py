@@ -93,7 +93,13 @@ def _is_agent_accessible(agent: Agent, user: UserContext) -> bool:
 async def _load_agent_or_404(session, slug: str) -> Agent:
     row = (
         await session.execute(
-            sa.select(Agent).where(Agent.slug == slug).options(selectinload(Agent.mcp_links))
+            sa.select(Agent)
+            .where(Agent.slug == slug)
+            .options(selectinload(Agent.mcp_links))
+            # Re-read after a PATCH in the same session: without it the
+            # identity map kept the old ``mcp_links`` and the response showed
+            # the links from before the change (2026-12-09).
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if row is None:
