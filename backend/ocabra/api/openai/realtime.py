@@ -377,7 +377,10 @@ async def realtime_ws(
         ``cancelled`` / ``turn_ignored``); ``status_phrases`` (bool or
         {stage: text}) says a phrase per state and ``error_cue``
         (descend/none) sounds when a response fails, which now ends
-        ``failed`` instead of an empty ``completed``.
+        ``failed`` instead of an empty ``completed``. ``thinking_min_wait_s``
+        (default 5): no waiting sounds when the answer is expected to start
+        sooner (duration estimator), unless the wait runs longer or the model
+        is loading/queued.
         ``speed`` (0.25-4.0; GA: ``audio.output.speed``)
         sets the voice speed, also per response; by default the TTS profile's
         ``request_defaults.speed``, else ``realtime_default_tts_speed``.
@@ -507,6 +510,7 @@ async def realtime_ws(
         agent_model=agent_model,
         agent_stream=agent_stream,
         agent_request_defaults=getattr(agent_stream, "request_defaults", None),
+        duration_estimator=getattr(websocket.app.state, "duration_estimator", None),
     )
     # Bloque 20 — wire the SessionRegistry so the scheduler and router know
     # this session is holding its workers. Missing registry means the app

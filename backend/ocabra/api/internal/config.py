@@ -223,6 +223,13 @@ class ServerConfigPatch(BaseModel):
         alias="realtimeAnswerCue",
         description="Sound before the answer after waiting sounds: chime or none.",
     )
+    realtime_thinking_min_wait_s: float | None = Field(
+        default=None,
+        alias="realtimeThinkingMinWaitS",
+        ge=0,
+        le=120,
+        description="No waiting sounds when the answer is expected within this many seconds.",
+    )
     realtime_error_cue: str | None = Field(
         default=None,
         alias="realtimeErrorCue",
@@ -483,6 +490,7 @@ def _build_config_response(request: Request) -> dict[str, Any]:
         "realtimeTtsSpeed": settings.realtime_default_tts_speed,
         "realtimeThinkingSound": settings.realtime_thinking_sound,
         "realtimeErrorCue": settings.realtime_error_cue,
+        "realtimeThinkingMinWaitS": settings.realtime_thinking_min_wait_s,
         "realtimeStatusPhrasesEnabled": settings.realtime_status_phrases_enabled,
         "realtimeStatusPhrases": settings.realtime_status_phrases,
         "federationEnabled": settings.federation_enabled,
@@ -900,6 +908,9 @@ async def patch_config(
             )
         settings.realtime_thinking_sound = value
         await _persist("realtime_thinking_sound", value)
+    if payload.get("realtime_thinking_min_wait_s") is not None:
+        settings.realtime_thinking_min_wait_s = float(payload["realtime_thinking_min_wait_s"])
+        await _persist("realtime_thinking_min_wait_s", settings.realtime_thinking_min_wait_s)
     if "realtime_error_cue" in payload:
         value = str(payload["realtime_error_cue"] or "none").strip().lower()
         if value not in ("descend", "none"):

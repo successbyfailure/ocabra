@@ -428,7 +428,7 @@ para una respuesta, en `response.create`): `tts_model`, `reasoning_effort`
 `transcribe_user_audio`, `thinking_audio` (`on`/`off`), `thinking_phrases`,
 `thinking_phrase_interval_s`, `thinking_sound` (`music`/`tone`/`none`),
 `answer_cue` (`chime`/`none`), `error_cue` (`descend`/`none`),
-`status_phrases` (bool u objeto `{estado: texto}`), `tts_cache` y `speed` (campo de OpenAI; por
+`status_phrases` (bool u objeto `{estado: texto}`), `thinking_min_wait_s`, `tts_cache` y `speed` (campo de OpenAI; por
 defecto el `request_defaults.speed` del perfil de voz y si no
 `realtime_default_tts_speed`); y emite `session.model_status`,
 `session.loading`, `response.thinking`, `response.audio.delta` con

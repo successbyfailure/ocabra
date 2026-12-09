@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.195.0 — 2026-12-09
+
+- **Realtime: las esperas cortas ya no llevan música ni frases.** Antes los
+  sonidos de espera empezaban al segundo de pensar, aunque la respuesta fuese
+  a llegar un instante después: un «Déjame pensar…» cortado por la respuesta.
+  Ahora, si se estima que la respuesta empezará antes de
+  `thinking_min_wait_s` segundos (5 por defecto; ajustable en el panel, por
+  sesión y por respuesta), no suenan.
+  - La estimación suma la carga del modelo si está frío, la cola si está
+    lleno, y la lectura del prompt con el razonamiento.
+  - Si al final tarda más, o el modelo pasa a cargar o a estar en cola, los
+    sonidos empiezan igual.
+  - Los eventos `response.thinking` y `response.stage` llegan como siempre.
+  - `0` deja el comportamiento anterior.
+
 ## 0.194.0 — 2026-12-09
 
 - **Realtime: una respuesta que falla ya no acaba en silencio.** Si el LLM

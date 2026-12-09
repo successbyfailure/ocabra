@@ -82,6 +82,7 @@ PANEL_LOCATIONS: dict[str, str] = {
     "realtime_default_tts_speed": _GENERAL,
     "realtime_thinking_sound": _GENERAL,
     "realtime_error_cue": _GENERAL,
+    "realtime_thinking_min_wait_s": _GENERAL,
     "realtime_status_phrases_enabled": _GENERAL,
     "realtime_status_phrases": _GENERAL,
     "require_api_key_openai": _GENERAL,

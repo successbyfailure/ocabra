@@ -54,6 +54,7 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
   const [rtTtsCache, setRtTtsCache] = useState(config.realtimeTtsCache ? "on" : "off")
   const [rtThinkingSound, setRtThinkingSound] = useState(config.realtimeThinkingSound ?? "music")
   const [rtErrorCue, setRtErrorCue] = useState(config.realtimeErrorCue ?? "descend")
+  const [rtMinWait, setRtMinWait] = useState(decimalText(config.realtimeThinkingMinWaitS ?? 5))
   const [rtStatusOn, setRtStatusOn] = useState(config.realtimeStatusPhrasesEnabled ? "on" : "off")
   const [rtStatusPhrases, setRtStatusPhrases] = useState<Record<string, string>>(
     config.realtimeStatusPhrases ?? {},
@@ -78,6 +79,7 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     setRtTtsCache(config.realtimeTtsCache ? "on" : "off")
     setRtThinkingSound(config.realtimeThinkingSound ?? "music")
     setRtErrorCue(config.realtimeErrorCue ?? "descend")
+    setRtMinWait(decimalText(config.realtimeThinkingMinWaitS ?? 5))
     setRtStatusOn(config.realtimeStatusPhrasesEnabled ? "on" : "off")
     setRtStatusPhrases(config.realtimeStatusPhrases ?? {})
     setRtTtsSpeed(decimalText(config.realtimeTtsSpeed ?? 1))
@@ -96,6 +98,7 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     config.realtimeTtsCache,
     config.realtimeThinkingSound,
     config.realtimeErrorCue,
+    config.realtimeThinkingMinWaitS,
     config.realtimeStatusPhrasesEnabled,
     config.realtimeStatusPhrases,
     config.realtimeTtsSpeed,
@@ -153,6 +156,11 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
       toast.error("Segundos entre frases: un número entre 0,5 y 120.")
       return
     }
+    const minWait = parseDecimal(rtMinWait)
+    if (!(minWait >= 0 && minWait <= 120)) {
+      toast.error("Sin sonidos si la respuesta llega antes de: un número entre 0 y 120.")
+      return
+    }
     const speed = parseDecimal(rtTtsSpeed)
     if (!(speed >= 0.25 && speed <= 4)) {
       toast.error("Velocidad de la voz: un número entre 0,25 y 4 (1 = normal).")
@@ -177,6 +185,7 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
         realtimeTtsCache: rtTtsCache === "on",
         realtimeThinkingSound: rtThinkingSound,
         realtimeErrorCue: rtErrorCue,
+        realtimeThinkingMinWaitS: minWait,
         realtimeStatusPhrasesEnabled: rtStatusOn === "on",
         realtimeStatusPhrases: Object.fromEntries(
           STATUS_STAGES.map(({ key }) => [key, (rtStatusPhrases[key] ?? "").trim()]),
@@ -356,6 +365,23 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
           )}
         </div>
         <div className="space-y-1">
+          <span className="text-sm text-muted-foreground">
+            Sin sonidos si la respuesta llega antes de (s)
+          </span>
+          <input
+            type="text"
+            inputMode="decimal"
+            placeholder="5"
+            value={rtMinWait}
+            onChange={(e) => setRtMinWait(e.target.value)}
+            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+          />
+          <p className="text-xs text-muted-foreground">
+            Según la estimación de cuánto tardará en empezar a contestar. Si al final tarda más, o el
+            modelo está cargando o en cola, suenan igual. 0 = siempre.
+          </p>
+        </div>
+        <div className="space-y-1">
           <span className="text-sm text-muted-foreground">Sonido si la respuesta falla</span>
           <StyledSelect
             value={rtErrorCue}
@@ -444,7 +470,8 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
         <code>response.create</code>): <code>reasoning_effort</code>, <code>thinking_audio</code>,{" "}
         <code>thinking_phrases</code>, <code>thinking_phrase_interval_s</code>,{" "}
         <code>thinking_sound</code>, <code>answer_cue</code>, <code>error_cue</code>,{" "}
-        <code>status_phrases</code>, <code>tts_cache</code>, <code>speed</code>.
+        <code>status_phrases</code>, <code>thinking_min_wait_s</code>, <code>tts_cache</code>,{" "}
+        <code>speed</code>.
       </p>
 
       <button

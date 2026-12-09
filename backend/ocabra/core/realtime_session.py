@@ -118,6 +118,19 @@ def _answer_cue(value: Any) -> str:
     return text if text in CUES else "none"
 
 
+def _min_wait(value: Any) -> float:
+    """``thinking_min_wait_s``: waits expected to be shorter get no sounds."""
+    try:
+        return max(0.0, min(120.0, float(value)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+#: States that mean a long wait whatever the estimate said: the waiting
+#: sounds start at once even inside ``thinking_min_wait_s``.
+_LONG_STAGES = frozenset({"stt_loading", "queued", "loading"})
+
+
 def _error_cue(value: Any) -> str:
     from ocabra.core.realtime_thinking_sounds import ERROR_CUES
 
@@ -515,6 +528,7 @@ class RealtimeSession:
         agent_stream: Callable[[list[dict[str, Any]], dict[str, Any]], AsyncIterator[bytes]]
         | None = None,
         agent_request_defaults: dict[str, Any] | None = None,
+        duration_estimator: Any | None = None,
     ) -> None:
         from ocabra.config import settings
 
@@ -654,6 +668,10 @@ class RealtimeSession:
         self.thinking_sound: str = _thinking_sound(settings.realtime_thinking_sound)
         self.answer_cue: str = _answer_cue(settings.realtime_answer_cue)
         self.error_cue: str = _error_cue(settings.realtime_error_cue)
+        # No waiting sounds when the answer is expected within this many
+        # seconds (duration estimator); 0 = always (thinking_min_wait_s).
+        self.thinking_min_wait_s: float = _min_wait(settings.realtime_thinking_min_wait_s)
+        self._duration_estimator = duration_estimator
         self.status_phrases: dict[str, str] | None = _status_phrases(
             bool(settings.realtime_status_phrases_enabled)
         )
@@ -1646,6 +1664,8 @@ class RealtimeSession:
             self.answer_cue = _answer_cue(session_cfg["answer_cue"])
         if "error_cue" in session_cfg:
             self.error_cue = _error_cue(session_cfg["error_cue"])
+        if "thinking_min_wait_s" in session_cfg:
+            self.thinking_min_wait_s = _min_wait(session_cfg["thinking_min_wait_s"])
         if "status_phrases" in session_cfg:
             self.status_phrases = _status_phrases(session_cfg["status_phrases"])
         if "tts_cache" in session_cfg:
@@ -1914,6 +1934,7 @@ class RealtimeSession:
                 "answer_cue",
                 "error_cue",
                 "status_phrases",
+                "thinking_min_wait_s",
                 "speed",
             )
             if key in create_cfg
@@ -2082,6 +2103,51 @@ class RealtimeSession:
             and "audio" in self.modalities
         )
 
+    async def _estimate_wait_s(self, messages: list[dict[str, Any]]) -> float | None:
+        """Seconds until the answer is expected to start: the LLM's cold load
+        if it is not ready, a queue if its slots are full, and reading the
+        prompt plus thinking (duration estimator, with the reasoning budget
+        as output). None = unknown."""
+        estimator = self._duration_estimator
+        if estimator is None or not self.llm_model_id:
+            return None
+        try:
+            ready = self._llm_ready.is_set()
+            key = self.llm_worker_key or self.llm_model_id
+            state = await self._model_manager.get_state(key)
+            chars = sum(
+                len(json.dumps(m.get("content") or "", ensure_ascii=False)) for m in messages
+            )
+            effort = str(self.reasoning_effort or "").lower()
+            thinking_tokens = 16 if effort in ("off", "none") else int(self.reasoning_budget or 300)
+            estimate = await estimator.estimate(
+                self.llm_model_id,
+                backend_type=getattr(state, "backend_type", None),
+                currently_loaded=ready,
+                input_tokens=chars // 4,
+                max_tokens=max(16, thinking_tokens),
+            )
+            wait = float(estimate.expected_s)
+            queue = self._worker_pool.peek_queue_state(key)
+            if queue and queue.get("saturated"):
+                remaining = estimator.in_flight_remaining(key, model_id=self.llm_model_id)
+                wait += float(remaining if remaining is not None else 60.0)
+            return wait
+        except Exception as exc:  # noqa: BLE001 - unknown just means «play»
+            logger.debug("realtime_wait_estimate_failed", error=str(exc)[:200])
+            return None
+
+    async def _waiting_quiet_s(self, messages: list[dict[str, Any]], min_wait: float) -> float:
+        """How long the waiting sounds hold back: ``min_wait`` when the answer
+        is expected sooner than that, else 0 (play as usual)."""
+        if min_wait <= 0:
+            return 0.0
+        expected = await self._estimate_wait_s(messages)
+        if expected is None or expected >= min_wait:
+            return 0.0
+        logger.debug("realtime_waiting_sounds_skipped", expected_s=round(expected, 2))
+        return min_wait
+
     async def _open_early_response(self) -> _EarlyResponse | None:
         if not self._early_waiting():
             return None
@@ -2115,6 +2181,9 @@ class RealtimeSession:
                 stage=stage,
                 status_phrases=self.status_phrases,
                 start_delay_s=0.3,
+                quiet_s=await self._waiting_quiet_s(
+                    self._build_llm_messages(None), self.thinking_min_wait_s
+                ),
             ),
             name="realtime-thinking-filler",
         )
@@ -2553,6 +2622,14 @@ class RealtimeSession:
                         speed=speak_speed,
                         stage=stage,
                         status_phrases=wait_status,
+                        quiet_s=await self._waiting_quiet_s(
+                            messages,
+                            _min_wait(
+                                per_response.get("thinking_min_wait_s", self.thinking_min_wait_s)
+                            ),
+                        )
+                        if wait_mode == "on" and tts_enabled
+                        else 0.0,
                     ),
                     name="realtime-thinking-filler",
                 )
@@ -3959,6 +4036,7 @@ class RealtimeSession:
         stage: _WaitStage | None = None,
         status_phrases: dict[str, str] | None = None,
         start_delay_s: float = 1.0,
+        quiet_s: float = 0.0,
     ) -> None:
         """Waiting sounds while no answer text has come out (``thinking_audio=on``).
 
@@ -3990,6 +4068,21 @@ class RealtimeSession:
                 "response.thinking", response_id=response_id, status="started", source=source
             )
         if not audio or mode != "on":
+            return
+        # The answer is expected soon (``thinking_min_wait_s``): no music or
+        # phrases unless the wait turns out longer than that, or reaches a
+        # state that is long by nature (loading, queued).
+        hold_until = time.monotonic() + max(0.0, quiet_s - start_delay_s)
+        while time.monotonic() < hold_until:
+            if answer_started.is_set() or self._cancel_event.is_set():
+                return
+            if stage is not None and stage.value in _LONG_STAGES:
+                break
+            with suppress(TimeoutError):
+                await asyncio.wait_for(
+                    answer_started.wait(), timeout=min(0.1, hold_until - time.monotonic())
+                )
+        if answer_started.is_set():
             return
 
         bps = bytes_per_second(self.output_audio_format, self.output_audio_rate)
@@ -4271,6 +4364,7 @@ class RealtimeSession:
             "answer_cue": self.answer_cue,
             "error_cue": self.error_cue,
             "status_phrases": self.status_phrases or False,
+            "thinking_min_wait_s": self.thinking_min_wait_s,
             "tts_cache": self.tts_cache,
             "input_audio_routing": self._input_audio_routing,
             "transcribe_user_audio": self._transcribe_user_audio,

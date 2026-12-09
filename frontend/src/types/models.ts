@@ -574,6 +574,7 @@ export interface ServerConfig {
   realtimeTtsSpeed?: number;
   realtimeThinkingSound?: string;
   realtimeErrorCue?: string;
+  realtimeThinkingMinWaitS?: number;
   realtimeStatusPhrasesEnabled?: boolean;
   realtimeStatusPhrases?: Record<string, string>;
   federationEnabled: boolean;

@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.194.0"
+APP_VERSION = "0.195.0"
 
 
 class Settings(BaseSettings):
@@ -618,6 +618,15 @@ class Settings(BaseSettings):
         "transcribing, queued, loading, reading the prompt, thinking, using a "
         "tool; it also starts as soon as the person stops speaking) or none. "
         "Per session/response: thinking_sound.",
+    )
+    realtime_thinking_min_wait_s: float = Field(
+        default=5.0,
+        ge=0,
+        le=120,
+        description="No waiting sounds (music or phrases) when the answer is "
+        "expected to start within this many seconds (duration estimator); they "
+        "still start if the wait turns out longer or the model is loading or "
+        "queued. 0 = always play. Per session/response: thinking_min_wait_s.",
     )
     realtime_error_cue: str = Field(
         default="descend",

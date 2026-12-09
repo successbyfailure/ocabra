@@ -185,3 +185,86 @@ async def test_the_gate_tells_the_request_it_is_queued_and_then_admitted():
     await gate.release(lease_id=first.lease_id)
     await waiting
     assert seen == ["queued", "admitted"]
+
+
+# ── thinking_min_wait_s (0.195) ───────────────────────────────
+
+
+class _Estimator:
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+
+    async def estimate(self, model_id, **kwargs):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(expected_s=self.seconds)
+
+    def in_flight_remaining(self, *a, **k):
+        return None
+
+
+def _quiet_session(estimate_s: float, min_wait: float = 2.0):
+    from unittest.mock import MagicMock
+
+    session = _thinking_session("on")
+    session.thinking_min_wait_s = min_wait
+    session._duration_estimator = _Estimator(estimate_s)  # noqa: SLF001
+    session._worker_pool.peek_queue_state = MagicMock(return_value=None)  # noqa: SLF001
+    return session
+
+
+def _thinker(seconds: float):
+    async def stream(messages, **kwargs):
+        steps = int(seconds / 0.1)
+        for _ in range(steps):
+            await asyncio.sleep(0.1)
+            yield {"type": "reasoning"}
+        yield {"type": "content", "text": "Hola."}
+        yield {"type": "finish", "reason": "stop"}
+
+    return stream
+
+
+@pytest.mark.asyncio
+async def test_a_quick_expected_answer_gets_no_waiting_sounds():
+    session = _quiet_session(estimate_s=0.5)
+    session._stream_llm = _thinker(1.6)  # noqa: SLF001 - longer than the old 1 s delay
+    await asyncio.wait_for(session._run_pipeline(), timeout=6)  # noqa: SLF001
+    events = _sent(session)
+    assert not any(e.get("filler") for e in events)
+    assert [e["status"] for e in events if e["type"] == "response.thinking"] == [
+        "started",
+        "done",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sounds_start_anyway_when_the_wait_turns_out_longer():
+    session = _quiet_session(estimate_s=0.5)
+    session._stream_llm = _thinker(3.2)  # noqa: SLF001
+    await asyncio.wait_for(session._run_pipeline(), timeout=8)  # noqa: SLF001
+    assert any(e.get("filler") for e in _sent(session))
+
+
+@pytest.mark.asyncio
+async def test_a_cold_model_plays_at_once_whatever_the_estimate():
+    session = _quiet_session(estimate_s=0.5, min_wait=30.0)
+    session._llm_ready.clear()  # noqa: SLF001
+
+    async def loaded_later():
+        await asyncio.sleep(1.8)
+        session._llm_ready.set()  # noqa: SLF001
+
+    session._stream_llm = _thinker(0.1)  # noqa: SLF001
+    asyncio.create_task(loaded_later())
+    await asyncio.wait_for(session._run_pipeline(), timeout=6)  # noqa: SLF001
+    assert any(e.get("filler") for e in _sent(session))
+
+
+@pytest.mark.asyncio
+async def test_a_long_expected_answer_and_zero_threshold_play_as_before():
+    for estimate_s, min_wait in ((8.0, 2.0), (0.5, 0.0)):
+        session = _quiet_session(estimate_s=estimate_s, min_wait=min_wait)
+        session._stream_llm = _thinker(1.6)  # noqa: SLF001
+        await asyncio.wait_for(session._run_pipeline(), timeout=6)  # noqa: SLF001
+        assert any(e.get("filler") for e in _sent(session)), (estimate_s, min_wait)
