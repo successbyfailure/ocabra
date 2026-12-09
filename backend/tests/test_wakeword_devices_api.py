@@ -130,3 +130,98 @@ def test_escuchar_en_directo_detecta_la_palabra(client, monkeypatch):
     ]
     assert events[0] == "start" and events[-1] == "end"
     assert "detection" in events and "score" in events
+
+
+class _FakeSession:
+    """Sesión mínima sobre un dict: ``get`` y ``commit`` (sin Postgres)."""
+
+    def __init__(self, rows: dict) -> None:
+        self.rows = rows
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def get(self, _model, key):
+        return self.rows.get(key)
+
+    async def commit(self) -> None:
+        return None
+
+
+def _fake_device(monkeypatch, user_id: str, board: str):
+    from ocabra.db.wakeword import WakewordDevice
+
+    row = WakewordDevice(
+        id=uuid.uuid4(),
+        name="GLaDOS",
+        board=board,
+        token_hash=wd.hash_token("owd_viejo"),
+        created_by=uuid.UUID(user_id),
+    )
+    rows = {row.id: row}
+    monkeypatch.setattr(api, "AsyncSessionLocal", lambda: _FakeSession(rows))
+    return row
+
+
+@pytest.fixture
+def owner_client(tmp_path, monkeypatch):
+    monkeypatch.setattr(api.settings, "training_data_dir", str(tmp_path))
+    monkeypatch.setattr(api.settings, "wakeword_public_base_url", "https://ocabra.example.org")
+    user_id = str(uuid.uuid4())
+    app = FastAPI()
+    app.include_router(api.router, prefix="/ocabra")
+    app.dependency_overrides[get_current_user] = lambda: UserContext(
+        user_id=user_id, username="turri", role="model_manager"
+    )
+    return TestClient(app), tmp_path, user_id
+
+
+def test_glados_es_una_placa_de_firmware_propio(client):
+    http, tmp_path = client
+    spec = wd.BOARDS["glados-box3"]
+    assert spec["label"] == "GLaDOS (ESP32-S3-BOX-3, firmware propio)"
+    assert spec["chip"] == "ESP32-S3" and spec["pins"] is False and spec["firmware"] is None
+    assert not wd.has_recorder_firmware("glados-box3")
+    assert wd.has_recorder_firmware("esp32-s3-box-3")
+    # Aunque alguien deje una imagen publicada con ese nombre, no se ofrece.
+    _publish(tmp_path, "glados-box3")
+    boards = {b["id"]: b for b in http.get("/ocabra/training/wakeword/devices/boards").json()}
+    assert boards["glados-box3"]["available"] is False
+    assert boards["glados-box3"]["custom_firmware"] is True
+    assert boards["esp32-s3-box-3"]["custom_firmware"] is False
+    assert http.get("/ocabra/training/wakeword/devices/firmware/glados-box3").status_code == 404
+
+
+@pytest.mark.parametrize("board", ["glados-box3", "esp32-s3-box-3"])
+def test_token_nuevo_sin_firmware_publicado(owner_client, monkeypatch, board):
+    http, _tmp, user_id = owner_client
+    row = _fake_device(monkeypatch, user_id, board)
+    res = http.post(f"/ocabra/training/wakeword/devices/{row.id}/token")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["url"] == "wss://ocabra.example.org/ocabra/training/wakeword/devices/ws"
+    assert body["token"].startswith(wd.TOKEN_PREFIX)
+    assert row.token_hash == wd.hash_token(body["token"])
+    # Otro token invalida el anterior.
+    again = http.post(f"/ocabra/training/wakeword/devices/{row.id}/token").json()
+    assert again["token"] != body["token"]
+    assert row.token_hash == wd.hash_token(again["token"])
+
+
+def test_token_de_placa_ajena_no_existe(owner_client, monkeypatch):
+    http, _tmp, _user = owner_client
+    row = _fake_device(monkeypatch, str(uuid.uuid4()), "glados-box3")
+    assert http.post(f"/ocabra/training/wakeword/devices/{row.id}/token").status_code == 404
+    assert row.token_hash == wd.hash_token("owd_viejo")
+
+
+def test_install_no_vale_para_firmware_propio(owner_client, monkeypatch):
+    http, tmp_path, user_id = owner_client
+    _publish(tmp_path, "glados-box3")
+    row = _fake_device(monkeypatch, user_id, "glados-box3")
+    res = http.post(f"/ocabra/training/wakeword/devices/{row.id}/install", json={"ssid": "casa"})
+    assert res.status_code == 409 and "/token" in res.json()["detail"]
+    assert row.token_hash == wd.hash_token("owd_viejo")

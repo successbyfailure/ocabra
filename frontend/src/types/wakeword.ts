@@ -280,6 +280,8 @@ export interface WakewordBoard {
   signals: string | null
   /** Pines de partida (solo las que llevan pines configurables). */
   defaults: WakewordBoardPins | null
+  /** Lleva su propio firmware (GLaDOS): no se instala desde oCabra, solo recibe URL y token. */
+  customFirmware: boolean
 }
 
 export interface WakewordBoardPins {
@@ -297,6 +299,8 @@ export interface WakewordDevice {
   name: string
   board: string
   boardLabel: string
+  /** Placa con firmware propio: «Nuevo token» en vez de «Reinstalar». */
+  customFirmware: boolean
   mac: string | null
   firmware: string | null
   lastSeenAt: string | null

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import * as Dialog from "@radix-ui/react-dialog"
-import { CheckCircle2, Loader2, Usb, X } from "lucide-react"
+import { CheckCircle2, Copy, KeyRound, Loader2, Usb, X } from "lucide-react"
+import { toast } from "sonner"
 import { api } from "@/api/client"
 import type { WakewordBoard, WakewordBoardPins, WakewordDevice } from "@/types/wakeword"
 import { flashRecorder, webSerialAvailable, type FlashProgress } from "./flashBoard"
@@ -9,7 +10,7 @@ const input = "w-full rounded-md border border-border bg-background px-3 py-1.5 
 /** Lo que tarda como mucho en unirse al WiFi y conectarse tras reiniciar. */
 const CONNECT_WAIT_MS = 90_000
 
-type Step = "form" | "flashing" | "waiting" | "done" | "error"
+type Step = "form" | "flashing" | "waiting" | "done" | "error" | "token"
 
 /**
  * Instalar el firmware grabadora en una placa conectada por USB a este
@@ -37,17 +38,19 @@ export function InstallBoardDialog({
   const [progress, setProgress] = useState<FlashProgress | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [pins, setPins] = useState<WakewordBoardPins | null>(null)
+  const [credentials, setCredentials] = useState<{ url: string; token: string } | null>(null)
 
   useEffect(() => {
     if (!open) return
     setStep("form")
     setError(null)
     setProgress(null)
+    setCredentials(null)
     setBoard(device?.board ?? "")
     setName(device?.name ?? "")
     void api.training.wakeword.devices.boards().then((list) => {
       setBoards(list)
-      if (!device) setBoard((b) => b || list.find((x) => x.available)?.id || "")
+      if (!device) setBoard((b) => b || (list.find((x) => x.available) ?? list.find((x) => x.customFirmware))?.id || "")
     })
   }, [open, device])
 
@@ -56,7 +59,9 @@ export function InstallBoardDialog({
     setPins(chosen?.pins && chosen.defaults ? { ...chosen.defaults } : null)
   }, [chosen])
   const pinsOk = !chosen?.pins || (pins != null && new Set([pins.ws, pins.sck, pins.sd]).size === 3)
-  const canInstall = !!chosen?.available && pinsOk && (!!device || !!name.trim()) && !!ssid.trim() && webSerialAvailable()
+  const custom = !!chosen?.customFirmware
+  const canToken = custom && (!!device || !!name.trim())
+  const canInstall = !custom && !!chosen?.available && pinsOk && (!!device || !!name.trim()) && !!ssid.trim() && webSerialAvailable()
 
   const install = async () => {
     if (!chosen) return
@@ -100,6 +105,30 @@ export function InstallBoardDialog({
     }
   }
 
+  /** Firmware propio: dar de alta (si hace falta) y sacar URL + token nuevo. */
+  const issueToken = async () => {
+    if (!chosen) return
+    setError(null)
+    try {
+      const target = device ?? (await api.training.wakeword.devices.create({ name: name.trim(), board: chosen.id }))
+      setCredentials(await api.training.wakeword.devices.token(target.id))
+      setStep("token")
+      onInstalled(target)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setStep("error")
+    }
+  }
+
+  const copy = async (value: string, what: string) => {
+    try {
+      await navigator.clipboard.writeText(value)
+      toast.success(`${what} copiado`)
+    } catch {
+      toast.error("No se pudo copiar: selecciónalo a mano")
+    }
+  }
+
   const busy = step === "flashing" || step === "waiting"
 
   return (
@@ -108,23 +137,34 @@ export function InstallBoardDialog({
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/60" />
         <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[90vh] w-[95vw] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border bg-card p-5" data-testid="ww-install-board">
           <div className="flex items-start justify-between gap-2">
-            <Dialog.Title className="text-lg font-semibold">{device ? `Reinstalar «${device.name}»` : "Instalar un dispositivo remoto"}</Dialog.Title>
+            <Dialog.Title className="text-lg font-semibold">
+              {device ? (custom ? `Nuevo token para «${device.name}»` : `Reinstalar «${device.name}»`) : "Instalar un dispositivo remoto"}
+            </Dialog.Title>
             {!busy && (
               <Dialog.Close className="rounded p-1 text-muted-foreground hover:bg-muted" aria-label="Cerrar">
                 <X size={16} />
               </Dialog.Close>
             )}
           </div>
-          <Dialog.Description className="mt-1 text-sm text-muted-foreground">
-            Conecta la placa por USB a este ordenador. oCabra le instala un firmware que graba con su micrófono, el mismo que luego escuchará la
-            palabra.
-          </Dialog.Description>
-          <p className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-200" data-testid="ww-install-warning">
-            Esto <strong>borra el firmware que tenga ahora la placa</strong> y oCabra no guarda una copia. Cuando termines de grabar, tendrás que
-            volver a instalarle tú su firmware de siempre desde ESPHome o Home Assistant (con el modelo de la palabra ya entrenado).
-          </p>
+          {custom ? (
+            <Dialog.Description className="mt-1 text-sm text-muted-foreground">
+              Esta placa lleva su propio firmware, que se conecta a oCabra para grabar. oCabra no lo instala: te da la dirección y un token
+              para configurarlos en él.
+            </Dialog.Description>
+          ) : (
+            <>
+              <Dialog.Description className="mt-1 text-sm text-muted-foreground">
+                Conecta la placa por USB a este ordenador. oCabra le instala un firmware que graba con su micrófono, el mismo que luego escuchará la
+                palabra.
+              </Dialog.Description>
+              <p className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-200" data-testid="ww-install-warning">
+                Esto <strong>borra el firmware que tenga ahora la placa</strong> y oCabra no guarda una copia. Cuando termines de grabar, tendrás que
+                volver a instalarle tú su firmware de siempre desde ESPHome o Home Assistant (con el modelo de la palabra ya entrenado).
+              </p>
+            </>
+          )}
 
-          {!webSerialAvailable() && (
+          {!custom && !webSerialAvailable() && (
             <p className="mt-3 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-200">
               Este navegador no puede hablar con la placa por USB. Usa Chrome o Edge en un ordenador.
             </p>
@@ -136,9 +176,9 @@ export function InstallBoardDialog({
                 <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor="ww-board">Placa</label>
                 <select id="ww-board" className={input} value={board} disabled={!!device} onChange={(e) => setBoard(e.target.value)}>
                   {boards.map((b) => (
-                    <option key={b.id} value={b.id} disabled={!b.available}>
+                    <option key={b.id} value={b.id} disabled={!b.available && !b.customFirmware}>
                       {b.label}
-                      {b.available ? "" : " (próximamente)"}
+                      {b.available || b.customFirmware ? "" : " (próximamente)"}
                     </option>
                   ))}
                 </select>
@@ -157,6 +197,22 @@ export function InstallBoardDialog({
                   <input id="ww-board-name" className={input} value={name} maxLength={80} placeholder="BOX-3 del salón" onChange={(e) => setName(e.target.value)} />
                 </div>
               )}
+              {custom ? (
+                <>
+                  {device && (
+                    <p className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-200">
+                      El token anterior deja de valer y, si la placa está conectada con él, se desconecta hasta que le pongas el nuevo.
+                    </p>
+                  )}
+                  {error && <p className="rounded-md border border-red-500/30 bg-red-500/10 p-2 text-xs text-red-200" role="alert">{error}</p>}
+                  <div className="flex justify-end">
+                    <button type="button" disabled={!canToken} onClick={() => void issueToken()} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50">
+                      <KeyRound size={14} /> {device ? "Generar un token nuevo" : "Dar de alta y generar el token"}
+                    </button>
+                  </div>
+                </>
+              ) : (
+              <>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor="ww-ssid">WiFi (2,4 GHz)</label>
@@ -175,6 +231,35 @@ export function InstallBoardDialog({
                 <button type="button" disabled={!canInstall} onClick={() => void install()} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50">
                   <Usb size={14} /> Conectar e instalar
                 </button>
+              </div>
+              </>
+              )}
+            </div>
+          )}
+
+          {step === "token" && credentials && (
+            <div className="mt-4 space-y-3" data-testid="ww-device-token">
+              {(
+                [
+                  ["Dirección", credentials.url],
+                  ["Token", credentials.token],
+                ] as const
+              ).map(([label, value]) => (
+                <div key={label}>
+                  <span className="mb-1 block text-xs font-medium text-muted-foreground">{label}</span>
+                  <div className="flex items-center gap-2">
+                    <code className="min-w-0 flex-1 break-all rounded-md border border-border bg-background px-2 py-1.5 text-xs">{value}</code>
+                    <button type="button" onClick={() => void copy(value, label)} className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={`Copiar ${label.toLowerCase()}`}>
+                      <Copy size={14} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+              <p className="text-xs text-muted-foreground">
+                Ponlos en la configuración del firmware de la placa. El token solo se muestra ahora: si lo pierdes, genera otro.
+              </p>
+              <div className="flex justify-end">
+                <Dialog.Close className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground">Listo</Dialog.Close>
               </div>
             </div>
           )}

@@ -476,6 +476,7 @@ la ruta (regla propia en Caddy).
 | GET | `/ocabra/training/wakeword/devices/{device_id}` | One board: connected, monitor, `level_dbfs` | `model_manager` (dueño) |
 | PATCH | `/ocabra/training/wakeword/devices/{device_id}` | Rename a board | `model_manager` (dueño) |
 | DELETE | `/ocabra/training/wakeword/devices/{device_id}` | Forget a board (its token stops working) | `model_manager` (dueño) |
+| POST | `/ocabra/training/wakeword/devices/{device_id}/token` | New token + WebSocket URL for a custom firmware (`{url, token}`; the old token stops working; no firmware image needed) | `model_manager` (dueño) |
 | POST | `/ocabra/training/wakeword/devices/{device_id}/install` | NVS image with WiFi, URL and a new token (`{ssid, password}`; the password is not stored) | `model_manager` (dueño) |
 | POST | `/ocabra/training/wakeword/devices/{device_id}/monitor` | Turn the mic level meter on/off (`{on}`) | `model_manager` (dueño) |
 | POST | `/ocabra/training/wakeword/devices/{device_id}/capture` | Record with the board's mic and return the WAV (`{ms}`; the UI uploads it to a set) | `model_manager` (dueño) |
@@ -485,6 +486,38 @@ la ruta (regla propia en Caddy).
 | POST | `/ocabra/training/wakeword/devices/{device_id}/advice` | Gain advice from three measurements (`{noise, near, far}`) | `model_manager` (dueño) |
 | WS | `/ocabra/training/wakeword/devices/ws` | The recorder firmware's connection (`Authorization: Bearer owd_…`) | token de la placa |
 | GET | `/wakewords/{job_id}/{token}/{filename}` | Trained wake word for ESPHome (`<slug>.json` / `<slug>.tflite`) | token en la ruta (sin auth) |
+
+### Firmwares propios
+
+Una placa no tiene por qué llevar el firmware grabadora de oCabra: un firmware
+propio (por ejemplo, el de GLaDOS en una ESP32-S3-BOX-3, placa
+`glados-box3`) puede hacer de grabadora si habla el mismo protocolo. Para esas
+placas (`custom_firmware: true` en `/devices/boards` y en `/devices`) oCabra no
+publica imagen ni ofrece instalarla (`/firmware/{board}` da 404 e `/install`,
+409); el flujo es:
+
+1. `POST /ocabra/training/wakeword/devices` con `{name, board: "glados-box3"}`.
+2. `POST /ocabra/training/wakeword/devices/{id}/token` →
+   `{"url": "wss://<host público>/ocabra/training/wakeword/devices/ws", "token": "owd_…"}`.
+   El host sale de `WAKEWORD_PUBLIC_BASE_URL`, si no de `PUBLIC_URL`, y si no
+   del que usó quien pregunta. Cada llamada invalida el token anterior y
+   desconecta la placa si estaba conectada con él; el token solo se ve en esa
+   respuesta (se guarda su hash). Funciona también con placas del firmware
+   grabadora, para rotar un token filtrado.
+3. El firmware abre el WebSocket con `Authorization: Bearer <token>` y habla el
+   protocolo de `backend/ocabra/core/wakeword_devices.py`:
+   - Placa → oCabra (texto JSON): `hello` `{board, fw, mac, sample_rate, bits, channels}`
+     nada más conectar; `level` `{dbfs}` cada 250 ms mientras el monitor esté
+     activo; `recorded` `{id}` al acabar una toma; `gain` `{db, db_min, db_max, factor}`
+     al confirmar la ganancia (y conviene mandarla tras el `hello`); `button`
+     si tiene un botón para grabar una toma.
+   - Placa → oCabra (binario): el audio de la toma en curso, PCM 16 bits LE,
+     mono, 16 kHz.
+   - oCabra → placa: `record` `{id, ms, countdown?}`, `stop`, `monitor` `{on}`,
+     `gain` `{db?, factor?}` (responder antes de 5 s) y `signal` `{what: "detection"}`.
+
+Con eso la interfaz la trata como a cualquier otra placa: nivel, ganancia,
+calibración, grabación de tomas y prueba en directo.
 
 ## Daemon Ollama
 

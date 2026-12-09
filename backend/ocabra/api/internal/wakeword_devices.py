@@ -3,7 +3,9 @@
 Flujo: el usuario da de alta la placa (``POST /devices``), la instala desde el
 navegador con el firmware (``GET /devices/firmware/{board}``) más la partición
 NVS que devuelve ``POST /devices/{id}/install`` (WiFi + URL + token nuevo), y
-la placa se conecta sola a ``/devices/ws``. Desde ahí la interfaz la hace
+la placa se conecta sola a ``/devices/ws``. Las placas con firmware propio
+(GLaDOS) no se instalan desde aquí: ``POST /devices/{id}/token`` les da la URL
+y el token, que se configuran en su firmware. Desde ahí la interfaz la hace
 grabar tomas (``POST /devices/{id}/capture``), que sube a un conjunto de
 muestras como las del navegador.
 """
@@ -105,6 +107,8 @@ def _firmware_dir(board: str) -> Path:
 
 
 def _firmware_meta(board: str) -> dict[str, Any] | None:
+    if not wd.has_recorder_firmware(board):
+        return None
     path = _firmware_dir(board) / "meta.json"
     if not path.is_file() or not (_firmware_dir(board) / "firmware.factory.bin").is_file():
         return None
@@ -114,6 +118,26 @@ def _firmware_meta(board: str) -> dict[str, Any] | None:
         return None
 
 
+def _ws_url(request: Request) -> str:
+    """URL pública del WebSocket de las placas (``wss://`` detrás de HTTPS)."""
+    base = public_base(request)
+    if base.startswith("https://"):
+        return "wss://" + base.removeprefix("https://") + WS_PATH
+    return "ws://" + base.removeprefix("http://") + WS_PATH
+
+
+async def _rotate_token(device_id: uuid.UUID) -> str:
+    """Token nuevo para la placa; el anterior deja de valer."""
+    token = wd.new_token()
+    async with AsyncSessionLocal() as session:
+        stored = await session.get(WakewordDevice, device_id)
+        if stored is None:
+            raise HTTPException(404, "No existe esa placa")
+        stored.token_hash = wd.hash_token(token)
+        await session.commit()
+    return token
+
+
 def _device_dict(row: WakewordDevice, hub: wd.DeviceHub) -> dict[str, Any]:
     board = wd.BOARDS.get(row.board, {})
     return {
@@ -121,6 +145,7 @@ def _device_dict(row: WakewordDevice, hub: wd.DeviceHub) -> dict[str, Any]:
         "name": row.name,
         "board": row.board,
         "board_label": board.get("label", row.board),
+        "custom_firmware": row.board in wd.BOARDS and not wd.has_recorder_firmware(row.board),
         "mac": row.mac,
         "firmware": row.firmware,
         "created_at": row.created_at.isoformat() if row.created_at else None,
@@ -152,8 +177,10 @@ async def list_boards(
     """Boards the recorder firmware supports.
 
     Returns:
-        ``[{id, label, chip, pins, available, version}]``: ``available`` when the
-        firmware is built and published on this server.
+        ``[{id, label, chip, pins, available, version, custom_firmware}]``:
+        ``available`` when the recorder firmware is built and published on this
+        server; ``custom_firmware`` for boards that bring their own firmware
+        (never installed from here: they get a URL and token from ``/token``).
     """
     out = []
     for board_id, board in wd.BOARDS.items():
@@ -169,6 +196,7 @@ async def list_boards(
                 "tested": board.get("tested", False),
                 "signals": board.get("signals"),
                 "defaults": board.get("defaults"),
+                "custom_firmware": not wd.has_recorder_firmware(board_id),
             }
         )
     return out
@@ -270,17 +298,15 @@ async def install_device(
         where to flash it.
     """
     row = await _own_device(device_id, user)
+    if not wd.has_recorder_firmware(row.board):
+        raise HTTPException(
+            409, "Esta placa lleva su propio firmware: pide la URL y el token con /token"
+        )
     meta = _firmware_meta(row.board)
     if meta is None:
         raise HTTPException(409, "No hay firmware para esa placa")
     token = wd.new_token()
-    base = public_base(request)
-    url = (
-        ("wss://" + base.removeprefix("https://"))
-        if base.startswith("https://")
-        else ("ws://" + base.removeprefix("http://"))
-    )
-    entries = {"url": url + WS_PATH, "token": token, "ssid": body.ssid, "pass": body.password}
+    entries = {"url": _ws_url(request), "token": token, "ssid": body.ssid, "pass": body.password}
     if body.pins is not None:
         if not wd.BOARDS.get(row.board, {}).get("pins"):
             raise HTTPException(400, "Esta placa no lleva pines configurables")
@@ -309,6 +335,37 @@ async def install_device(
         media_type="application/octet-stream",
         headers={"X-Nvs-Offset": str(meta["nvs_offset"]), "Cache-Control": "no-store"},
     )
+
+
+@router.post("/training/wakeword/devices/{device_id}/token", summary="New token for a board")
+async def device_token(
+    device_id: uuid.UUID,
+    request: Request,
+    user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, str]:
+    """A new token for the board and the WebSocket URL it connects to, for
+    firmwares that are not installed from oCabra (``custom_firmware`` boards
+    such as GLaDOS on an ESP32-S3-BOX-3) or to rotate a leaked token.
+
+    The previous token stops working and, if the board is connected with it,
+    it is disconnected. Works whether or not a recorder firmware image is
+    published for the board. The token is shown only once (only its hash is
+    stored).
+
+    Returns:
+        ``{"url": "wss://<public host>/ocabra/training/wakeword/devices/ws",
+        "token": "owd_..."}``: the board connects there with
+        ``Authorization: Bearer <token>``.
+    """
+    await _own_device(device_id, user)
+    token = await _rotate_token(device_id)
+    conn = _hub(request).get(device_id)
+    if conn is not None:
+        try:
+            await conn.websocket.close(code=1008)
+        except Exception:  # noqa: BLE001
+            pass
+    return {"url": _ws_url(request), "token": token}
 
 
 @router.get("/training/wakeword/devices/{device_id}", summary="Recorder board status")

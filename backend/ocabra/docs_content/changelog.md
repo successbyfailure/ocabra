@@ -16,6 +16,27 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.196.0 — 2026-12-09
+
+### Firmwares propios
+
+- **Placas grabadoras con su propio firmware.** Hasta ahora una placa solo
+  podía conseguir su token instalándole el firmware grabadora de oCabra
+  (`/install` daba 409 si no había imagen publicada para esa placa). Ahora
+  `POST /ocabra/training/wakeword/devices/{id}/token` (rol `model_manager`,
+  dueño de la placa) devuelve
+  `{"url": "wss://<host público>/ocabra/training/wakeword/devices/ws", "token": "owd_…"}`
+  sin depender de que haya firmware publicado. Cada llamada invalida el token
+  anterior y desconecta la placa si estaba conectada con él.
+- **Placa nueva `glados-box3`** («GLaDOS (ESP32-S3-BOX-3, firmware propio)»,
+  ESP32-S3). Lleva `custom_firmware: true` en `/devices/boards` y en
+  `/devices`: no tiene imagen (`/firmware/glados-box3` da 404) ni se instala
+  (`/install` da 409 y remite a `/token`). Conectada con su token, se usa como
+  cualquier otra: nivel, ganancia, tomas y prueba en directo.
+- Para escribir un firmware propio: da de alta la placa, pide
+  `/token` y configura en el firmware la URL y el token; el protocolo del
+  WebSocket está en la sección «Firmwares propios» de `docs/API.md`.
+
 ## 0.195.0 — 2026-12-09
 
 - **Realtime: las esperas cortas ya no llevan música ni frases.** Antes los

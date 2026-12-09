@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { Cpu, Home, Plus, RefreshCw, SlidersHorizontal, Trash2, Zap } from "lucide-react"
+import { Cpu, Home, KeyRound, Plus, RefreshCw, SlidersHorizontal, Trash2, Zap } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { SectionCard, StatusChip } from "@/components/common/SectionCard"
@@ -102,9 +102,15 @@ export function DevicesTab({ jobs }: { jobs: WakewordJob[] }) {
                   </span>
                 </button>
                 <StatusChip tone={d.online ? (d.recording ? "bad" : "ok") : "idle"}>{d.online && d.recording ? "Grabando" : lastSeenText(d)}</StatusChip>
-                <button type="button" onClick={() => setInstalling({ device: d })} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted" title="Otro WiFi o firmware nuevo">
-                  <RefreshCw size={12} /> Reinstalar
-                </button>
+                {d.customFirmware ? (
+                  <button type="button" onClick={() => setInstalling({ device: d })} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted" title="Dirección y token nuevo para su firmware">
+                    <KeyRound size={12} /> Nuevo token
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => setInstalling({ device: d })} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted" title="Otro WiFi o firmware nuevo">
+                    <RefreshCw size={12} /> Reinstalar
+                  </button>
+                )}
                 <button type="button" onClick={() => setConfirmDelete(d)} className="rounded p-1.5 text-muted-foreground hover:bg-muted" aria-label={`Borrar ${d.name}`}>
                   <Trash2 size={14} />
                 </button>

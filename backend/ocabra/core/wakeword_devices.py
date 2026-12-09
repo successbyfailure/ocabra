@@ -46,6 +46,9 @@ LEVEL_FRESH_S = 2.0
 
 #: Placas con firmware. ``nvs`` es la partición que se genera (offset y tamaño
 #: de la tabla de ESPHome); ``ready`` = hay firmware compilado y probado.
+#: ``firmware: None`` = la placa lleva su propio firmware, que habla el mismo
+#: protocolo: oCabra no lo instala, solo le da URL y token
+#: (``POST /devices/{id}/token``).
 BOARDS: dict[str, dict[str, Any]] = {
     "esp32-s3-box-3": {
         "label": "ESP32-S3-BOX-3",
@@ -103,7 +106,23 @@ BOARDS: dict[str, dict[str, Any]] = {
             "led_pin": 48,
         },
     },
+    "glados-box3": {
+        "label": "GLaDOS (ESP32-S3-BOX-3, firmware propio)",
+        "chip": "ESP32-S3",
+        "pins": False,
+        "ready": False,
+        "tested": False,
+        "firmware": None,
+        "signals": "las del firmware de GLaDOS",
+    },
 }
+
+
+def has_recorder_firmware(board: str) -> bool:
+    """La placa usa el firmware grabadora de oCabra (se instala desde aquí);
+    ``False`` en las de firmware propio y en las desconocidas."""
+    spec = BOARDS.get(board)
+    return spec is not None and spec.get("firmware", "recorder") is not None
 
 
 class DeviceError(Exception):

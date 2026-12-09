@@ -336,6 +336,7 @@ export function normalizeBoard(raw: unknown): WakewordBoard {
     version: str(r, "version"),
     tested: r.tested === true,
     signals: str(r, "signals"),
+    customFirmware: r.custom_firmware === true,
     defaults: isRecord(r.defaults)
       ? {
           ws: numOrNull(r.defaults, "ws") ?? 0,
@@ -356,6 +357,7 @@ export function normalizeDevice(raw: unknown): WakewordDevice {
     name: str(r, "name") ?? "",
     board: str(r, "board") ?? "",
     boardLabel: str(r, "board_label") ?? str(r, "board") ?? "",
+    customFirmware: r.custom_firmware === true,
     mac: str(r, "mac"),
     firmware: str(r, "firmware"),
     lastSeenAt: str(r, "last_seen_at"),
@@ -503,6 +505,12 @@ export const wakewordApi = {
         version: res.headers.get("X-Firmware-Version") ?? "",
       }
     },
+    /** URL del WebSocket y token nuevo para un firmware propio (el anterior deja de valer). */
+    token: (id: string) =>
+      request<unknown>("POST", `${BASE_PATH}/devices/${enc(id)}/token`).then((r) => {
+        const x = isRecord(r) ? r : {}
+        return { url: str(x, "url") ?? "", token: str(x, "token") ?? "" }
+      }),
     /** Partición NVS con el WiFi y un token nuevo (el anterior deja de valer). */
     install: async (
       id: string,

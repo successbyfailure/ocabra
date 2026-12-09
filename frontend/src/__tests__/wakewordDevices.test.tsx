@@ -29,6 +29,7 @@ const box: WakewordDevice = {
   name: "BOX-3 del salón",
   board: "esp32-s3-box-3",
   boardLabel: "ESP32-S3-BOX-3",
+  customFirmware: false,
   mac: null,
   firmware: "0.1.0",
   lastSeenAt: null,
