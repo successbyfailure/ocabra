@@ -15,6 +15,16 @@ interface RealtimeInterfaceProps {
 
 type ConnState = "idle" | "connecting" | "connected" | "error"
 type ActivityState = "idle" | "recording" | "thinking" | "speaking"
+
+const STAGE_LABEL: Record<string, string> = {
+  transcribing: "transcribiendo",
+  stt_loading: "cargando el reconocimiento de voz",
+  queued: "en cola",
+  loading: "cargando el modelo",
+  prefill: "leyendo la petición",
+  reasoning: "razonando",
+  tool: "usando una herramienta",
+}
 type InputMode = "ptt" | "vad"
 
 type ModelRole = "stt" | "llm" | "tts"
@@ -133,6 +143,8 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
   const [transcribeUserAudio, setTranscribeUserAudio] = useState<boolean>(true)
   // thinking_audio (oCabra): muletillas con la voz del TTS mientras el modelo piensa.
   const [babble, setBabble] = useState<boolean>(false)
+  // response.stage (oCabra): qué está esperando la respuesta ahora mismo.
+  const [stage, setStage] = useState<string | null>(null)
 
   const wsRef = useRef<WebSocket | null>(null)
   const audioContextRef = useRef<AudioContext | null>(null)
@@ -376,10 +388,16 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
           currentRespIdRef.current = resp?.id ?? null
           pendingAssistantRef.current = null
           setActivity("thinking")
+          setStage(null)
+          break
+        }
+        case "response.stage": {
+          setStage(typeof ev.stage === "string" ? ev.stage : null)
           break
         }
         case "response.audio_transcript.delta":
         case "response.text.delta": {
+          setStage(null)
           const delta = typeof ev.delta === "string" ? ev.delta : ""
           if (delta) updateLastAssistant(delta, audioNative)
           break
@@ -398,6 +416,7 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
         case "response.done": {
           currentRespIdRef.current = null
           pendingAssistantRef.current = null
+          setStage(null)
           window.setTimeout(() => {
             setActivity((a) => (a === "speaking" || a === "thinking" ? "idle" : a))
           }, 200)
@@ -713,6 +732,7 @@ export function RealtimeInterface({ models, agents = [] }: RealtimeInterfaceProp
           </span>
           <span className="inline-flex items-center rounded-md border border-border bg-muted px-2 py-1 text-xs text-muted-foreground">
             {activityLabel[activity]}
+            {activity === "thinking" && stage && STAGE_LABEL[stage] ? ` · ${STAGE_LABEL[stage]}` : ""}
           </span>
           {(Object.keys(ROLE_LABEL) as ModelRole[]).map((role) => {
             const st = modelStatus[role]

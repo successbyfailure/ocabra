@@ -573,6 +573,9 @@ export interface ServerConfig {
   realtimeTtsCache?: boolean;
   realtimeTtsSpeed?: number;
   realtimeThinkingSound?: string;
+  realtimeErrorCue?: string;
+  realtimeStatusPhrasesEnabled?: boolean;
+  realtimeStatusPhrases?: Record<string, string>;
   federationEnabled: boolean;
   federationNodeName: string;
   federationAcceptJoinRequests: boolean;

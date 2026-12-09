@@ -126,6 +126,13 @@ class SlotReservation:
             await self.gate.release(lease_id=self.lease_id)
 
 
+#: Quien quiere saber si la petición de esta tarea se queda esperando turno en
+#: la reja: se llama con ``"queued"`` al quedarse en cola y con ``"admitted"``
+#: al entrar (solo si estuvo en cola). La respuesta Realtime lo usa para que
+#: su música de espera cuente el estado. Nunca debe lanzar.
+current_admission_observer: ContextVar[Any] = ContextVar("ocabra_admission_observer", default=None)
+
+
 #: Reserva de la sesión de voz que corre en esta tarea (la fija la respuesta
 #: Realtime en su contexto); ``WorkerPool.forward_*`` la consume.
 current_slot_reservation: ContextVar[SlotReservation | None] = ContextVar(

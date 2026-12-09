@@ -43,6 +43,7 @@ from ocabra.core.request_priority import (
     BATCH,
     INTERACTIVE,
     REALTIME,
+    current_admission_observer,
     describe,
     effective_tier,
     request_priority,
@@ -50,6 +51,13 @@ from ocabra.core.request_priority import (
 from ocabra.core.request_telemetry import current_inflight_request_id
 
 logger = structlog.get_logger(__name__)
+
+
+def _notify(observer: Any, event: str) -> None:
+    try:
+        observer(event)
+    except Exception:  # noqa: BLE001 - an observer must never break admission
+        logger.debug("admission_observer_failed", exc_info=True)
 
 
 class KVCapacityError(ValueError):
@@ -441,8 +449,15 @@ class FairSlotGate:
             queue = self._queues.setdefault(user_key, deque())
             queue.append(waiter)
             self._dispatch_locked()
+            queued = not waiter.granted
+        observer = current_admission_observer.get()
+        if queued and observer is not None:
+            _notify(observer, "queued")
         try:
-            return await waiter.future
+            admission = await waiter.future
+            if queued and observer is not None:
+                _notify(observer, "admitted")
+            return admission
         except asyncio.CancelledError:
             # The caller gave up before being granted a slot (e.g. client
             # disconnected while queued) — drop our own future from the

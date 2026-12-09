@@ -370,7 +370,15 @@ async def realtime_ws(
         starts, as ``response.audio.delta`` with ``filler: true`` (never in the
         transcript); then ``answer_cue`` (``chime``/``none``, ``answer_cue:
         true``) marks where the answer begins. ``reasoning_effort`` defaults
-        to ``low`` in Realtime. ``speed`` (0.25-4.0; GA: ``audio.output.speed``)
+        to ``low`` in Realtime. ``thinking_sound="adaptive"`` makes the
+        waiting music follow the request's state (``response.stage`` events:
+        transcribing, stt_loading, queued, loading, prefill, reasoning, tool)
+        and opens the response at commit (an empty turn closes it as
+        ``cancelled`` / ``turn_ignored``); ``status_phrases`` (bool or
+        {stage: text}) says a phrase per state and ``error_cue``
+        (descend/none) sounds when a response fails, which now ends
+        ``failed`` instead of an empty ``completed``.
+        ``speed`` (0.25-4.0; GA: ``audio.output.speed``)
         sets the voice speed, also per response; by default the TTS profile's
         ``request_defaults.speed``, else ``realtime_default_tts_speed``.
         Server defaults: Settings → General → Realtime API.

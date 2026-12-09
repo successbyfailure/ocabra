@@ -29,6 +29,7 @@ import wave
 from array import array
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -115,6 +116,71 @@ def _answer_cue(value: Any) -> str:
 
     text = str(value or "none").strip().lower()
     return text if text in CUES else "none"
+
+
+def _error_cue(value: Any) -> str:
+    from ocabra.core.realtime_thinking_sounds import ERROR_CUES
+
+    text = str(value or "none").strip().lower()
+    return text if text in ERROR_CUES else "none"
+
+
+def _status_phrases(value: Any) -> dict[str, str] | None:
+    """``status_phrases``: false/None = off; true = the server's texts; an
+    object = the server's texts with these on top ("" = no phrase there)."""
+    from ocabra.config import settings
+    from ocabra.core.realtime_thinking_sounds import STAGES
+
+    if value is None or value is False:
+        return None
+    base = {k: str(v or "") for k, v in dict(settings.realtime_status_phrases or {}).items()}
+    if isinstance(value, dict):
+        allowed = (*STAGES, "error")
+        base.update({k: str(v or "").strip() for k, v in value.items() if k in allowed})
+    elif not value:
+        return None
+    return {k: v for k, v in base.items() if v}
+
+
+@dataclass
+class _EarlyResponse:
+    """A response opened at commit, before transcribing (adaptive waiting
+    sounds): its sound covers the STT. ``_run_pipeline`` continues it."""
+
+    response_id: str
+    item_id: str
+    stage: _WaitStage
+    answer_started: asyncio.Event
+    thinking: asyncio.Event
+    thinking_done: list[bool]
+    filler_task: asyncio.Task[None]
+
+
+class _WaitStage:
+    """What a response is waiting on right now (``thinking_sound="adaptive"``
+    turns it into music; ``response.stage`` tells the client).
+
+    ``transcribing`` → ``stt_loading`` → ``queued`` → ``loading`` →
+    ``prefill`` → ``reasoning`` / ``tool``; the first words end it.
+    """
+
+    def __init__(self, session: RealtimeSession, response_id: str) -> None:
+        self._session = session
+        self.response_id = response_id
+        self.value: str | None = None
+
+    def set(self, stage: str) -> None:
+        if stage == self.value:
+            return
+        self.value = stage
+        spawn(
+            self._session._send_event("response.stage", response_id=self.response_id, stage=stage),
+            name="realtime-stage-event",
+        )
+
+    def on_admission(self, event: str) -> None:
+        """``current_admission_observer``: the LLM request waits for a slot."""
+        self.set("queued" if event == "queued" else "prefill")
 
 
 def _thinking_sound(value: Any) -> str:
@@ -587,6 +653,16 @@ class RealtimeSession:
         )
         self.thinking_sound: str = _thinking_sound(settings.realtime_thinking_sound)
         self.answer_cue: str = _answer_cue(settings.realtime_answer_cue)
+        self.error_cue: str = _error_cue(settings.realtime_error_cue)
+        self.status_phrases: dict[str, str] | None = _status_phrases(
+            bool(settings.realtime_status_phrases_enabled)
+        )
+        # Stage of the turn being transcribed before its response exists
+        # (adaptive waiting sounds open the response at commit).
+        self._turn_stage: _WaitStage | None = None
+        self._early_response: _EarlyResponse | None = None
+        # (status, message) of the last failed LLM request of the turn.
+        self._last_llm_error: tuple[int, str] | None = None
         # Reuse cached audio of sentences already said and keep the short
         # ones (oCabra extension ``tts_cache``; core/tts_cache.py).
         self.tts_cache: bool = bool(settings.realtime_default_tts_cache)
@@ -1568,6 +1644,10 @@ class RealtimeSession:
             self.thinking_sound = _thinking_sound(session_cfg["thinking_sound"])
         if "answer_cue" in session_cfg:
             self.answer_cue = _answer_cue(session_cfg["answer_cue"])
+        if "error_cue" in session_cfg:
+            self.error_cue = _error_cue(session_cfg["error_cue"])
+        if "status_phrases" in session_cfg:
+            self.status_phrases = _status_phrases(session_cfg["status_phrases"])
         if "tts_cache" in session_cfg:
             self.tts_cache = bool(session_cfg["tts_cache"])
         if "speed" in session_cfg:
@@ -1580,6 +1660,8 @@ class RealtimeSession:
                 "thinking_phrase",
                 "thinking_sound",
                 "answer_cue",
+                "error_cue",
+                "status_phrases",
                 "voice",
                 "tts_model",
                 "speed",
@@ -1743,10 +1825,9 @@ class RealtimeSession:
                 # OpenAI's default server_vad behavior. Previously this only
                 # emitted the event; the in-progress response kept running
                 # to completion regardless of the user already talking.
-                if (
-                    self._interrupt_response
-                    and self._response_task
-                    and not self._response_task.done()
+                if self._interrupt_response and (
+                    (self._response_task and not self._response_task.done())
+                    or self._early_response is not None
                 ):
                     await self._cancel_current_response()
                 await self._send_event(
@@ -1831,6 +1912,8 @@ class RealtimeSession:
                 "thinking_phrase_interval_s",
                 "thinking_sound",
                 "answer_cue",
+                "error_cue",
+                "status_phrases",
                 "speed",
             )
             if key in create_cfg
@@ -1970,12 +2053,89 @@ class RealtimeSession:
 
         In transcription-only mode we stop after the transcript: no LLM response.
         """
-        added = await self._commit_audio_only()
+        early = await self._open_early_response()
+        self._early_response = early
+        try:
+            added = await self._commit_audio_only()
+        except BaseException:
+            if early is not None:
+                await self._close_early_response(early, "error")
+            raise
+        finally:
+            self._turn_stage = None
+            self._early_response = None
         # Nothing usable in the turn (silence, noise dropped as a Whisper
         # hallucination): no user message, so no answer either. Answering it
         # made the assistant reply to things nobody said.
         if not self.transcription_only and added:
-            await self._generate_response()
+            await self._generate_response(early=early)
+        elif early is not None:
+            await self._close_early_response(early, "turn_ignored")
+
+    def _early_waiting(self) -> bool:
+        """Adaptive waiting sounds open the response at commit, so the music
+        also covers the transcription (and a cold STT)."""
+        return (
+            not self.transcription_only
+            and self.thinking_audio == "on"
+            and self.thinking_sound == "adaptive"
+            and "audio" in self.modalities
+        )
+
+    async def _open_early_response(self) -> _EarlyResponse | None:
+        if not self._early_waiting():
+            return None
+        await self._cancel_current_response()
+        self._cancel_event = asyncio.Event()
+        response_id = _new_response_id()
+        item_id = _new_item_id()
+        await self._send_event(
+            "response.created",
+            response={"id": response_id, "status": "in_progress", "output": []},
+        )
+        stage = _WaitStage(self, response_id)
+        stage.set(
+            "stt_loading" if self._stt_loading and not self._stt_ready.is_set() else "transcribing"
+        )
+        self._turn_stage = stage
+        answer_started = asyncio.Event()
+        thinking = asyncio.Event()
+        filler = asyncio.create_task(
+            self._thinking_filler(
+                response_id,
+                item_id,
+                answer_started,
+                thinking,
+                audio=True,
+                mode="on",
+                phrases=self.thinking_phrases,
+                interval_s=self.thinking_phrase_interval_s,
+                sound="adaptive",
+                speed=await self._effective_speed(),
+                stage=stage,
+                status_phrases=self.status_phrases,
+                start_delay_s=0.3,
+            ),
+            name="realtime-thinking-filler",
+        )
+        return _EarlyResponse(response_id, item_id, stage, answer_started, thinking, [], filler)
+
+    async def _close_early_response(self, early: _EarlyResponse, reason: str) -> None:
+        """An early response whose turn had nothing to answer (or failed)."""
+        early.answer_started.set()
+        if not early.filler_task.done():
+            early.filler_task.cancel()
+        with suppress(Exception):
+            await self._end_thinking(early.response_id, early.thinking, early.thinking_done)
+        await self._send_event(
+            "response.done",
+            response={
+                "id": early.response_id,
+                "status": "cancelled",
+                "status_details": {"type": "cancelled", "reason": reason},
+                "output": [],
+            },
+        )
 
     async def _commit_transcription(self) -> None:
         """Transcription-only commit: finalize the current segment with timestamps
@@ -2140,6 +2300,8 @@ class RealtimeSession:
                 )
             except TimeoutError:
                 pass
+        if self._turn_stage is not None:
+            self._turn_stage.set("transcribing")
         transcript = await self._transcribe(_trim_silence(pcm_data))
 
         if transcript:
@@ -2226,11 +2388,21 @@ class RealtimeSession:
         self,
         instructions_override: str | None = None,
         response_overrides: dict[str, Any] | None = None,
+        early: _EarlyResponse | None = None,
     ) -> None:
-        """Run the LLM -> TTS pipeline and stream results back."""
-        await self._cancel_current_response()
+        """Run the LLM -> TTS pipeline and stream results back.
 
-        self._cancel_event = asyncio.Event()
+        ``early``: the response already opened at commit (adaptive waiting
+        sounds) — this continues it instead of opening another. If it was
+        cancelled meanwhile (the person spoke again), it is closed and a new
+        one starts as usual.
+        """
+        if early is not None and (self._cancel_event.is_set() or early.filler_task.cancelled()):
+            await self._close_early_response(early, "interrupted")
+            early = None
+        if early is None:
+            await self._cancel_current_response()
+            self._cancel_event = asyncio.Event()
         # The response runs as this session (current_session_id): routers
         # resolved inside it — an agent's hops and subagents — do not veto
         # the worker the session itself holds. They did, and every hop of
@@ -2243,7 +2415,7 @@ class RealtimeSession:
         context.run(current_session_id.set, self._session_id)
         context.run(current_slot_reservation.set, self._slot_reservation)
         self._response_task = asyncio.create_task(
-            self._run_pipeline(instructions_override, response_overrides),
+            self._run_pipeline(instructions_override, response_overrides, early=early),
             name="realtime-pipeline",
             context=context,
         )
@@ -2252,11 +2424,18 @@ class RealtimeSession:
         self,
         instructions_override: str | None = None,
         response_overrides: dict[str, Any] | None = None,
+        early: _EarlyResponse | None = None,
     ) -> None:
         """Execute the full STT -> LLM -> TTS pipeline."""
-        response_id = _new_response_id()
-        output_item_id = _new_item_id()
+        from ocabra.core.request_priority import current_admission_observer
+
+        response_id = early.response_id if early is not None else _new_response_id()
+        output_item_id = early.item_id if early is not None else _new_item_id()
         start_time = time.monotonic()
+        stage = early.stage if early is not None else _WaitStage(self, response_id)
+        # The LLM request waiting for a slot of its model shows as «queued».
+        current_admission_observer.set(stage.on_admission)
+        self._last_llm_error = None
 
         # Surface routing decision per-turn for ops/debugging. The decision
         # itself was made (and cached) at commit time; this just reports it.
@@ -2268,19 +2447,21 @@ class RealtimeSession:
             session_id=self._session_id,
         )
 
-        await self._send_event(
-            "response.created",
-            response={
-                "id": response_id,
-                "status": "in_progress",
-                "output": [],
-            },
-        )
+        if early is None:
+            await self._send_event(
+                "response.created",
+                response={
+                    "id": response_id,
+                    "status": "in_progress",
+                    "output": [],
+                },
+            )
 
-        filler_task: asyncio.Task[None] | None = None
+        filler_task: asyncio.Task[None] | None = early.filler_task if early is not None else None
         tts_task: asyncio.Task[None] | None = None
-        thinking = asyncio.Event()
-        thinking_done: list[bool] = []  # appended once ``response.thinking`` done is sent
+        thinking = early.thinking if early is not None else asyncio.Event()
+        # appended once ``response.thinking`` done is sent
+        thinking_done: list[bool] = early.thinking_done if early is not None else []
         try:
             # Build LLM messages
             messages = self._build_llm_messages(instructions_override)
@@ -2338,7 +2519,7 @@ class RealtimeSession:
 
             # Thinking: ``response.thinking`` events and, with
             # ``thinking_audio=filler``, babble until the first answer text.
-            answer_started = asyncio.Event()
+            answer_started = early.answer_started if early is not None else asyncio.Event()
             per_response = response_overrides or {}
             wait_mode = _thinking_mode(per_response.get("thinking_audio", self.thinking_audio))
             wait_phrases = _thinking_phrases(
@@ -2351,21 +2532,30 @@ class RealtimeSession:
                 per_response.get("thinking_phrase_interval_s", self.thinking_phrase_interval_s)
             )
             wait_sound = _thinking_sound(per_response.get("thinking_sound", self.thinking_sound))
-            filler_task = asyncio.create_task(
-                self._thinking_filler(
-                    response_id,
-                    output_item_id,
-                    answer_started,
-                    thinking,
-                    audio=bool(tts_enabled),
-                    mode=wait_mode,
-                    phrases=wait_phrases,
-                    interval_s=wait_interval,
-                    sound=wait_sound,
-                    speed=speak_speed,
-                ),
-                name="realtime-thinking-filler",
+            wait_status = (
+                _status_phrases(per_response["status_phrases"])
+                if "status_phrases" in per_response
+                else self.status_phrases
             )
+            error_cue = _error_cue(per_response.get("error_cue", self.error_cue))
+            if filler_task is None:
+                filler_task = asyncio.create_task(
+                    self._thinking_filler(
+                        response_id,
+                        output_item_id,
+                        answer_started,
+                        thinking,
+                        audio=bool(tts_enabled),
+                        mode=wait_mode,
+                        phrases=wait_phrases,
+                        interval_s=wait_interval,
+                        sound=wait_sound,
+                        speed=speak_speed,
+                        stage=stage,
+                        status_phrases=wait_status,
+                    ),
+                    name="realtime-thinking-filler",
+                )
             # A tool of an agent running after it already spoke: the same
             # waiting sound (music only, no phrases) until it speaks again.
             tool_wait: asyncio.Event | None = None
@@ -2379,6 +2569,7 @@ class RealtimeSession:
             # already failed is retried once here (the card may have room
             # now) instead of waiting 300 s for a load nobody is running.
             if not self._llm_ready.is_set():
+                stage.set("loading")
                 await self._send_event(
                     "session.loading",
                     model=self.llm_model_id,
@@ -2392,18 +2583,26 @@ class RealtimeSession:
                         await self._send_error(
                             "LLM model failed to load within timeout", "model_load_timeout"
                         )
-                        await self._end_failed_response(response_id)
+                        answer_started.set()
+                        await self._end_failed_response(
+                            response_id, output_item_id, error_cue, wait_status
+                        )
                         return
                     if not await self._load_llm_role():
                         # _load_model_with_progress already sent the error.
-                        await self._end_failed_response(response_id)
+                        answer_started.set()
+                        await self._end_failed_response(
+                            response_id, output_item_id, error_cue, wait_status
+                        )
                         return
 
+            stage.set("prefill")
             async for event in self._stream_llm(messages, response_overrides=response_overrides):
                 if self._cancel_event.is_set():
                     break
 
                 if event["type"] == "reasoning":
+                    stage.set("reasoning")
                     if not thinking.is_set():
                         thinking.set()
                         await self._send_event(
@@ -2414,6 +2613,7 @@ class RealtimeSession:
                         )
                     continue
                 if event["type"] == "tool_running":
+                    stage.set("tool")
                     # The agent stops talking while its tools run: say what
                     # it had pending now («Voy a mirarlo.»), not after them.
                     if tts_enabled and sentence_buffer.strip():
@@ -2438,12 +2638,15 @@ class RealtimeSession:
                                 sound=wait_sound,
                                 source="tool",
                                 played=tool_filler_played,
+                                stage=stage,
+                                status_phrases=wait_status,
                             ),
                             name="realtime-tool-filler",
                         )
                         self._tool_filler_tasks.append(tool_filler_task)
                     continue
                 if event["type"] == "tool_done":
+                    stage.set("prefill")
                     continue
                 if tool_wait is not None:
                     # The agent speaks again after its tools.
@@ -2536,6 +2739,26 @@ class RealtimeSession:
 
                 elif event["type"] == "finish":
                     pass  # finish_reason available for logging only today
+
+            llm_error = self._last_llm_error
+            if (
+                llm_error is not None
+                and not full_text
+                and not tool_calls_acc
+                and not self._cancel_event.is_set()
+            ):
+                # The LLM request failed (no room for the model, backend
+                # error). Until 0.194 the response closed as «completed» and
+                # empty: the person heard nothing and never knew why
+                # (2026-12-09, two 409s in a row on glados-box-3-2).
+                answer_started.set()
+                tts_queue.put_nowait(None)
+                with suppress(Exception):
+                    await tts_task
+                status_code, message = llm_error
+                await self._send_error(f"LLM request failed: {message}", f"llm_{status_code}")
+                await self._end_failed_response(response_id, output_item_id, error_cue, wait_status)
+                return
 
             # Flush remaining text, then wait for the voice to catch up.
             if sentence_buffer.strip() and not self._cancel_event.is_set() and tts_enabled:
@@ -2654,13 +2877,8 @@ class RealtimeSession:
                 f"Pipeline error: {exc}",
                 "pipeline_error",
             )
-            await self._send_event(
-                "response.done",
-                response={
-                    "id": response_id,
-                    "status": "failed",
-                    "output": [],
-                },
+            await self._end_failed_response(
+                response_id, output_item_id, self.error_cue, self.status_phrases
             )
         finally:
             # The turn is over: a reservation it did not use goes back, and
@@ -3375,10 +3593,12 @@ class RealtimeSession:
             status_code = exc.response.status_code
             error_message = str(exc)
             logger.warning("realtime_llm_http_error", status=exc.response.status_code)
+            self._last_llm_error = (status_code, error_message[:300])
         except Exception as exc:
-            status_code = 502
+            status_code = getattr(exc, "status_code", None) or 502
             error_message = str(exc)
             logger.warning("realtime_llm_stream_error", error=error_message)
+            self._last_llm_error = (status_code, error_message[:300])
         finally:
             await self._record_request(
                 model_id=self.llm_model_id,
@@ -3664,6 +3884,17 @@ class RealtimeSession:
         self._filler_cache[key] = audio
         return audio
 
+    async def _adaptive_loop_pcm(self, stage: str) -> bytes:
+        """Raw PCM16 8 s loop of one waiting state at the output rate, cached."""
+        from ocabra.core.realtime_thinking_sounds import adaptive_stage_pcm16
+
+        key = ("adaptive", stage, self.output_audio_rate)
+        if key not in self._filler_cache:
+            self._filler_cache[key] = await asyncio.to_thread(
+                adaptive_stage_pcm16, stage, self.output_audio_rate
+            )
+        return self._filler_cache[key]
+
     async def _thinking_loop_audio(self, sound: str) -> bytes:
         """The thinking sound loop in the session's output format, cached."""
         from ocabra.core.realtime_thinking_sounds import thinking_sound_pcm16
@@ -3690,12 +3921,23 @@ class RealtimeSession:
         try:
             for phrase in self.thinking_phrases:
                 await self._filler_audio(phrase)
-            if self.thinking_sound != "none":
+            if self.thinking_sound == "adaptive":
+                from ocabra.core.realtime_thinking_sounds import STAGES
+
+                for stage in STAGES:
+                    await self._adaptive_loop_pcm(stage)
+            elif self.thinking_sound != "none":
                 await self._thinking_loop_audio(self.thinking_sound)
+            for phrase in (self.status_phrases or {}).values():
+                await self._filler_audio(phrase)
             if self.answer_cue != "none":
                 from ocabra.core.realtime_thinking_sounds import answer_cue_pcm16
 
                 await asyncio.to_thread(answer_cue_pcm16, self.answer_cue, self.output_audio_rate)
+            if self.error_cue != "none":
+                from ocabra.core.realtime_thinking_sounds import error_cue_pcm16
+
+                await asyncio.to_thread(error_cue_pcm16, self.error_cue, self.output_audio_rate)
         except Exception as exc:  # noqa: BLE001 - it would just be done later
             logger.info("realtime_waiting_sounds_prepare_failed", error=str(exc)[:200])
 
@@ -3714,6 +3956,9 @@ class RealtimeSession:
         source: str = "waiting",
         played: list[bool] | None = None,
         speed: float | None = None,
+        stage: _WaitStage | None = None,
+        status_phrases: dict[str, str] | None = None,
+        start_delay_s: float = 1.0,
     ) -> None:
         """Waiting sounds while no answer text has come out (``thinking_audio=on``).
 
@@ -3726,11 +3971,16 @@ class RealtimeSession:
         as soon as the answer starts (a burst would leave minutes queued in
         the client). Chunks carry ``filler: true``. ``response.thinking`` is
         sent whether or not there is sound.
+
+        ``sound="adaptive"``: the music follows ``stage`` (one mix per state,
+        crossfaded at the same point of the loop), and with ``status_phrases``
+        each state that has a text says it once on entering it. The generic
+        ``phrases`` wait until the turn is past transcription.
         """
         from ocabra.config import settings
 
         try:
-            await asyncio.wait_for(answer_started.wait(), timeout=1.0)
+            await asyncio.wait_for(answer_started.wait(), timeout=start_delay_s)
             return
         except TimeoutError:
             pass
@@ -3747,13 +3997,30 @@ class RealtimeSession:
         sent_s = 0.0  # audio queued so far, in seconds since ``started``
         pending = list(phrases or [])
         next_phrase_at = 0.0  # in the same timeline as ``sent_s``
-        loop = await self._thinking_loop_audio(sound) if sound != "none" else b""
+        adaptive = sound == "adaptive"
+        loop = await self._thinking_loop_audio(sound) if sound not in ("none", "adaptive") else b""
         step = max(2, int(bps * 0.25) // 2 * 2)  # 0.25 s, whole samples
         position = 0
         max_s = float(settings.realtime_thinking_max_s)
+        # Adaptive music: raw PCM16 loops at the output rate, encoded per chunk.
+        raw_step = int(self.output_audio_rate * 0.25) * 2
+        raw_position = 0
+        last_stage: str | None = None
+        encoder = (
+            OutputAudioEncoder(
+                self.output_audio_format, self.output_audio_rate, self.output_audio_rate
+            )
+            if adaptive
+            else None
+        )
+        said: set[str] = set()
 
         def stopped() -> bool:
             return answer_started.is_set() or self._cancel_event.is_set()
+
+        def wrap(raw: bytes, at: int) -> bytes:
+            chunk = raw[at : at + raw_step]
+            return chunk + raw[: raw_step - len(chunk)] if len(chunk) < raw_step else chunk
 
         while not stopped() and time.monotonic() - started < max_s:
             now = time.monotonic() - started
@@ -3764,7 +4031,21 @@ class RealtimeSession:
                 except TimeoutError:
                     pass
                 continue
-            if pending and max(sent_s, now) >= next_phrase_at:
+            current = (stage.value if stage is not None else None) or "reasoning"
+            if status_phrases and current not in said and status_phrases.get(current):
+                # Entering a state with its own phrase («estoy cargando»).
+                said.add(current)
+                clip = await self._filler_audio(status_phrases[current], speed)
+                if clip and not stopped():
+                    self._filler_played_for = response_id
+                    if played is not None:
+                        played.append(True)
+                    await self._send_audio(clip, response_id, item_id, filler=True)
+                    sent_s = max(sent_s, now) + len(clip) / bps
+                    next_phrase_at = max(next_phrase_at, sent_s + interval_s)
+                continue
+            phrases_ready = not adaptive or current not in ("transcribing", "stt_loading")
+            if pending and phrases_ready and max(sent_s, now) >= next_phrase_at:
                 clip = await self._filler_audio(pending.pop(0), speed)
                 if clip and not stopped():
                     self._filler_played_for = response_id
@@ -3773,6 +4054,27 @@ class RealtimeSession:
                     await self._send_audio(clip, response_id, item_id, filler=True)
                     sent_s = max(sent_s, now) + len(clip) / bps
                 next_phrase_at = sent_s + interval_s
+                continue
+            if adaptive and encoder is not None:
+                from ocabra.core.realtime_thinking_sounds import crossfade_pcm16
+
+                raw = await self._adaptive_loop_pcm(current)
+                if not raw:
+                    return
+                chunk = wrap(raw, raw_position)
+                if last_stage is not None and last_stage != current:
+                    old = await self._adaptive_loop_pcm(last_stage)
+                    if old:
+                        chunk = crossfade_pcm16(wrap(old, raw_position), chunk)
+                last_stage = current
+                raw_position = (raw_position + raw_step) % len(raw)
+                out = encoder.feed(chunk)
+                self._filler_played_for = response_id
+                if played is not None:
+                    played.append(True)
+                if out:
+                    await self._send_audio(out, response_id, item_id, filler=True)
+                sent_s = max(sent_s, now) + raw_step / (2 * self.output_audio_rate)
                 continue
             if loop:
                 chunk = loop[position : position + step]
@@ -3811,7 +4113,38 @@ class RealtimeSession:
         if self._filler_cache[key]:
             await self._send_audio(self._filler_cache[key], response_id, item_id, cue=True)
 
-    async def _end_failed_response(self, response_id: str) -> None:
+    async def _end_failed_response(
+        self,
+        response_id: str,
+        item_id: str | None = None,
+        cue: str = "none",
+        status_phrases: dict[str, str] | None = None,
+    ) -> None:
+        """Close a failed response; with audio, ``error_cue`` (two descending
+        notes) and the «error» status phrase say so instead of silence."""
+        if item_id and "audio" in self.modalities and not self._cancel_event.is_set():
+            with suppress(Exception):
+                if cue != "none":
+                    from ocabra.core.realtime_thinking_sounds import error_cue_pcm16
+
+                    key = ("error_cue", cue, self.output_audio_format, self.output_audio_rate)
+                    if key not in self._filler_cache:
+                        pcm = await asyncio.to_thread(error_cue_pcm16, cue, self.output_audio_rate)
+                        encoder = OutputAudioEncoder(
+                            self.output_audio_format,
+                            self.output_audio_rate,
+                            self.output_audio_rate,
+                        )
+                        self._filler_cache[key] = encoder.feed(pcm) if pcm else b""
+                    if self._filler_cache[key]:
+                        await self._send_audio(
+                            self._filler_cache[key], response_id, item_id, filler=True
+                        )
+                phrase = (status_phrases or {}).get("error")
+                if phrase:
+                    clip = await self._filler_audio(phrase)
+                    if clip:
+                        await self._send_audio(clip, response_id, item_id, filler=True)
         await self._send_event(
             "response.done",
             response={"id": response_id, "status": "failed", "output": []},
@@ -3936,6 +4269,8 @@ class RealtimeSession:
             "thinking_phrase_interval_s": self.thinking_phrase_interval_s,
             "thinking_sound": self.thinking_sound,
             "answer_cue": self.answer_cue,
+            "error_cue": self.error_cue,
+            "status_phrases": self.status_phrases or False,
             "tts_cache": self.tts_cache,
             "input_audio_routing": self._input_audio_routing,
             "transcribe_user_audio": self._transcribe_user_audio,

@@ -380,6 +380,23 @@ y un estado 4xx/5xx representativo en error.
 Los sonidos de espera (`thinking_audio`: frases, música, señal de respuesta)
 y el calentamiento de TTS/STT al abrir la sesión no se registran.
 
+#### Espera que cuenta el estado (0.194)
+
+`_WaitStage` guarda qué espera la respuesta y emite `response.stage`:
+
+- `transcribing` / `stt_loading`: en `_commit_audio_only`.
+- `loading`: el LLM en frío.
+- `queued` / `prefill`: `current_admission_observer` de la reja.
+- `reasoning` y `tool` / `prefill`: según los eventos del stream.
+
+Con `thinking_sound="adaptive"` el filler toma, en cada trozo de 0,25 s, el
+bucle de ese estado (`realtime_thinking_sounds.adaptive_stage_pcm16`, todos de
+8 s) en la misma posición, con fundido si cambia. En ese modo la respuesta se
+abre en el commit (`_EarlyResponse`) y `_run_pipeline` la continúa; un turno
+vacío la cierra como `cancelled` (`turn_ignored`). Un fallo del LLM
+(`_last_llm_error`) cierra la respuesta como `failed` con `error_cue` y la
+frase `error`, en vez de `completed` vacío.
+
 #### Razonamiento de agentes y subagentes
 
 `reasoning_effort`/`reasoning_budget` de un paso: el cuerpo de la petición,
@@ -410,7 +427,8 @@ para una respuesta, en `response.create`): `tts_model`, `reasoning_effort`
 (`low` por defecto), `reasoning_budget`, `input_audio_routing`,
 `transcribe_user_audio`, `thinking_audio` (`on`/`off`), `thinking_phrases`,
 `thinking_phrase_interval_s`, `thinking_sound` (`music`/`tone`/`none`),
-`answer_cue` (`chime`/`none`), `tts_cache` y `speed` (campo de OpenAI; por
+`answer_cue` (`chime`/`none`), `error_cue` (`descend`/`none`),
+`status_phrases` (bool u objeto `{estado: texto}`), `tts_cache` y `speed` (campo de OpenAI; por
 defecto el `request_defaults.speed` del perfil de voz y si no
 `realtime_default_tts_speed`); y emite `session.model_status`,
 `session.loading`, `response.thinking`, `response.audio.delta` con

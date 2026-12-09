@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.193.1"
+APP_VERSION = "0.194.0"
 
 
 class Settings(BaseSettings):
@@ -613,8 +613,33 @@ class Settings(BaseSettings):
     realtime_thinking_sound: str = Field(
         default="music",
         description="Background between the thinking phrases: music (soft "
-        "elevator music), tone (a soft chime every 2.5 s) or none (silence). "
+        "elevator music), tone (a soft chime every 2.5 s), adaptive (the same "
+        "music in layers that change with the state of the request: "
+        "transcribing, queued, loading, reading the prompt, thinking, using a "
+        "tool; it also starts as soon as the person stops speaking) or none. "
         "Per session/response: thinking_sound.",
+    )
+    realtime_error_cue: str = Field(
+        default="descend",
+        description="Sound when a response fails (two descending notes) instead "
+        "of silence: descend or none. Per session/response: error_cue.",
+    )
+    realtime_status_phrases_enabled: bool = Field(
+        default=False,
+        description="Say a short phrase when the wait changes state (loading, "
+        "queued, using a tool, error). Per session/response: status_phrases "
+        "(false, true, or an object of texts per state).",
+    )
+    realtime_status_phrases: dict[str, str] = Field(
+        default_factory=lambda: {
+            "stt_loading": "Un momento, que me estoy despertando.",
+            "queued": "Hay cola; enseguida estoy contigo.",
+            "loading": "Dame un momento, estoy cargando.",
+            "tool": "Voy a mirarlo.",
+            "error": "Lo siento, algo ha fallado.",
+        },
+        description="Phrase per waiting state (stt_loading, queued, loading, "
+        "prefill, reasoning, tool, error); an empty text skips that state.",
     )
     realtime_answer_cue: str = Field(
         default="chime",

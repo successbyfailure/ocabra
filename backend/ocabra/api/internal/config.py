@@ -223,6 +223,21 @@ class ServerConfigPatch(BaseModel):
         alias="realtimeAnswerCue",
         description="Sound before the answer after waiting sounds: chime or none.",
     )
+    realtime_error_cue: str | None = Field(
+        default=None,
+        alias="realtimeErrorCue",
+        description="Sound when a Realtime response fails: descend or none.",
+    )
+    realtime_status_phrases_enabled: bool | None = Field(
+        default=None,
+        alias="realtimeStatusPhrasesEnabled",
+        description="Say a short phrase when the wait changes state.",
+    )
+    realtime_status_phrases: dict[str, str] | None = Field(
+        default=None,
+        alias="realtimeStatusPhrases",
+        description="Phrase per waiting state (empty = none for that state).",
+    )
     realtime_thinking_sound: str | None = Field(
         default=None,
         alias="realtimeThinkingSound",
@@ -467,6 +482,9 @@ def _build_config_response(request: Request) -> dict[str, Any]:
         "realtimeTtsCache": settings.realtime_default_tts_cache,
         "realtimeTtsSpeed": settings.realtime_default_tts_speed,
         "realtimeThinkingSound": settings.realtime_thinking_sound,
+        "realtimeErrorCue": settings.realtime_error_cue,
+        "realtimeStatusPhrasesEnabled": settings.realtime_status_phrases_enabled,
+        "realtimeStatusPhrases": settings.realtime_status_phrases,
         "federationEnabled": settings.federation_enabled,
         "federationNodeName": settings.federation_node_name,
         "federationAcceptJoinRequests": settings.federation_accept_join_requests,
@@ -875,12 +893,37 @@ async def patch_config(
         await _persist("realtime_answer_cue", value)
     if "realtime_thinking_sound" in payload:
         value = str(payload["realtime_thinking_sound"] or "none").strip().lower()
-        if value not in ("music", "tone", "none"):
+        if value not in ("music", "tone", "adaptive", "none"):
             raise HTTPException(
-                status_code=422, detail="realtimeThinkingSound must be music, tone or none"
+                status_code=422,
+                detail="realtimeThinkingSound must be music, tone, adaptive or none",
             )
         settings.realtime_thinking_sound = value
         await _persist("realtime_thinking_sound", value)
+    if "realtime_error_cue" in payload:
+        value = str(payload["realtime_error_cue"] or "none").strip().lower()
+        if value not in ("descend", "none"):
+            raise HTTPException(status_code=422, detail="realtimeErrorCue must be descend or none")
+        settings.realtime_error_cue = value
+        await _persist("realtime_error_cue", value)
+    if payload.get("realtime_status_phrases_enabled") is not None:
+        settings.realtime_status_phrases_enabled = bool(payload["realtime_status_phrases_enabled"])
+        await _persist(
+            "realtime_status_phrases_enabled", settings.realtime_status_phrases_enabled
+        )
+    if payload.get("realtime_status_phrases") is not None:
+        from ocabra.core.realtime_thinking_sounds import STAGES
+
+        allowed = (*STAGES, "error")
+        raw = payload["realtime_status_phrases"]
+        if not isinstance(raw, dict) or any(k not in allowed for k in raw):
+            raise HTTPException(
+                status_code=422,
+                detail="realtimeStatusPhrases keys must be in: " + ", ".join(allowed),
+            )
+        phrases = {k: str(v or "").strip() for k, v in raw.items()}
+        settings.realtime_status_phrases = phrases
+        await _persist("realtime_status_phrases", phrases)
 
     if "federation_node_name" in payload:
         settings.federation_node_name = str(payload["federation_node_name"] or "")

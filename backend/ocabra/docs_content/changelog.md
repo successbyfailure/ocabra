@@ -16,6 +16,34 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.194.0 — 2026-12-09
+
+- **Realtime: una respuesta que falla ya no acaba en silencio.** Si el LLM
+  fallaba a mitad de turno (por ejemplo `GPU 1: need … MB` porque el modelo
+  no cabía), la respuesta se cerraba como `completed` y vacía, sin `error`.
+  Ahora llega el evento `error` (`code: "llm_<status>"`) y `response.done`
+  con `status: "failed"`, y con audio suenan dos notas descendentes
+  (`error_cue`, por defecto `descend`; `none` para silencio). **Acción:** si
+  tu cliente daba por buena cualquier `response.done`, mira el `status`.
+- **Música que cuenta el estado de la petición** (`thinking_sound:
+  "adaptive"`). La misma música cambia de instrumentos según lo que espera la
+  respuesta: transcribir, cargar el reconocimiento de voz, esperar turno,
+  cargar el modelo, leer el prompt, razonar o usar una herramienta.
+  - Se puede pasar de un estado a otro sin corte.
+  - Cada cambio llega también como evento `response.stage`, para clientes con
+    pantalla.
+  - En este modo la música empieza en cuanto la persona deja de hablar, así
+    que cubre también la transcripción y la carga en frío del STT.
+  - **Acción** si lo activas: la respuesta se abre antes de transcribir
+    (`response.created` antes de `…transcription.completed`, como hace
+    OpenAI). Si el turno sale vacío, se cierra con `response.done`
+    `status: "cancelled"` y `status_details.reason: "turn_ignored"`.
+- **Frases de estado** (`status_phrases`, desactivadas por defecto). Una frase
+  corta al entrar en cada estado: «Dame un momento, estoy cargando.», «Voy a
+  mirarlo.», «Lo siento, algo ha fallado.»… Las del servidor se cambian en el
+  panel; cada sesión puede usarlas (`true`), cambiarlas (`{estado: texto}`) o
+  apagarlas (`false`).
+
 ## 0.193.0 — 2026-12-09
 
 - **Realtime: los turnos de voz tienen prioridad.** Antes, un turno de voz

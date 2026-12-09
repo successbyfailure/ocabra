@@ -22,6 +22,16 @@ export function parseDecimal(text: string): number {
 
 const decimalText = (value: number) => String(value).replace(".", ",")
 
+const STATUS_STAGES: { key: string; label: string }[] = [
+  { key: "stt_loading", label: "Cargando el reconocimiento de voz" },
+  { key: "queued", label: "En cola (modelo ocupado)" },
+  { key: "loading", label: "Cargando el modelo" },
+  { key: "prefill", label: "Leyendo la petición" },
+  { key: "reasoning", label: "Pensando" },
+  { key: "tool", label: "Usando una herramienta" },
+  { key: "error", label: "Error" },
+]
+
 export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
   const [logLevel, setLogLevel] = useState(config.logLevel)
   const [energyCostEurKwh, setEnergyCostEurKwh] = useState(config.energyCostEurKwh)
@@ -43,6 +53,11 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
   const [rtAnswerCue, setRtAnswerCue] = useState(config.realtimeAnswerCue ?? "chime")
   const [rtTtsCache, setRtTtsCache] = useState(config.realtimeTtsCache ? "on" : "off")
   const [rtThinkingSound, setRtThinkingSound] = useState(config.realtimeThinkingSound ?? "music")
+  const [rtErrorCue, setRtErrorCue] = useState(config.realtimeErrorCue ?? "descend")
+  const [rtStatusOn, setRtStatusOn] = useState(config.realtimeStatusPhrasesEnabled ? "on" : "off")
+  const [rtStatusPhrases, setRtStatusPhrases] = useState<Record<string, string>>(
+    config.realtimeStatusPhrases ?? {},
+  )
   const [rtTtsSpeed, setRtTtsSpeed] = useState(decimalText(config.realtimeTtsSpeed ?? 1))
 
   const [sttModels, setSttModels] = useState<ModelOption[]>([])
@@ -62,6 +77,9 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     setRtAnswerCue(config.realtimeAnswerCue ?? "chime")
     setRtTtsCache(config.realtimeTtsCache ? "on" : "off")
     setRtThinkingSound(config.realtimeThinkingSound ?? "music")
+    setRtErrorCue(config.realtimeErrorCue ?? "descend")
+    setRtStatusOn(config.realtimeStatusPhrasesEnabled ? "on" : "off")
+    setRtStatusPhrases(config.realtimeStatusPhrases ?? {})
     setRtTtsSpeed(decimalText(config.realtimeTtsSpeed ?? 1))
   }, [
     config.energyCostEurKwh,
@@ -77,6 +95,9 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     config.realtimeAnswerCue,
     config.realtimeTtsCache,
     config.realtimeThinkingSound,
+    config.realtimeErrorCue,
+    config.realtimeStatusPhrasesEnabled,
+    config.realtimeStatusPhrases,
     config.realtimeTtsSpeed,
   ])
 
@@ -155,6 +176,11 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
         realtimeAnswerCue: rtAnswerCue,
         realtimeTtsCache: rtTtsCache === "on",
         realtimeThinkingSound: rtThinkingSound,
+        realtimeErrorCue: rtErrorCue,
+        realtimeStatusPhrasesEnabled: rtStatusOn === "on",
+        realtimeStatusPhrases: Object.fromEntries(
+          STATUS_STAGES.map(({ key }) => [key, (rtStatusPhrases[key] ?? "").trim()]),
+        ),
         realtimeTtsSpeed: speed,
       })
       toast.success("General settings guardadas")
@@ -315,8 +341,28 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
             onValueChange={setRtThinkingSound}
             className="w-full"
             options={[
+              { value: "adaptive", label: "Música que cuenta el estado (por capas)" },
               { value: "music", label: "Música suave (ascensor)" },
               { value: "tone", label: "Tono suave cada 2,5 s" },
+              { value: "none", label: "Ninguno (silencio)" },
+            ]}
+          />
+          {rtThinkingSound === "adaptive" && (
+            <p className="text-xs text-muted-foreground">
+              La misma música cambia de instrumentos según lo que pasa: solo colchón al transcribir,
+              reloj en cola, bajo y arpegio lento al cargar, arpegio completo al pensar, marimba con
+              una herramienta. Empieza en cuanto la persona deja de hablar.
+            </p>
+          )}
+        </div>
+        <div className="space-y-1">
+          <span className="text-sm text-muted-foreground">Sonido si la respuesta falla</span>
+          <StyledSelect
+            value={rtErrorCue}
+            onValueChange={setRtErrorCue}
+            className="w-full"
+            options={[
+              { value: "descend", label: "Dos notas descendentes" },
               { value: "none", label: "Ninguno (silencio)" },
             ]}
           />
@@ -359,12 +405,46 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
           />
         </div>
       </div>
+      <div className="space-y-2 rounded-md border border-border/60 p-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-sm font-medium">Frases de estado</span>
+          <StyledSelect
+            value={rtStatusOn}
+            onValueChange={setRtStatusOn}
+            className="w-64"
+            options={[
+              { value: "off", label: "Desactivadas" },
+              { value: "on", label: "Activadas (una frase al cambiar de estado)" },
+            ]}
+          />
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Con la voz de la sesión, una vez al entrar en cada estado. Vacío = ese estado sin frase. El
+          cliente puede cambiarlas con <code>status_phrases</code>.
+        </p>
+        {rtStatusOn === "on" && (
+          <div className="grid gap-2 md:grid-cols-2">
+            {STATUS_STAGES.map(({ key, label }) => (
+              <label key={key} className="block space-y-1 text-xs text-muted-foreground">
+                {label}
+                <input
+                  type="text"
+                  aria-label={`Frase: ${label}`}
+                  value={rtStatusPhrases[key] ?? ""}
+                  onChange={(e) => setRtStatusPhrases((prev) => ({ ...prev, [key]: e.target.value }))}
+                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+                />
+              </label>
+            ))}
+          </div>
+        )}
+      </div>
       <p className="text-xs text-muted-foreground -mt-1">
         Cada sesión puede cambiarlos con <code>session.update</code> (o para una sola respuesta en{" "}
         <code>response.create</code>): <code>reasoning_effort</code>, <code>thinking_audio</code>,{" "}
         <code>thinking_phrases</code>, <code>thinking_phrase_interval_s</code>,{" "}
-        <code>thinking_sound</code>, <code>answer_cue</code>, <code>tts_cache</code>,{" "}
-        <code>speed</code>.
+        <code>thinking_sound</code>, <code>answer_cue</code>, <code>error_cue</code>,{" "}
+        <code>status_phrases</code>, <code>tts_cache</code>, <code>speed</code>.
       </p>
 
       <button
