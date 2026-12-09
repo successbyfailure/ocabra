@@ -1234,10 +1234,15 @@ class RealtimeSession:
                 # answers the turn with nothing instead of hanging it.
                 self._stt_ready.set()
 
-        coros = [_load_llm(), _load_tts()]
+        # Small ones first: loads go one at a time through the VRAM arbiter,
+        # and with the LLM first the STT and TTS (seconds) waited for its
+        # 20-80 s (2026-12-09). Ready ear and voice mean the session can take
+        # the first turn and play its waiting sounds while the LLM loads.
+        first = [_load_tts()]
         if include_stt and self.stt_model_id:
-            coros.append(_load_stt())
-        await asyncio.gather(*coros, return_exceptions=True)
+            first.append(_load_stt())
+        await asyncio.gather(*first, return_exceptions=True)
+        await asyncio.gather(_load_llm(), return_exceptions=True)
 
     # ── Event dispatch ──────────────────────────────────────────────────
 

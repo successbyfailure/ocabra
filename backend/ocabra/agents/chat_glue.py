@@ -79,7 +79,7 @@ class ProfileWorkerInvoker(WorkerInvoker):
         *,
         worker_pool,
         model_ref: str,
-        worker_key: str,
+        worker_key: str | None,
         vision_capable: bool,
         model_manager,
         profile_registry=None,
@@ -102,7 +102,7 @@ class ProfileWorkerInvoker(WorkerInvoker):
         return self._vision_capable
 
     @property
-    def worker_key(self) -> str:
+    def worker_key(self) -> str | None:
         return self._worker_key
 
     async def _prepare_hop(self, body: dict[str, Any]) -> tuple[str, dict[str, Any], dict]:
@@ -117,6 +117,11 @@ class ProfileWorkerInvoker(WorkerInvoker):
             router_resolver=self._router_resolver,
             request_state=hop_state,
         )
+        if self._worker_key is None:
+            # Lazy invoker (Realtime): the first hop tells which worker this
+            # run uses and whether it sees images.
+            self._worker_key = state.model_id
+            self._vision_capable = bool(getattr(state.capabilities, "vision", False))
         merged = merge_profile_defaults(profile, body)
         backend_body = to_backend_body(state, merged)
         admission: dict[str, Any] = {}
@@ -165,6 +170,11 @@ class ProfileWorkerInvoker(WorkerInvoker):
         Holding an additional lease for the whole run keeps ``is_busy`` true
         end-to-end.
         """
+        if self._worker_key is None:
+            # Lazy invoker before its first hop: nothing to hold yet (in
+            # Realtime the session already holds its LLM).
+            yield
+            return
         request_id = self._model_manager.begin_request(self._worker_key, user=self._user)
         try:
             yield
@@ -177,6 +187,45 @@ class ProfileWorkerInvoker(WorkerInvoker):
                     worker_key=self._worker_key,
                     error=str(exc),
                 )
+
+
+def lazy_invoker_for_agent(
+    agent: AgentSpec,
+    *,
+    model_manager: ModelManager,
+    profile_registry: ProfileRegistry,
+    user: UserContext,
+    worker_pool,
+    router_resolver=None,
+) -> ProfileWorkerInvoker:
+    """An invoker that resolves (and loads) the agent's model at its first hop.
+
+    For Realtime: ``build_invoker_for_agent`` resolves the model up front,
+    which also loads it, so the WebSocket waited for the LLM before the
+    session even started and the STT/TTS only began loading afterwards
+    (2026-12-09: ~1.5 min behind another client's ornith load). The session
+    loads its LLM in the background itself; access to the base model is
+    checked by the Realtime handler.
+    """
+    model_ref = agent.profile_id or agent.base_model_id
+    if not model_ref:
+        raise _openai_error(
+            f"Agent '{agent.slug}' has no base model configured.",
+            "invalid_request_error",
+            param="model",
+            code="agent_misconfigured",
+            status_code=500,
+        )
+    return ProfileWorkerInvoker(
+        worker_pool=worker_pool,
+        model_ref=model_ref,
+        worker_key=None,
+        vision_capable=False,
+        model_manager=model_manager,
+        profile_registry=profile_registry,
+        router_resolver=router_resolver,
+        user=user,
+    )
 
 
 async def build_invoker_for_agent(

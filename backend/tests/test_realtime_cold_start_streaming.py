@@ -89,7 +89,8 @@ async def test_session_created_and_audio_buffered_while_the_stt_loads():
     statuses = [
         (e["role"], e["status"]) for e in _sent(session) if e["type"] == "session.model_status"
     ]
-    assert ("stt", "loading") in statuses and ("llm", "loading") in statuses
+    # Small models first (2026-12-09): the LLM waits until the STT is ready.
+    assert ("stt", "loading") in statuses and ("llm", "loading") not in statuses
 
     stt_loaded.set()
     for _ in range(100):
@@ -97,6 +98,9 @@ async def test_session_created_and_audio_buffered_while_the_stt_loads():
         if transcribed:
             break
     assert transcribed and transcribed[0] > 0  # the buffered audio, not lost
+    assert ("llm", "loading") in [
+        (e["role"], e["status"]) for e in _sent(session) if e["type"] == "session.model_status"
+    ]  # and then the LLM
     assert ("stt", "ready") in [
         (e["role"], e["status"]) for e in _sent(session) if e["type"] == "session.model_status"
     ]

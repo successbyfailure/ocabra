@@ -16,6 +16,19 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.190.3 — 2026-12-09
+
+- **Realtime con un agente (`agent/<slug>`): la sesión arranca al momento.**
+  Antes, la conexión esperaba a que el modelo del agente estuviera cargado
+  antes de crear la sesión, y solo entonces empezaban a cargar el STT y el
+  TTS. Con otra carga en marcha eso fue ~1,5 min sin respuesta. Ahora el
+  modelo del agente se resuelve en su primer paso y la sesión se crea en
+  seguida, como con cualquier modelo.
+- **Realtime: el STT y el TTS cargan antes que el LLM.** Las cargas van de
+  una en una. Con el LLM primero, el oído y la voz esperaban sus 20-80 s.
+  Ahora están listos en segundos: la sesión ya puede escuchar y sonar
+  mientras el LLM termina, y `session.model_status` lo va contando.
+
 ## 0.190.2 — 2026-12-09
 
 - **Palabras de activación:** cada trabajo dice con qué versión del entrenador

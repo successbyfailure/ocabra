@@ -156,8 +156,10 @@ async def resolve_realtime_model_id(
         profiles = lister(model) if lister is not None else None
         if inspect.isawaitable(profiles):
             profiles = await profiles
-            if isinstance(profiles, list) and profiles and not any(
-                getattr(p, "enabled", False) for p in profiles
+            if (
+                isinstance(profiles, list)
+                and profiles
+                and not any(getattr(p, "enabled", False) for p in profiles)
             ):
                 logger.info("realtime_model_without_enabled_profile", model=model)
                 return None
@@ -247,9 +249,9 @@ async def build_realtime_agent(websocket: WebSocket, model: str, user: UserConte
     from fastapi import HTTPException
 
     from ocabra.agents.chat_glue import (
-        build_invoker_for_agent,
         build_subagent_runner,
         extract_per_request_headers,
+        lazy_invoker_for_agent,
     )
     from ocabra.agents.executor import AgentExecutor
     from ocabra.agents.mcp_registry import get_registry as get_mcp_registry
@@ -265,7 +267,10 @@ async def build_realtime_agent(websocket: WebSocket, model: str, user: UserConte
         return None
     router_resolver = getattr(app_state, "router_resolver", None)
     try:
-        invoker = await build_invoker_for_agent(
+        # Lazy: resolving the model here loaded it, and the session (with its
+        # STT/TTS) waited for that. The session loads its LLM in the
+        # background; the base model's access is checked by the caller.
+        invoker = lazy_invoker_for_agent(
             agent,
             model_manager=app_state.model_manager,
             profile_registry=app_state.profile_registry,
@@ -310,10 +315,22 @@ async def build_realtime_agent(websocket: WebSocket, model: str, user: UserConte
 @router.websocket("/realtime")
 async def realtime_ws(
     websocket: WebSocket,
-    model: str = Query(..., description="Model ID: the LLM for the session (a model, a router or an agent as agent/<slug>), or the Whisper STT model when intent=transcription"),
-    intent: str = Query(default="", description="Set to 'transcription' for a transcription-only session (audio -> transcript events, no LLM/TTS)."),
-    conversation_id: str = Query(default="", description="Resume the speaker namespace of a prior transcription session (reconnections) — stable speaker ids across sessions of the same audio."),
-    num_speakers: int = Query(default=0, description="Expected distinct speakers; caps the diarization namespace to avoid id drift in long sessions (0 = unbounded)."),
+    model: str = Query(
+        ...,
+        description="Model ID: the LLM for the session (a model, a router or an agent as agent/<slug>), or the Whisper STT model when intent=transcription",
+    ),
+    intent: str = Query(
+        default="",
+        description="Set to 'transcription' for a transcription-only session (audio -> transcript events, no LLM/TTS).",
+    ),
+    conversation_id: str = Query(
+        default="",
+        description="Resume the speaker namespace of a prior transcription session (reconnections) — stable speaker ids across sessions of the same audio.",
+    ),
+    num_speakers: int = Query(
+        default=0,
+        description="Expected distinct speakers; caps the diarization namespace to avoid id drift in long sessions (0 = unbounded).",
+    ),
 ) -> None:
     """OpenAI Realtime API WebSocket endpoint.
 

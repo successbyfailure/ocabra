@@ -738,3 +738,38 @@ async def test_realtime_response_runs_as_its_session():
     await session._response_task  # noqa: SLF001
     assert seen == [session._session_id]  # noqa: SLF001
     assert current_session_id.get() is None  # not leaked to the caller
+
+
+@pytest.mark.asyncio
+async def test_lazy_invoker_resolves_nothing_until_its_first_hop(monkeypatch):
+    """Realtime with an agent: building the invoker used to resolve (and
+    load) the model, so the session waited for the LLM before starting."""
+    from ocabra.agents import chat_glue
+
+    resolve = AsyncMock(
+        return_value=(
+            SimpleNamespace(profile_id="ornith", request_defaults=None, assets=None),
+            SimpleNamespace(
+                model_id="llamacpp/ornith::normal",
+                backend_model_id="ornith",
+                backend_type="llama_cpp",
+                capabilities=SimpleNamespace(vision=True),
+            ),
+        )
+    )
+    monkeypatch.setattr(chat_glue, "resolve_profile", resolve)
+    invoker = chat_glue.lazy_invoker_for_agent(
+        _agent(),
+        model_manager=MagicMock(),
+        profile_registry=None,
+        user=None,
+        worker_pool=SimpleNamespace(forward_request=AsyncMock(return_value={"choices": []})),
+    )
+    resolve.assert_not_awaited()
+    assert invoker.worker_key is None
+    async with invoker.acquire_run_lease():  # nothing to hold yet
+        pass
+    invoker._model_manager.begin_request.assert_not_called()  # noqa: SLF001
+    await invoker.forward({"messages": []})
+    assert invoker.worker_key == "llamacpp/ornith::normal"
+    assert invoker.vision_capable is True
