@@ -70,7 +70,13 @@ export async function flashRecorder({
       },
     })
     onProgress?.({ stage: "restarting" })
-    await loader.after("hard_reset")
+    // Reinicio clásico (EN a nivel bajo y soltar). ``loader.after("hard_reset")``
+    // solo suelta RTS y la BOX-3 (USB nativo) se quedaba esperando sin
+    // arrancar el firmware nuevo hasta reiniciarla a mano.
+    await transport.setDTR(false)
+    await transport.setRTS(true)
+    await new Promise((r) => setTimeout(r, 120))
+    await transport.setRTS(false)
   } finally {
     await transport.disconnect().catch(() => undefined)
   }

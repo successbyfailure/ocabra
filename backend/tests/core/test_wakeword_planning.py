@@ -237,3 +237,31 @@ def test_detecciones_con_periodo_refractario():
     times = [0.0, 0.03, 0.06, 0.5, 1.07, 1.1, 2.1]
     probs = [0.1, 0.99, 0.99, 0.99, 0.99, 0.2, 0.99]
     assert detections(times, probs, 0.98) == [0.03, 2.1]
+
+
+def test_detector_en_directo_da_lo_mismo_que_la_prueba_completa():
+    """Placa en directo: el audio llega en trozos de tamaño cualquiera y la
+    media móvil tiene que coincidir con la de ``run`` sobre el clip entero."""
+    pytest.importorskip("ai_edge_litert")
+    pytest.importorskip("pymicro_features")
+    import numpy as np
+
+    from ocabra.core import wakeword_inference as wi
+
+    model = FIXTURES / "oye_cabra.tflite"
+    pcm = wi.read_wav_pcm16(FIXTURES / "positive_piper.wav")
+    pad = np.zeros(wi.PAD_SAMPLES, dtype=np.int16)
+    audio = np.concatenate([pad, pcm, pad]).astype(np.int16).tobytes()
+    full = wi.run(model, pcm, 0.98, 5)
+
+    live = wi.LiveDetector(model, 0.98, 5)
+    scores, found = [], []
+    for start in range(0, len(audio), 1234):  # trozos que no casan con 10 ms
+        out = live.feed(audio[start : start + 1234])
+        scores += out["scores"]
+        found += out["detections"]
+    expected = [p for _t, p in full["smoothed"]]
+    got = [p for _t, p in scores]
+    assert len(got) >= len(expected) - 1
+    assert got[: len(expected) - 1] == pytest.approx(expected[: len(expected) - 1], abs=1e-3)
+    assert bool(found) == bool(full["detections"])

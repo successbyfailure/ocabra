@@ -24,6 +24,7 @@ import secrets
 import time
 import uuid
 import wave
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -123,8 +124,11 @@ def wav_bytes(pcm: bytes) -> bytes:
 class _Recording:
     id: str
     expected: int
-    future: asyncio.Future
-    buffer: bytearray = field(default_factory=bytearray)
+    #: Trozos de audio según llegan; ``None`` al terminar y una ``DeviceError``
+    #: si se corta (``DeviceHub.stream``).
+    queue: asyncio.Queue = field(default_factory=asyncio.Queue)
+    received: int = 0
+    done: bool = False
 
 
 @dataclass
@@ -213,25 +217,33 @@ class DeviceHub:
                 pass
         elif kind == "recorded":
             rec = conn.recording
-            if rec is not None and data.get("id") == rec.id and not rec.future.done():
-                rec.future.set_result(bytes(rec.buffer))
+            if rec is not None and data.get("id") == rec.id:
+                self._end_recording(rec, None)
 
     def _on_audio(self, conn: DeviceConnection, chunk: bytes) -> None:
         rec = conn.recording
-        if rec is None or rec.future.done():
+        if rec is None or rec.done:
             return
-        room = rec.expected - len(rec.buffer)
+        room = rec.expected - rec.received
         if room > 0:
-            rec.buffer.extend(chunk[:room])
+            piece = chunk[:room]
+            rec.received += len(piece)
+            rec.queue.put_nowait(piece)
 
     @staticmethod
-    def _fail_recording(conn: DeviceConnection, reason: str) -> None:
-        rec = conn.recording
-        if rec is not None and not rec.future.done():
-            rec.future.set_exception(DeviceError(reason, 409))
+    def _end_recording(rec: _Recording, item: DeviceError | None) -> None:
+        if not rec.done:
+            rec.done = True
+            rec.queue.put_nowait(item)
 
-    async def record(self, device_id: uuid.UUID, ms: int) -> bytes:
-        """Pide ``ms`` de audio a la placa y devuelve el PCM (16 bits, 16 kHz)."""
+    def _fail_recording(self, conn: DeviceConnection, reason: str) -> None:
+        if conn.recording is not None:
+            self._end_recording(conn.recording, DeviceError(reason, 409))
+
+    async def stream(self, device_id: uuid.UUID, ms: int) -> AsyncIterator[bytes]:
+        """Pide ``ms`` de audio a la placa y lo devuelve en trozos según llega
+        (PCM 16 bits, 16 kHz). Si quien lo consume para antes, la placa deja
+        de grabar."""
         conn = self._connections.get(device_id)
         if conn is None:
             raise DeviceError("La placa no está conectada", 409)
@@ -239,21 +251,32 @@ class DeviceHub:
         if conn.lock.locked():
             raise DeviceError("La placa ya está grabando", 409)
         async with conn.lock:
-            rec = _Recording(
-                id=uuid.uuid4().hex[:12],
-                expected=ms * BYTES_PER_MS,
-                future=asyncio.get_running_loop().create_future(),
-            )
+            rec = _Recording(id=uuid.uuid4().hex[:12], expected=ms * BYTES_PER_MS)
             conn.recording = rec
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + ms / 1000 + RECORD_SLACK_S
             try:
                 await conn.send({"type": "record", "id": rec.id, "ms": ms})
-                return await asyncio.wait_for(rec.future, ms / 1000 + RECORD_SLACK_S)
-            except TimeoutError as exc:
-                with _suppress():
-                    await conn.send({"type": "stop"})
-                raise DeviceError("La placa no envió el audio a tiempo", 504) from exc
+                while True:
+                    try:
+                        item = await asyncio.wait_for(rec.queue.get(), deadline - loop.time())
+                    except TimeoutError as exc:
+                        raise DeviceError("La placa no envió el audio a tiempo", 504) from exc
+                    if item is None:
+                        return
+                    if isinstance(item, DeviceError):
+                        raise item
+                    yield item
             finally:
                 conn.recording = None
+                if not rec.done:
+                    rec.done = True
+                    with _suppress():
+                        await conn.send({"type": "stop"})
+
+    async def record(self, device_id: uuid.UUID, ms: int) -> bytes:
+        """Pide ``ms`` de audio a la placa y devuelve el PCM completo."""
+        return b"".join([chunk async for chunk in self.stream(device_id, ms)])
 
     async def set_monitor(self, device_id: uuid.UUID, on: bool) -> None:
         conn = self._connections.get(device_id)

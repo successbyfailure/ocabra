@@ -478,6 +478,7 @@ la ruta (regla propia en Caddy).
 | POST | `/ocabra/training/wakeword/devices/{device_id}/install` | NVS image with WiFi, URL and a new token (`{ssid, password}`; the password is not stored) | `model_manager` (dueño) |
 | POST | `/ocabra/training/wakeword/devices/{device_id}/monitor` | Turn the mic level meter on/off (`{on}`) | `model_manager` (dueño) |
 | POST | `/ocabra/training/wakeword/devices/{device_id}/capture` | Record with the board's mic and return the WAV (`{ms}`; the UI uploads it to a set) | `model_manager` (dueño) |
+| GET | `/ocabra/training/wakeword/devices/{device_id}/listen` | Try a trained wake word live on the board (`?job_id&seconds`; SSE with `score`/`detection`) | `model_manager` (dueño) |
 | WS | `/ocabra/training/wakeword/devices/ws` | The recorder firmware's connection (`Authorization: Bearer owd_…`) | token de la placa |
 | GET | `/wakewords/{job_id}/{token}/{filename}` | Trained wake word for ESPHome (`<slug>.json` / `<slug>.tflite`) | token en la ruta (sin auth) |
 

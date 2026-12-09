@@ -17,8 +17,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
-from fastapi.responses import FileResponse, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -354,6 +354,78 @@ async def capture_on_device(
         raise _err(exc) from exc
     return Response(
         wd.wav_bytes(pcm), media_type="audio/wav", headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.get(
+    "/training/wakeword/devices/{device_id}/listen", summary="Try a wake word live on a board"
+)
+async def listen_on_device(
+    device_id: uuid.UUID,
+    job_id: uuid.UUID,
+    request: Request,
+    seconds: Annotated[int, Query(ge=5, le=wd.MAX_RECORD_MS // 1000)] = 60,
+    user: UserContext = Depends(require_role("model_manager")),
+) -> StreamingResponse:
+    """Listen through the board's microphone and run a trained wake word on
+    the audio as it arrives, like ESPHome would.
+
+    Parameters:
+        job_id: A completed wake-word job (its served model and threshold).
+        seconds: How long to listen (5–120 s); closing the stream stops it.
+
+    Returns:
+        ``text/event-stream``: ``score`` events ``{t, p}`` (moving average,
+        throttled to about 10 per second), ``detection`` events ``{t, p}``, and
+        a final ``end`` (or ``error`` with ``detail``).
+    """
+    from ocabra.api.internal.wakeword import _manager
+    from ocabra.core import wakeword_inference
+
+    await _own_device(device_id, user)
+    if not wakeword_inference.available():
+        raise HTTPException(503, "Falta ai-edge-litert o pymicro-features en esta imagen del api")
+    manager = _manager(request)
+    try:
+        job = await manager.get_job(job_id)
+        tflite = manager.artifact(job, "tflite")
+        manifest = json.loads(manager.artifact(job, "json").read_text())
+    except Exception as exc:  # noqa: BLE001
+        from ocabra.api.internal.wakeword import _err as job_err
+
+        raise job_err(exc) from exc
+    micro = manifest.get("micro") or {}
+    cutoff = float(micro.get("probability_cutoff") or 0.9)
+    window = int(micro.get("sliding_window_size") or 5)
+    hub = _hub(request)
+    if hub.get(device_id) is None:
+        raise HTTPException(409, "La placa no está conectada")
+
+    def event(kind: str, data: dict[str, Any]) -> bytes:
+        return f"event: {kind}\ndata: {json.dumps(data)}\n\n".encode()
+
+    async def events():
+        detector = await asyncio.to_thread(wakeword_inference.LiveDetector, tflite, cutoff, window)
+        yield event("start", {"cutoff": cutoff, "window": window, "seconds": seconds})
+        last_sent = -1.0
+        try:
+            async for chunk in hub.stream(device_id, seconds * 1000):
+                out = await asyncio.to_thread(detector.feed, chunk)
+                for t, p in out["detections"]:
+                    yield event("detection", {"t": t, "p": p})
+                if out["scores"]:
+                    t, p = max(out["scores"], key=lambda item: item[1])
+                    if t - last_sent >= 0.1 or p >= cutoff:
+                        last_sent = t
+                        yield event("score", {"t": t, "p": p})
+            yield event("end", {})
+        except wd.DeviceError as exc:
+            yield event("error", {"detail": str(exc)})
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
 

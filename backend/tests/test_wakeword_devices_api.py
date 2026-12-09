@@ -66,3 +66,67 @@ def test_el_websocket_rechaza_sin_token_de_placa(client, headers):
         with http.websocket_connect("/ocabra/training/wakeword/devices/ws", headers=headers) as ws:
             ws.receive_text()
     assert err.value.code == 1008
+
+
+def test_escuchar_en_directo_detecta_la_palabra(client, monkeypatch):
+    """Una placa simulada responde a «graba» con el clip de «oye cabra» y el
+    SSE trae la detección, como la vería ESPHome."""
+    pytest.importorskip("ai_edge_litert")
+    pytest.importorskip("pymicro_features")
+    import asyncio
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from ocabra.core import wakeword_inference as wi
+
+    http, tmp_path = client
+    app = http.app
+    fixtures = Path(__file__).parent / "fixtures" / "wakeword"
+    pcm = wi.read_wav_pcm16(fixtures / "positive_piper.wav")
+    pad = np.zeros(16000, dtype=np.int16)
+    audio = np.concatenate([pad, pcm, pad]).astype(np.int16).tobytes()
+
+    device_id = uuid.uuid4()
+    hub = wd.DeviceHub()
+    app.state.wakeword_devices = hub
+
+    class Socket:
+        async def send_text(self, text):
+            cmd = json.loads(text)
+            if cmd["type"] == "record":
+                conn = hub.get(device_id)
+
+                async def play():
+                    for i in range(0, len(audio), 3200):
+                        hub._on_audio(conn, audio[i : i + 3200])
+                        await asyncio.sleep(0)
+                    hub._end_recording(conn.recording, None)
+
+                asyncio.get_running_loop().create_task(play())
+
+    hub._connections[device_id] = wd.DeviceConnection(device_id=device_id, websocket=Socket())
+    manifest = tmp_path / "m.json"
+    manifest.write_text(
+        json.dumps({"micro": {"probability_cutoff": 0.98, "sliding_window_size": 5}})
+    )
+    artifacts = {"tflite": fixtures / "oye_cabra.tflite", "json": manifest}
+    app.state.wakeword_manager = SimpleNamespace(
+        get_job=lambda _id: asyncio.sleep(0, result=object()),
+        artifact=lambda _job, kind: artifacts[kind],
+    )
+
+    async def own(_device_id, _user):
+        return SimpleNamespace(id=device_id)
+
+    monkeypatch.setattr(api, "_own_device", own)
+    res = http.get(
+        f"/ocabra/training/wakeword/devices/{device_id}/listen?job_id={uuid.uuid4()}&seconds=5"
+    )
+    assert res.status_code == 200
+    events = [
+        block.split("\n")[0].removeprefix("event: ") for block in res.text.strip().split("\n\n")
+    ]
+    assert events[0] == "start" and events[-1] == "end"
+    assert "detection" in events and "score" in events

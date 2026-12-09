@@ -184,3 +184,75 @@ def run(tflite: Path, pcm: Any, cutoff: float, window: int) -> dict[str, Any]:
         "max_smoothed": round(max(smoothed), 4) if smoothed else 0.0,
         "seconds": round(len(pcm) / SAMPLE_RATE, 3),
     }
+
+
+class LiveDetector:
+    """La palabra entrenada sobre audio que llega por trozos (una placa en directo).
+
+    Mismo cálculo que :func:`run` (características de 10 ms, trozos cada
+    ``STRIDE`` pasos, media móvil de ``window`` y periodo refractario) pero
+    incremental: :meth:`feed` recibe PCM int16 en bytes y devuelve lo nuevo.
+    El intérprete se calienta con un segundo de silencio, como en ``run``.
+    """
+
+    def __init__(self, tflite: Path, cutoff: float, window: int) -> None:
+        import numpy as np
+        from pymicro_features import MicroFrontend
+
+        self.cutoff = float(cutoff)
+        self.window = max(1, int(window))
+        self.streamer = Streamer(tflite)
+        self.streamer.predict(features(np.zeros(WARMUP_SAMPLES, dtype=np.int16)))
+        self._frontend = MicroFrontend()
+        self._pending = b""
+        self._spectrogram: list[Any] = []
+        self._next_last = self.streamer.slices
+        self._raw: list[float] = []
+        self._last_detection: float | None = None
+        #: Pasos de 10 ms ya descartados del principio de ``_spectrogram``.
+        self._offset_frames = 0
+
+    def feed(self, pcm: bytes) -> dict[str, Any]:
+        """Procesa ``pcm`` (int16 LE, 16 kHz).
+
+        Returns:
+            ``{scores: [[t_s, media]], detections: [[t_s, media]]}`` de lo
+            procesado ahora; ``t_s`` cuenta desde el primer trozo recibido.
+        """
+        import numpy as np
+
+        self._pending += pcm
+        index = 0
+        while index + 160 * 2 < len(self._pending):
+            result = self._frontend.process_samples(self._pending[index : index + 160 * 2])
+            index += result.samples_read * 2
+            if result.features:
+                self._spectrogram.append(result.features)
+        self._pending = self._pending[index:]
+        scores: list[list[float]] = []
+        found: list[list[float]] = []
+        slices = self.streamer.slices
+        while self._next_last <= len(self._spectrogram):
+            last = self._next_last
+            chunk = np.array(self._spectrogram[last - slices : last], dtype=np.float32)
+            self._raw.extend(self.streamer.predict(chunk))
+            self._next_last += STRIDE
+            part = self._raw[-self.window :]
+            smoothed = sum(part) / self.window
+            t = round((last + self._offset_frames) * STEP_MS / 1000, 3)
+            scores.append([t, round(smoothed, 4)])
+            if smoothed >= self.cutoff and (
+                self._last_detection is None or t - self._last_detection >= REFRACTORY_S
+            ):
+                self._last_detection = t
+                found.append([t, round(smoothed, 4)])
+        # Solo hace falta lo que la ventana del modelo pueda volver a mirar.
+        keep = slices + STRIDE
+        if len(self._spectrogram) > 4 * keep:
+            drop = len(self._spectrogram) - keep
+            self._spectrogram = self._spectrogram[drop:]
+            self._next_last -= drop
+            self._offset_frames += drop
+        if len(self._raw) > 4 * self.window:
+            self._raw = self._raw[-self.window :]
+        return {"scores": scores, "detections": found}

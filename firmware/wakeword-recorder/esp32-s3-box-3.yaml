@@ -30,6 +30,11 @@ psram:
 logger:
   hardware_uart: USB_SERIAL_JTAG
 
+# Búferes TCP grandes (PSRAM): con el de 5,7 KB por defecto el envío del audio
+# por TLS se atascaba y el cliente WebSocket cortaba la conexión.
+network:
+  enable_high_performance: true
+
 wifi:
   ap:
     ssid: "oCabra grabadora"
@@ -109,9 +114,11 @@ font:
   - file: "gfonts://Roboto@500"
     id: font_status
     size: 22
+    glyphsets: [GF_Latin_Core]
   - file: "gfonts://Roboto@400"
     id: font_small
     size: 14
+    glyphsets: [GF_Latin_Core]
 
 color:
   - id: c_bg

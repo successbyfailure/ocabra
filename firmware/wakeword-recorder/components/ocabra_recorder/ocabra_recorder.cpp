@@ -181,7 +181,7 @@ void OcabraRecorder::loop() {
     size_t want = std::min(this->record_remaining_, SEND_CHUNK_BYTES);
     size_t got = this->ring_buffer_->read(chunk, want, 0);
     if (got > 0) {
-      esp_websocket_client_send_bin(this->client_, reinterpret_cast<const char *>(chunk), got, pdMS_TO_TICKS(1000));
+      esp_websocket_client_send_bin(this->client_, reinterpret_cast<const char *>(chunk), got, pdMS_TO_TICKS(5000));
       this->record_remaining_ -= got;
       this->record_sent_ += got;
       if (this->record_remaining_ == 0) {
