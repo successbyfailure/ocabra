@@ -14,6 +14,14 @@ interface ModelOption {
   displayName: string
 }
 
+/** Decimal typed by hand: accepts "1,2" and "1.2"; NaN when it is not a number. */
+export function parseDecimal(text: string): number {
+  const clean = text.trim().replace(",", ".")
+  return clean === "" ? Number.NaN : Number(clean)
+}
+
+const decimalText = (value: number) => String(value).replace(".", ",")
+
 export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
   const [logLevel, setLogLevel] = useState(config.logLevel)
   const [energyCostEurKwh, setEnergyCostEurKwh] = useState(config.energyCostEurKwh)
@@ -26,11 +34,16 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
   const [rtThinkingPhrases, setRtThinkingPhrases] = useState(
     (config.realtimeThinkingPhrases ?? []).join("\n"),
   )
-  const [rtPhraseInterval, setRtPhraseInterval] = useState(config.realtimeThinkingPhraseIntervalS ?? 8)
+  // Decimal fields are kept as the text typed: a number input bound to
+  // Number() turned "1," / "1." into 0 while typing, and the 422 that 0 got
+  // made the whole Realtime section fail to save (2026-12-09).
+  const [rtPhraseInterval, setRtPhraseInterval] = useState(
+    decimalText(config.realtimeThinkingPhraseIntervalS ?? 8),
+  )
   const [rtAnswerCue, setRtAnswerCue] = useState(config.realtimeAnswerCue ?? "chime")
   const [rtTtsCache, setRtTtsCache] = useState(config.realtimeTtsCache ? "on" : "off")
   const [rtThinkingSound, setRtThinkingSound] = useState(config.realtimeThinkingSound ?? "music")
-  const [rtTtsSpeed, setRtTtsSpeed] = useState(config.realtimeTtsSpeed ?? 1)
+  const [rtTtsSpeed, setRtTtsSpeed] = useState(decimalText(config.realtimeTtsSpeed ?? 1))
 
   const [sttModels, setSttModels] = useState<ModelOption[]>([])
   const [ttsModels, setTtsModels] = useState<ModelOption[]>([])
@@ -45,11 +58,11 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     setRtReasoning(config.realtimeDefaultReasoningEffort ?? "low")
     setRtThinkingAudio(config.realtimeThinkingAudio ?? "off")
     setRtThinkingPhrases((config.realtimeThinkingPhrases ?? []).join("\n"))
-    setRtPhraseInterval(config.realtimeThinkingPhraseIntervalS ?? 8)
+    setRtPhraseInterval(decimalText(config.realtimeThinkingPhraseIntervalS ?? 8))
     setRtAnswerCue(config.realtimeAnswerCue ?? "chime")
     setRtTtsCache(config.realtimeTtsCache ? "on" : "off")
     setRtThinkingSound(config.realtimeThinkingSound ?? "music")
-    setRtTtsSpeed(config.realtimeTtsSpeed ?? 1)
+    setRtTtsSpeed(decimalText(config.realtimeTtsSpeed ?? 1))
   }, [
     config.energyCostEurKwh,
     config.idleTimeoutSeconds,
@@ -114,6 +127,16 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
   }, [])
 
   const save = async () => {
+    const interval = parseDecimal(rtPhraseInterval)
+    if (!(interval >= 0.5 && interval <= 120)) {
+      toast.error("Segundos entre frases: un número entre 0,5 y 120.")
+      return
+    }
+    const speed = parseDecimal(rtTtsSpeed)
+    if (!(speed >= 0.25 && speed <= 4)) {
+      toast.error("Velocidad de la voz: un número entre 0,25 y 4 (1 = normal).")
+      return
+    }
     try {
       await onSave({
         logLevel,
@@ -128,11 +151,11 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
           .split("\n")
           .map((p) => p.trim())
           .filter(Boolean),
-        realtimeThinkingPhraseIntervalS: rtPhraseInterval,
+        realtimeThinkingPhraseIntervalS: interval,
         realtimeAnswerCue: rtAnswerCue,
         realtimeTtsCache: rtTtsCache === "on",
         realtimeThinkingSound: rtThinkingSound,
-        realtimeTtsSpeed: rtTtsSpeed,
+        realtimeTtsSpeed: speed,
       })
       toast.success("General settings guardadas")
     } catch {
@@ -277,12 +300,11 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
         <div className="space-y-1">
           <span className="text-sm text-muted-foreground">Segundos entre frases</span>
           <input
-            type="number"
-            min={0.5}
-            max={120}
-            step={0.5}
+            type="text"
+            inputMode="decimal"
+            placeholder="8"
             value={rtPhraseInterval}
-            onChange={(e) => setRtPhraseInterval(Number(e.target.value))}
+            onChange={(e) => setRtPhraseInterval(e.target.value)}
             className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
           />
         </div>
@@ -328,12 +350,11 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
             Velocidad de la voz (si el perfil de voz no fija una)
           </span>
           <input
-            type="number"
-            min={0.25}
-            max={4}
-            step={0.05}
+            type="text"
+            inputMode="decimal"
+            placeholder="1 (normal); 1,2 = más rápida"
             value={rtTtsSpeed}
-            onChange={(e) => setRtTtsSpeed(Number(e.target.value))}
+            onChange={(e) => setRtTtsSpeed(e.target.value)}
             className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
           />
         </div>

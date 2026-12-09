@@ -140,3 +140,32 @@ describe("GeneralSettings realtime STT/TTS model lists", () => {
     })
   })
 })
+
+describe("GeneralSettings decimal fields (2026-12-09)", () => {
+  it("accepts a comma in the voice speed and saves it as a number", async () => {
+    const { fireEvent } = await import("@testing-library/react")
+    modelsList.mockResolvedValue([])
+    profilesListAll.mockResolvedValue([])
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(<GeneralSettings config={CONFIG} onSave={onSave} />)
+    const speed = screen.getByPlaceholderText(/más rápida/)
+    fireEvent.change(speed, { target: { value: "1,2" } })
+    expect((speed as HTMLInputElement).value).toBe("1,2") // not reset to 0 while typing
+    fireEvent.click(screen.getByRole("button", { name: /guardar/i }))
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    expect(onSave.mock.calls[0][0].realtimeTtsSpeed).toBe(1.2)
+  })
+
+  it("does not send the form when the speed is not a valid number", async () => {
+    const { fireEvent } = await import("@testing-library/react")
+    const { toast } = await import("sonner")
+    modelsList.mockResolvedValue([])
+    profilesListAll.mockResolvedValue([])
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(<GeneralSettings config={CONFIG} onSave={onSave} />)
+    fireEvent.change(screen.getByPlaceholderText(/más rápida/), { target: { value: "" } })
+    fireEvent.click(screen.getByRole("button", { name: /guardar/i }))
+    expect(onSave).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalled()
+  })
+})
