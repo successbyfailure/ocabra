@@ -338,9 +338,9 @@ There are three places, and [docs/CONFIG.md](CONFIG.md) says for each of the
    commented in `.env.example`.
 3. **The panel** (Settings, Backends, Federation) — idle times, API keys,
    privacy, VRAM thresholds, multi-GPU loading, backend defaults… Saved in the
-   database, they **override `.env` at every start**. Settings → General →
-   "Valores guardados en el panel" lists them next to the `.env`/default
-   value and resets any of them.
+   database, they **override `.env` at every start**. At the bottom of
+   Settings → General, "Ajustes cambiados desde el panel" lists them next to
+   the `.env`/default value and puts any of them back to the original.
 
 Everything else is fine tuning with a sensible default; add it to `.env`
 only if you need it. The ones most installs look at:

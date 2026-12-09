@@ -26,11 +26,11 @@ describe("ConfigOverrides", () => {
     render(<ConfigOverrides onReset={onReset} />)
 
     expect(await screen.findByText("IDLE_TIMEOUT_SECONDS")).toBeTruthy()
-    expect(screen.getByText("en su página")).toBeTruthy()
-    fireEvent.click(screen.getByLabelText("Restablecer idle_timeout_seconds"))
+    expect(screen.getByText("se cambia en su página")).toBeTruthy()
+    fireEvent.click(screen.getByLabelText("Volver al original idle_timeout_seconds"))
     await waitFor(() => expect(resetOverride).toHaveBeenCalledWith("idle_timeout_seconds"))
     await waitFor(() => expect(onReset).toHaveBeenCalled())
-    expect(await screen.findByText(/Nada guardado/)).toBeTruthy()
+    expect(await screen.findByText(/Ningún ajuste cambiado/)).toBeTruthy()
   })
 
   it("hides itself when the API refuses (not an admin)", async () => {

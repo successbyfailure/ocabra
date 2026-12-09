@@ -338,13 +338,13 @@ function LocalSettings() {
 
           <Tabs.Content value="general">
             <div className="grid gap-4">
-              <ConfigOverrides
-                onReset={() => void api.config.get().then(setConfig).catch(() => undefined)}
-              />
               <GeneralSettings config={config} onSave={savePatch} />
               <ApiAccessSettings config={config} onSave={savePatch} />
               <PrivacySettings config={config} onSave={savePatch} />
               <SelfUpdateSettings />
+              <ConfigOverrides
+                onReset={() => void api.config.get().then(setConfig).catch(() => undefined)}
+              />
             </div>
           </Tabs.Content>
 

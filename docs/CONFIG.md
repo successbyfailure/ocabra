@@ -9,9 +9,10 @@ primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 2. **`.env`, de la instalación**: opcionales (proxy, puerto, tokens, imágenes
    publicadas). Están comentadas en `.env.example`.
 3. **El panel**: lo que se guarda en Ajustes, Backends o Federación queda en la
-   base de datos y **gana a `.env` en cada arranque**. Ajustes → General →
-   «Valores guardados en el panel» lista esos valores y permite volver al de
-   `.env`. Poner una de estas variables en `.env` solo da el valor inicial.
+   base de datos y **gana a `.env` en cada arranque**. Al final de Ajustes →
+   General, «Ajustes cambiados desde el panel» lista esos valores y permite
+   volver al original (el de `.env` o el por defecto). Poner una de estas
+   variables en `.env` solo da el valor inicial.
 
 El resto son ajustes finos con un valor por defecto pensado para casi todo el
 mundo: se pueden añadir a `.env`, pero rara vez hace falta.
