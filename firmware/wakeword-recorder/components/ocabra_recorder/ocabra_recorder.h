@@ -2,6 +2,7 @@
 
 #ifdef USE_ESP32
 
+#include "esphome/components/audio_adc/audio_adc.h"
 #include "esphome/components/microphone/microphone_source.h"
 #include "esphome/components/ring_buffer/ring_buffer.h"
 #include "esphome/core/component.h"
@@ -39,6 +40,7 @@ class OcabraRecorder : public Component {
   /// Micrófono siempre encendido (placas con pantalla: el vúmetro se mueve
   /// aunque nadie esté grabando). El audio solo se envía cuando oCabra lo pide.
   void set_always_listen(bool on) { this->always_listen_ = on; }
+  void set_audio_adc(audio_adc::AudioAdc *adc) { this->adc_ = adc; }
 
   /// Para la pantalla: 0 sin configurar, 1 sin WiFi, 2 conectando, 3 conectada, 4 grabando.
   uint8_t status_code() const;
@@ -53,10 +55,14 @@ class OcabraRecorder : public Component {
   void begin_capture_();
   void end_capture_();
   void send_hello_();
+  void send_gain_();
+  void apply_saved_gain_();
+  void save_gain_();
   void send_text_(const std::string &text);
   static void event_handler_(void *arg, esp_event_base_t base, int32_t event_id, void *event_data);
 
   microphone::MicrophoneSource *mic_source_{nullptr};
+  audio_adc::AudioAdc *adc_{nullptr};
   std::unique_ptr<ring_buffer::RingBuffer> ring_buffer_;
   esp_websocket_client_handle_t client_{nullptr};
 

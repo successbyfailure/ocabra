@@ -479,6 +479,9 @@ la ruta (regla propia en Caddy).
 | POST | `/ocabra/training/wakeword/devices/{device_id}/monitor` | Turn the mic level meter on/off (`{on}`) | `model_manager` (dueño) |
 | POST | `/ocabra/training/wakeword/devices/{device_id}/capture` | Record with the board's mic and return the WAV (`{ms}`; the UI uploads it to a set) | `model_manager` (dueño) |
 | GET | `/ocabra/training/wakeword/devices/{device_id}/listen` | Try a trained wake word live on the board (`?job_id&seconds`; SSE with `score`/`detection`) | `model_manager` (dueño) |
+| POST | `/ocabra/training/wakeword/devices/{device_id}/gain` | Set the board's mic gain (`{db}` analog 0–37.5 dB, `{factor}` digital ×1–×64; kept across reboots) | `model_manager` (dueño) |
+| POST | `/ocabra/training/wakeword/devices/{device_id}/measure` | Record and return mic levels (voice, background, peak, clipping), not the audio | `model_manager` (dueño) |
+| POST | `/ocabra/training/wakeword/devices/{device_id}/advice` | Gain advice from three measurements (`{noise, near, far}`) | `model_manager` (dueño) |
 | WS | `/ocabra/training/wakeword/devices/ws` | The recorder firmware's connection (`Authorization: Bearer owd_…`) | token de la placa |
 | GET | `/wakewords/{job_id}/{token}/{filename}` | Trained wake word for ESPHome (`<slug>.json` / `<slug>.tflite`) | token en la ruta (sin auth) |
 

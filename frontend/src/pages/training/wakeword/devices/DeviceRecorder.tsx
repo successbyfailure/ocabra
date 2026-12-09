@@ -1,20 +1,16 @@
-import { useEffect, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { Circle, Loader2, Square, WifiOff } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import type { WakewordDevice } from "@/types/wakeword"
+import { LevelMeter, useDeviceLive } from "./useDeviceLive"
+
+export { levelPercent } from "./useDeviceLive"
 
 /** Toma de la palabra: margen antes y después para que no se corte. */
 export const TAKE_MS = 2500
 /** El ambiente se graba en tramos de un minuto (cada uno se sube al acabar). */
 export const AMBIENT_CHUNK_MS = 60_000
-const LEVEL_POLL_MS = 300
-
-/** dBFS → 0–100 % para el medidor (−60 dB = vacío). */
-export function levelPercent(dbfs: number | null): number {
-  if (dbfs == null) return 0
-  return Math.max(0, Math.min(100, ((dbfs + 60) / 60) * 100))
-}
 
 /**
  * Graba con el micrófono de una placa en vez del navegador. Mientras está
@@ -32,35 +28,12 @@ export function DeviceRecorder({
   disabled?: boolean
   onRecorded: (blob: Blob, filename: string) => Promise<void> | void
 }) {
-  const [state, setState] = useState<WakewordDevice>(device)
+  const state = useDeviceLive(device)
   const [countdown, setCountdown] = useState<number | null>(null)
   const [capturing, setCapturing] = useState(false)
   const [minutes, setMinutes] = useState(5)
   const [chunk, setChunk] = useState<{ done: number; total: number } | null>(null)
   const stop = useRef(false)
-
-  // Medidor: encendido mientras esté montado, y el estado de la placa al día.
-  useEffect(() => {
-    let alive = true
-    const devices = api.training.wakeword.devices
-    void devices.monitor(device.id, true).catch(() => undefined)
-    const timer = window.setInterval(() => {
-      void devices
-        .get(device.id)
-        .then((d) => {
-          if (!alive) return
-          setState(d)
-          // Una placa que se reconecta vuelve sin el medidor encendido.
-          if (d.online && !d.monitor) void devices.monitor(device.id, true).catch(() => undefined)
-        })
-        .catch(() => undefined)
-    }, LEVEL_POLL_MS)
-    return () => {
-      alive = false
-      window.clearInterval(timer)
-      void devices.monitor(device.id, false).catch(() => undefined)
-    }
-  }, [device.id])
 
   const capture = async (ms: number, name: string) => {
     const blob = await api.training.wakeword.devices.capture(device.id, ms)
@@ -114,18 +87,9 @@ export function DeviceRecorder({
     )
   }
 
-  const pct = levelPercent(state.levelDbfs)
   return (
     <div className="space-y-3 rounded-md border border-border p-3" data-testid="ww-device-recorder">
-      <div>
-        <div className="mb-1 flex justify-between text-xs text-muted-foreground">
-          <span>Micrófono de «{state.name}»</span>
-          <span className="tabular-nums">{state.levelDbfs != null ? `${state.levelDbfs.toFixed(0)} dB` : "…"}</span>
-        </div>
-        <div className="h-3 overflow-hidden rounded bg-muted" role="meter" aria-label="Nivel del micrófono" aria-valuemin={-60} aria-valuemax={0} aria-valuenow={state.levelDbfs ?? -60}>
-          <div className={`h-full transition-[width] duration-200 ${pct > 92 ? "bg-red-500" : pct > 70 ? "bg-amber-400" : "bg-emerald-500"}`} style={{ width: `${pct}%` }} />
-        </div>
-      </div>
+      <LevelMeter dbfs={state.levelDbfs} label={`Micrófono de «${state.name}»`} />
 
       {mode === "take" ? (
         <div className="text-center">

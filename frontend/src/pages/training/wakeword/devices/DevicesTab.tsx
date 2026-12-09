@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { Cpu, Home, Plus, RefreshCw, Trash2, Zap } from "lucide-react"
+import { Cpu, Home, Plus, RefreshCw, SlidersHorizontal, Trash2, Zap } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { SectionCard, StatusChip } from "@/components/common/SectionCard"
@@ -9,6 +9,7 @@ import { InlineName } from "../InlineName"
 import { DeviceRecorder } from "./DeviceRecorder"
 import { InstallBoardDialog } from "./InstallBoardDialog"
 import { LiveTest } from "./LiveTest"
+import { MicCalibration } from "./MicCalibration"
 
 const POLL_MS = 4000
 const input = "rounded-md border border-border bg-background px-3 py-1.5 text-sm"
@@ -115,6 +116,15 @@ export function DevicesTab({ jobs }: { jobs: WakewordJob[] }) {
 
       {selected && (
         <>
+          <SectionCard
+            icon={SlidersHorizontal}
+            tone="violet"
+            title={`Ajustar el micrófono de «${selected.name}»`}
+            description="Tres medidas cortas (silencio, la palabra de cerca y de lejos) y oCabra te dice si subir o bajar la ganancia. Hazlo antes de grabar muestras."
+          >
+            <MicCalibration key={selected.id} device={selected} />
+          </SectionCard>
+
           <SectionCard
             icon={Zap}
             tone="amber"

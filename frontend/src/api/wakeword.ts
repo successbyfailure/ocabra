@@ -10,6 +10,9 @@ import { remotePath } from "@/lib/remoteNode"
 import type {
   WakewordBoard,
   WakewordDevice,
+  WakewordDeviceGain,
+  WakewordGainAdvice,
+  WakewordLevels,
   WakewordJob,
   WakewordJobCreate,
   WakewordJobStatus,
@@ -342,7 +345,30 @@ export function normalizeDevice(raw: unknown): WakewordDevice {
     monitor: r.monitor === true,
     recording: r.recording === true,
     levelDbfs: numOrNull(r, "level_dbfs"),
+    gain: isRecord(r.gain) ? normalizeGain(r.gain) : null,
   }
+}
+
+export function normalizeGain(raw: unknown): WakewordDeviceGain {
+  const r = isRecord(raw) ? raw : {}
+  return { db: numOrNull(r, "db"), dbMin: numOrNull(r, "db_min"), dbMax: numOrNull(r, "db_max"), factor: numOrNull(r, "factor") ?? 1 }
+}
+
+export function normalizeLevels(raw: unknown): WakewordLevels {
+  const r = isRecord(raw) ? raw : {}
+  return {
+    seconds: numOrNull(r, "seconds") ?? 0,
+    loudestDbfs: numOrNull(r, "loudest_dbfs"),
+    floorDbfs: numOrNull(r, "floor_dbfs"),
+    peakDbfs: numOrNull(r, "peak_dbfs"),
+    clipping: numOrNull(r, "clipping") ?? 0,
+  }
+}
+
+function levelsBody(lv: WakewordLevels | null) {
+  return lv
+    ? { seconds: lv.seconds, loudest_dbfs: lv.loudestDbfs, floor_dbfs: lv.floorDbfs, peak_dbfs: lv.peakDbfs, clipping: lv.clipping }
+    : null
 }
 
 export const wakewordApi = {
@@ -425,6 +451,26 @@ export const wakewordApi = {
       if (!res.ok) await raiseForStatus(res)
       return res.blob()
     },
+    /** Ganancia del micrófono: analógica (dB) y/o digital (×); la placa la guarda. */
+    setGain: (id: string, data: { db?: number; factor?: number }) =>
+      request<unknown>("POST", `${BASE_PATH}/devices/${enc(id)}/gain`, data).then(normalizeGain),
+    /** Graba ``ms`` y devuelve solo los niveles. */
+    measure: (id: string, ms: number) => request<unknown>("POST", `${BASE_PATH}/devices/${enc(id)}/measure`, { ms }).then(normalizeLevels),
+    advice: (id: string, data: { noise: WakewordLevels | null; near: WakewordLevels | null; far: WakewordLevels | null }) =>
+      request<unknown>("POST", `${BASE_PATH}/devices/${enc(id)}/advice`, {
+        noise: levelsBody(data.noise),
+        near: levelsBody(data.near),
+        far: levelsBody(data.far),
+      }).then((r): WakewordGainAdvice => {
+        const x = isRecord(r) ? r : {}
+        return {
+          status: (str(x, "status") ?? "incomplete") as WakewordGainAdvice["status"],
+          message: str(x, "message") ?? "",
+          suggestDb: numOrNull(x, "suggest_db"),
+          suggestFactor: numOrNull(x, "suggest_factor"),
+          snrDb: numOrNull(x, "snr_db"),
+        }
+      }),
     /** SSE de la prueba en directo: la placa escucha y oCabra pasa su audio por el modelo. */
     listenUrl: (id: string, jobId: string, seconds = 120) =>
       sseUrl(`${BASE_PATH}/devices/${enc(id)}/listen?job_id=${enc(jobId)}&seconds=${seconds}`),

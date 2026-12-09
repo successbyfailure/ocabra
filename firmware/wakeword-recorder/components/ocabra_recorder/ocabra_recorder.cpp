@@ -13,11 +13,12 @@
 
 #include <cinttypes>
 #include <cmath>
+#include <cstdlib>
 
 namespace esphome::ocabra_recorder {
 
 static const char *const TAG = "ocabra_recorder";
-static const char *const FIRMWARE_VERSION = "0.1.1";
+static const char *const FIRMWARE_VERSION = "0.2.0";
 static const char *const NVS_NAMESPACE = "ocabra";
 
 static constexpr uint32_t SAMPLE_RATE = 16000;
@@ -28,6 +29,9 @@ static constexpr uint32_t MAX_RECORD_MS = 120000;
 static constexpr uint32_t LEVEL_PERIOD_MS = 250;
 static constexpr uint32_t LEVEL_MEASURE_MS = 100;
 static constexpr uint32_t RESTART_AFTER_CLOSE_MS = 3000;
+static constexpr float ADC_GAIN_MIN_DB = 0.0f;
+static constexpr float ADC_GAIN_MAX_DB = 37.5f;
+static constexpr int32_t GAIN_FACTOR_MAX = 64;
 
 static std::string nvs_string(nvs_handle_t handle, const char *key) {
   size_t len = 0;
@@ -42,6 +46,7 @@ static std::string nvs_string(nvs_handle_t handle, const char *key) {
 
 void OcabraRecorder::setup() {
   this->load_nvs_();
+  this->apply_saved_gain_();
   this->ring_buffer_ = ring_buffer::RingBuffer::create(RING_BUFFER_BYTES);
   if (this->ring_buffer_ == nullptr) {
     ESP_LOGE(TAG, "No hay memoria para el búfer de audio");
@@ -237,6 +242,18 @@ void OcabraRecorder::handle_message_(const std::string &text) {
       this->capturing_ = false;
       if (!this->monitor_)
         this->end_capture_();
+    } else if (type == "gain") {
+      if (this->adc_ != nullptr && !root["db"].isNull()) {
+        float db = root["db"].as<float>();
+        db = std::max(ADC_GAIN_MIN_DB, std::min(ADC_GAIN_MAX_DB, db));
+        this->adc_->set_mic_gain(db);
+      }
+      if (!root["factor"].isNull()) {
+        int32_t factor = root["factor"].as<int32_t>();
+        this->mic_source_->set_gain_factor(std::max<int32_t>(1, std::min(GAIN_FACTOR_MAX, factor)));
+      }
+      this->save_gain_();
+      this->send_gain_();
     } else if (type == "monitor") {
       this->monitor_ = root["on"] | false;
       if (this->monitor_)
@@ -271,7 +288,49 @@ void OcabraRecorder::send_hello_() {
            ",\"bits\":16,\"channels\":1}",
            this->board_.c_str(), FIRMWARE_VERSION, mac, SAMPLE_RATE);
   this->send_text_(msg);
+  this->send_gain_();
   ESP_LOGI(TAG, "Conectado a oCabra");
+}
+
+void OcabraRecorder::send_gain_() {
+  char msg[160];
+  if (this->adc_ != nullptr) {
+    snprintf(msg, sizeof(msg),
+             "{\"type\":\"gain\",\"db\":%.1f,\"db_min\":%.1f,\"db_max\":%.1f,\"factor\":%" PRId32 "}",
+             this->adc_->mic_gain(), ADC_GAIN_MIN_DB, ADC_GAIN_MAX_DB, this->mic_source_->get_gain_factor());
+  } else {
+    snprintf(msg, sizeof(msg), "{\"type\":\"gain\",\"db\":null,\"factor\":%" PRId32 "}",
+             this->mic_source_->get_gain_factor());
+  }
+  this->send_text_(msg);
+}
+
+void OcabraRecorder::apply_saved_gain_() {
+  nvs_handle_t handle;
+  if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle) != ESP_OK)
+    return;
+  const std::string db = nvs_string(handle, "gain_db");
+  const std::string factor = nvs_string(handle, "gain_factor");
+  nvs_close(handle);
+  if (this->adc_ != nullptr && !db.empty())
+    this->adc_->set_mic_gain(std::max(ADC_GAIN_MIN_DB, std::min(ADC_GAIN_MAX_DB, strtof(db.c_str(), nullptr))));
+  if (!factor.empty())
+    this->mic_source_->set_gain_factor(std::max<int32_t>(1, std::min<int32_t>(GAIN_FACTOR_MAX, atoi(factor.c_str()))));
+}
+
+void OcabraRecorder::save_gain_() {
+  nvs_handle_t handle;
+  if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK)
+    return;
+  char value[16];
+  if (this->adc_ != nullptr) {
+    snprintf(value, sizeof(value), "%.1f", this->adc_->mic_gain());
+    nvs_set_str(handle, "gain_db", value);
+  }
+  snprintf(value, sizeof(value), "%" PRId32, this->mic_source_->get_gain_factor());
+  nvs_set_str(handle, "gain_factor", value);
+  nvs_commit(handle);
+  nvs_close(handle);
 }
 
 void OcabraRecorder::send_text_(const std::string &text) {

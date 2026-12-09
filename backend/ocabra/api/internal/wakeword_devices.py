@@ -55,6 +55,25 @@ class MonitorBody(BaseModel):
     on: bool
 
 
+class GainBody(BaseModel):
+    db: float | None = Field(default=None, ge=0, le=37.5)
+    factor: int | None = Field(default=None, ge=1, le=64)
+
+
+class Levels(BaseModel):
+    seconds: float | None = None
+    loudest_dbfs: float | None = None
+    floor_dbfs: float | None = None
+    peak_dbfs: float | None = None
+    clipping: float | None = None
+
+
+class AdviceBody(BaseModel):
+    noise: Levels | None = None
+    near: Levels | None = None
+    far: Levels | None = None
+
+
 class CaptureBody(BaseModel):
     ms: int = Field(default=2500, ge=200, le=wd.MAX_RECORD_MS)
 
@@ -354,6 +373,78 @@ async def capture_on_device(
         raise _err(exc) from exc
     return Response(
         wd.wav_bytes(pcm), media_type="audio/wav", headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.post("/training/wakeword/devices/{device_id}/gain", summary="Set a board's mic gain")
+async def set_device_gain(
+    device_id: uuid.UUID,
+    body: GainBody,
+    request: Request,
+    user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, Any]:
+    """Change the microphone gain of a board; it keeps it across reboots.
+
+    Parameters:
+        db: Analog gain of the ADC (ES7210: 0–37.5 dB), on boards that have one.
+        factor: Digital gain (×1–×64), applied to the samples.
+
+    Returns:
+        The gain the board confirms: ``{db, db_min, db_max, factor}``.
+    """
+    await _own_device(device_id, user)
+    if body.db is None and body.factor is None:
+        raise HTTPException(400, "Indica db o factor")
+    try:
+        return await _hub(request).set_gain(device_id, body.db, body.factor)
+    except Exception as exc:  # noqa: BLE001
+        raise _err(exc) from exc
+
+
+@router.post(
+    "/training/wakeword/devices/{device_id}/measure", summary="Measure mic levels on a board"
+)
+async def measure_on_device(
+    device_id: uuid.UUID,
+    body: CaptureBody,
+    request: Request,
+    user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, Any]:
+    """Record ``ms`` with the board's microphone and return its levels (the
+    audio is not kept): ``loudest_dbfs`` (the voice), ``floor_dbfs`` (the
+    room's background), ``peak_dbfs`` and ``clipping``, plus the gain in use."""
+    await _own_device(device_id, user)
+    hub = _hub(request)
+    try:
+        pcm = await hub.record(device_id, body.ms)
+    except Exception as exc:  # noqa: BLE001
+        raise _err(exc) from exc
+    conn = hub.get(device_id)
+    return {**wd.levels(pcm), "gain": conn.gain if conn else None}
+
+
+@router.post("/training/wakeword/devices/{device_id}/advice", summary="Gain advice for a board")
+async def device_gain_advice(
+    device_id: uuid.UUID,
+    body: AdviceBody,
+    request: Request,
+    user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, Any]:
+    """Advice on the microphone gain from three measurements (``/measure``):
+    the silent room, the wake word at ~1 m and at ~3 m.
+
+    Returns:
+        ``{status: ok|raise|lower|incomplete, message, suggest_db,
+        suggest_factor, snr_db}``.
+    """
+    await _own_device(device_id, user)
+    conn = _hub(request).get(device_id)
+
+    def dump(lv: Levels | None) -> dict[str, Any] | None:
+        return lv.model_dump() if lv else None
+
+    return wd.gain_advice(
+        conn.gain if conn else None, dump(body.noise), dump(body.near), dump(body.far)
     )
 
 

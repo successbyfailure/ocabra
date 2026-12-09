@@ -142,3 +142,62 @@ def test_pcm_a_wav():
     data = wd.wav_bytes(b"\x00\x00" * 16000)
     with wave.open(io.BytesIO(data)) as handle:
         assert handle.getframerate() == 16000 and handle.getnframes() == 16000
+
+
+def _tone(dbfs: float, seconds: float = 1.0) -> bytes:
+    import numpy as np
+
+    amp = 10 ** (dbfs / 20) * 32767 * 2**0.5  # RMS de un seno = pico/√2
+    t = np.arange(int(16000 * seconds)) / 16000
+    return (np.sin(2 * np.pi * 440 * t) * min(amp, 32767)).astype(np.int16).tobytes()
+
+
+def test_niveles_de_voz_ruido_y_saturacion():
+    import numpy as np
+
+    quiet = np.zeros(16000, dtype=np.int16).tobytes()
+    lv = wd.levels(quiet + _tone(-30.0, 0.5) + quiet)
+    assert abs(lv["loudest_dbfs"] - -30.0) < 1.0
+    assert lv["floor_dbfs"] < -100 and lv["clipping"] == 0
+    loud = wd.levels(_tone(3.0, 0.5))
+    assert loud["clipping"] > 0.01 and loud["peak_dbfs"] > -0.1
+
+
+def test_consejo_de_ganancia():
+    box = {"db": 24.0, "db_min": 0.0, "db_max": 37.5, "factor": 1}
+    noise = {"loudest_dbfs": -62.0}
+    # Voz de lejos muy baja: subir la analógica (hasta el tope)
+    advice = wd.gain_advice(box, noise, {"peak_dbfs": -20, "clipping": 0}, {"loudest_dbfs": -45.0})
+    assert advice["status"] == "raise" and advice["suggest_db"] == 37.5
+    advice = wd.gain_advice(box, noise, {"peak_dbfs": -20, "clipping": 0}, {"loudest_dbfs": -33.0})
+    assert advice["status"] == "raise" and 24 < advice["suggest_db"] <= 28.5
+    # En su punto
+    ok = wd.gain_advice(box, noise, {"peak_dbfs": -10, "clipping": 0}, {"loudest_dbfs": -24.0})
+    assert ok["status"] == "ok" and ok["snr_db"] == 38.0
+    # De cerca satura: bajar
+    low = wd.gain_advice(box, noise, {"peak_dbfs": -0.5, "clipping": 0.01}, {"loudest_dbfs": -20.0})
+    assert low["status"] == "lower" and low["suggest_db"] == 18.0
+    # Sin conversor (INMP441): la digital
+    mems = wd.gain_advice({"db": None, "factor": 1}, noise, None, {"loudest_dbfs": -45.0})
+    assert mems["status"] == "raise" and mems["suggest_factor"] == 8
+    assert wd.gain_advice(box)["status"] == "incomplete"
+
+
+@pytest.mark.asyncio
+async def test_la_placa_confirma_la_ganancia():
+    hub = wd.DeviceHub()
+    device_id = uuid.uuid4()
+    sock, task = await _connected(hub, device_id)
+
+    async def device():
+        for _ in range(100):
+            if sock.sent and sock.sent[-1]["type"] == "gain":
+                break
+            await asyncio.sleep(0.01)
+        assert sock.sent[-1] == {"type": "gain", "db": 30.0}
+        sock.push_text({"type": "gain", "db": 30.0, "db_min": 0, "db_max": 37.5, "factor": 1})
+
+    gain, _ = await asyncio.gather(hub.set_gain(device_id, db=30), device())
+    assert gain["db"] == 30.0 and hub.status(device_id)["gain"]["db"] == 30.0
+    await sock.close()
+    await task

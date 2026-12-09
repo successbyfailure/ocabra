@@ -14,7 +14,7 @@ esphome:
   name_add_mac_suffix: true
   project:
     name: ocabra.wakeword-recorder
-    version: "0.1.1"
+    version: "0.2.0"
 
 esp32:
   board: esp32s3box
@@ -81,6 +81,7 @@ ocabra_recorder:
   id: recorder
   board: esp32-s3-box-3
   always_listen: true
+  audio_adc: es7210_adc
   microphone:
     microphone: box_mic
   url: ${url}

@@ -36,6 +36,7 @@ const box: WakewordDevice = {
   monitor: true,
   recording: false,
   levelDbfs: -30,
+  gain: { db: 24, dbMin: 0, dbMax: 37.5, factor: 1 },
 }
 
 afterEach(() => {
@@ -105,5 +106,15 @@ describe("pestaña de placas", () => {
     expect(lastSeenText({ ...box, online: false, lastSeenAt: null })).toBe("Nunca se ha conectado")
     expect(chartPath([{ t: 10, p: 0 }, { t: 20, p: 1 }], 20)).toBe("M50.00,100.00 L100.00,0.00")
     expect(chartPath([], 0)).toBe("")
+  })
+})
+
+describe("calibrar el micrófono", () => {
+  it("YAML de ESPHome con la ganancia elegida", async () => {
+    const { esphomeGainYaml } = await import("@/pages/training/wakeword/devices/MicCalibration")
+    expect(esphomeGainYaml({ db: 30, dbMin: 0, dbMax: 37.5, factor: 1 })).toContain("mic_gain: 30dB")
+    expect(esphomeGainYaml({ db: 30, dbMin: 0, dbMax: 37.5, factor: 1 })).not.toContain("gain_factor")
+    expect(esphomeGainYaml({ db: null, dbMin: null, dbMax: null, factor: 4 })).toContain("gain_factor: 4")
+    expect(esphomeGainYaml(null)).toBe("")
   })
 })

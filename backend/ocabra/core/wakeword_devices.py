@@ -139,6 +139,10 @@ class DeviceConnection:
     connected_at: float = field(default_factory=time.time)
     level_dbfs: float | None = None
     level_at: float = 0.0
+    #: Ganancia que dice la placa: ``{db, db_min, db_max, factor}`` (``db`` es
+    #: None sin conversor con ganancia analógica).
+    gain: dict[str, Any] = field(default_factory=dict)
+    gain_event: asyncio.Event = field(default_factory=asyncio.Event)
     monitor: bool = False
     recording: _Recording | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -169,6 +173,7 @@ class DeviceHub:
             "monitor": conn.monitor,
             "recording": conn.recording is not None,
             "level_dbfs": conn.level_dbfs if fresh else None,
+            "gain": conn.gain or None,
             "info": conn.info,
         }
 
@@ -209,6 +214,9 @@ class DeviceHub:
             conn.info = {
                 k: data.get(k) for k in ("board", "fw", "mac", "sample_rate", "bits", "channels")
             }
+        elif kind == "gain":
+            conn.gain = {k: data.get(k) for k in ("db", "db_min", "db_max", "factor")}
+            conn.gain_event.set()
         elif kind == "level":
             try:
                 conn.level_dbfs = float(data.get("dbfs"))
@@ -278,6 +286,27 @@ class DeviceHub:
         """Pide ``ms`` de audio a la placa y devuelve el PCM completo."""
         return b"".join([chunk async for chunk in self.stream(device_id, ms)])
 
+    async def set_gain(
+        self, device_id: uuid.UUID, db: float | None = None, factor: int | None = None
+    ) -> dict[str, Any]:
+        """Cambia la ganancia del micrófono (analógica en dB y/o digital ×) y
+        devuelve la que confirma la placa (la guarda y sobrevive a reinicios)."""
+        conn = self._connections.get(device_id)
+        if conn is None:
+            raise DeviceError("La placa no está conectada", 409)
+        message: dict[str, Any] = {"type": "gain"}
+        if db is not None:
+            message["db"] = float(db)
+        if factor is not None:
+            message["factor"] = int(factor)
+        conn.gain_event.clear()
+        await conn.send(message)
+        try:
+            await asyncio.wait_for(conn.gain_event.wait(), 5)
+        except TimeoutError as exc:
+            raise DeviceError("La placa no confirmó la ganancia (¿firmware viejo?)", 504) from exc
+        return dict(conn.gain)
+
     async def set_monitor(self, device_id: uuid.UUID, on: bool) -> None:
         conn = self._connections.get(device_id)
         if conn is None:
@@ -294,3 +323,149 @@ class _suppress:
 
     def __exit__(self, *exc: object) -> bool:
         return True
+
+
+# ── Niveles del micrófono y consejo de ganancia ──────────────────────────────
+
+#: Ventana para medir la voz (como el control de calidad de las tomas).
+LEVEL_WINDOW_S = 0.05
+#: Objetivo: la voz a la distancia de uso, con picos de ventana en este rango.
+TARGET_FAR_DBFS = (-30.0, -15.0)
+#: De cerca, las muestras no deberían pasar de aquí (margen antes de saturar).
+NEAR_MAX_PEAK_DBFS = -3.0
+#: Voz por encima del ruido de fondo.
+MIN_SNR_DB = 20.0
+
+
+def _dbfs(value: float) -> float:
+    import math
+
+    return round(20 * math.log10(max(value, 1e-9)), 1)
+
+
+def levels(pcm: bytes) -> dict[str, Any]:
+    """Niveles de un audio de la placa (PCM 16 bits): ``loudest_dbfs`` (la
+    ventana de 50 ms más fuerte: la voz), ``floor_dbfs`` (percentil 10: el
+    ruido de fondo), ``peak_dbfs`` (la muestra más alta) y ``clipping`` (parte
+    de muestras al límite)."""
+    import numpy as np
+
+    data = np.frombuffer(pcm, dtype=np.int16).astype(np.float64) / 32768.0
+    if data.size == 0:
+        return {
+            "seconds": 0.0,
+            "loudest_dbfs": None,
+            "floor_dbfs": None,
+            "peak_dbfs": None,
+            "clipping": 0.0,
+        }
+    win = int(SAMPLE_RATE * LEVEL_WINDOW_S)
+    count = max(1, data.size // win)
+    frames = data[: count * win].reshape(count, win) if data.size >= win else data.reshape(1, -1)
+    rms = np.sqrt(np.mean(frames**2, axis=1))
+    return {
+        "seconds": round(data.size / SAMPLE_RATE, 2),
+        "loudest_dbfs": _dbfs(float(rms.max())),
+        "floor_dbfs": _dbfs(float(np.percentile(rms, 10))),
+        "peak_dbfs": _dbfs(float(np.abs(data).max())),
+        "clipping": round(float(np.mean(np.abs(data) >= 0.999)), 5),
+    }
+
+
+def gain_advice(
+    gain: dict[str, Any] | None,
+    noise: dict[str, Any] | None = None,
+    near: dict[str, Any] | None = None,
+    far: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Consejo de ganancia a partir de tres medidas de la placa: silencio de la
+    sala (``noise``), la palabra de cerca (``near``, ~1 m) y de lejos (``far``,
+    ~3 m). Devuelve ``{status, message, suggest_db, suggest_factor, snr_db}``;
+    ``status`` es ``ok``, ``raise``, ``lower`` o ``incomplete``.
+
+    Primero se mueve la ganancia analógica (mejora la voz frente al ruido del
+    conversor); la digital solo si la analógica ya está al tope o no existe.
+    """
+    gain = gain or {}
+    db, db_max = gain.get("db"), gain.get("db_max") or 37.5
+    db_min = gain.get("db_min") or 0.0
+    factor = int(gain.get("factor") or 1)
+    out: dict[str, Any] = {"suggest_db": None, "suggest_factor": None, "snr_db": None}
+    if not far or far.get("loudest_dbfs") is None:
+        return {
+            **out,
+            "status": "incomplete",
+            "message": "Graba la palabra de lejos para poder aconsejar.",
+        }
+    voice = float(far["loudest_dbfs"])
+    if noise and noise.get("loudest_dbfs") is not None:
+        out["snr_db"] = round(voice - float(noise["loudest_dbfs"]), 1)
+    if (
+        near
+        and (near.get("clipping") or 0) > 0.0005
+        or (near and (near.get("peak_dbfs") or -99) > NEAR_MAX_PEAK_DBFS)
+    ):
+        step = 6.0
+        if db is not None and db - step >= db_min:
+            return {
+                **out,
+                "status": "lower",
+                "suggest_db": db - step,
+                "message": f"De cerca satura: baja la ganancia analógica a {db - step:g} dB.",
+            }
+        if factor > 1:
+            return {
+                **out,
+                "status": "lower",
+                "suggest_factor": max(1, factor // 2),
+                "message": f"De cerca satura: baja la ganancia digital a ×{max(1, factor // 2)}.",
+            }
+        return {
+            **out,
+            "status": "lower",
+            "message": "De cerca satura aunque la ganancia está al mínimo: habla un poco más lejos.",
+        }
+    low, high = TARGET_FAR_DBFS
+    if voice < low:
+        missing = low - voice
+        if db is not None and db < db_max:
+            target = min(db_max, db + 1.5 * round(missing / 1.5 + 0.49))
+            return {
+                **out,
+                "status": "raise",
+                "suggest_db": target,
+                "message": f"De lejos tu voz llega a {voice:g} dBFS, baja para la placa: sube la ganancia analógica a {target:g} dB.",
+            }
+        target_factor = factor
+        while target_factor < 64 and voice + _dbfs_ratio(target_factor, factor) < low:
+            target_factor *= 2
+        if target_factor != factor:
+            return {
+                **out,
+                "status": "raise",
+                "suggest_factor": target_factor,
+                "message": f"De lejos tu voz llega a {voice:g} dBFS: sube la ganancia digital a ×{target_factor} (la analógica ya está al máximo).",
+            }
+    if out["snr_db"] is not None and out["snr_db"] < MIN_SNR_DB:
+        return {
+            **out,
+            "status": "ok",
+            "message": f"El nivel es bueno, pero la voz solo supera al ruido de la sala en {out['snr_db']:g} dB: graba más ruido de la casa para que el modelo aprenda a ignorarlo.",
+        }
+    if voice > high:
+        return {
+            **out,
+            "status": "ok",
+            "message": f"De lejos tu voz llega a {voice:g} dBFS: bien, con margen. No hace falta tocar nada.",
+        }
+    return {
+        **out,
+        "status": "ok",
+        "message": f"De lejos tu voz llega a {voice:g} dBFS: en el punto bueno. Deja la ganancia así.",
+    }
+
+
+def _dbfs_ratio(new: int, old: int) -> float:
+    import math
+
+    return 20 * math.log10(new / old)

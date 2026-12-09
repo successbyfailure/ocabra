@@ -8,7 +8,7 @@ para pruebas.
 """
 
 import esphome.codegen as cg
-from esphome.components import esp32, microphone
+from esphome.components import audio_adc, esp32, microphone
 import esphome.config_validation as cv
 from esphome.const import CONF_ID, CONF_MICROPHONE
 
@@ -20,6 +20,7 @@ CONF_URL = "url"
 CONF_TOKEN = "token"
 CONF_BOARD = "board"
 CONF_ALWAYS_LISTEN = "always_listen"
+CONF_AUDIO_ADC = "audio_adc"
 
 ocabra_recorder_ns = cg.esphome_ns.namespace("ocabra_recorder")
 OcabraRecorder = ocabra_recorder_ns.class_("OcabraRecorder", cg.Component)
@@ -34,6 +35,9 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_URL, default=""): cv.string,
         cv.Optional(CONF_TOKEN, default=""): cv.string,
         cv.Optional(CONF_ALWAYS_LISTEN, default=False): cv.boolean,
+        # Conversor con ganancia analógica (ES7210 en la BOX-3 y la Waveshare):
+        # oCabra la cambia en marcha para calibrar el micrófono.
+        cv.Optional(CONF_AUDIO_ADC): cv.use_id(audio_adc.AudioAdc),
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
@@ -57,4 +61,7 @@ async def to_code(config):
     cg.add(var.set_default_url(config[CONF_URL]))
     cg.add(var.set_default_token(config[CONF_TOKEN]))
     cg.add(var.set_always_listen(config[CONF_ALWAYS_LISTEN]))
+    if CONF_AUDIO_ADC in config:
+        adc = await cg.get_variable(config[CONF_AUDIO_ADC])
+        cg.add(var.set_audio_adc(adc))
     esp32.add_idf_component(name="espressif/esp_websocket_client", ref="1.4.0")

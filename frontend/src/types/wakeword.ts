@@ -285,4 +285,32 @@ export interface WakewordDevice {
   monitor: boolean
   recording: boolean
   levelDbfs: number | null
+  /** Ganancia que dice la placa (null hasta que conecta con firmware ≥ 0.2). */
+  gain: WakewordDeviceGain | null
+}
+
+export interface WakewordDeviceGain {
+  /** Analógica en dB (null si la placa no tiene conversor con ganancia). */
+  db: number | null
+  dbMin: number | null
+  dbMax: number | null
+  /** Digital (×). */
+  factor: number
+}
+
+/** Niveles de una medida con la placa (dBFS). */
+export interface WakewordLevels {
+  seconds: number
+  loudestDbfs: number | null
+  floorDbfs: number | null
+  peakDbfs: number | null
+  clipping: number
+}
+
+export interface WakewordGainAdvice {
+  status: "ok" | "raise" | "lower" | "incomplete"
+  message: string
+  suggestDb: number | null
+  suggestFactor: number | null
+  snrDb: number | null
 }
