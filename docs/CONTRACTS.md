@@ -398,13 +398,25 @@ Además del protocolo de OpenAI, la sesión acepta en `session.update` (y,
 para una respuesta, en `response.create`): `tts_model`, `reasoning_effort`
 (`low` por defecto), `reasoning_budget`, `input_audio_routing`,
 `transcribe_user_audio`, `thinking_audio` (`on`/`off`), `thinking_phrases`,
-`thinking_phrase_interval_s`, `thinking_sound` (`music`/`tone`/`none`) y
-`answer_cue` (`chime`/`none`); y emite `session.model_status`,
+`thinking_phrase_interval_s`, `thinking_sound` (`music`/`tone`/`none`),
+`answer_cue` (`chime`/`none`) y `tts_cache`; y emite `session.model_status`,
 `session.loading`, `response.thinking`, `response.audio.delta` con
 `filler`/`answer_cue` y el cierre de turnos vacíos
 (`…transcription.completed` con `ignored_reason`, o `…transcription.failed`).
 Los valores por defecto viven en `Settings` (`realtime_*`, ver
 `docs/CONFIG.md`) y se cambian desde Ajustes → General → Realtime API.
+
+#### Caché de audio TTS
+
+`core/tts_cache.py`: audio sintetizado indexado por un hash de (modelo, voz,
+texto, formato y parámetros del motor). Solo entra lo que se pide guardar:
+`cache: true` en `/v1/audio/speech`, frases cortas con `tts_cache` en
+Realtime y las `thinking_phrases`. En modo normal, memoria (LRU,
+`tts_cache_memory_mb`) y disco (`tts_cache_dir`, tope `tts_cache_disk_mb`);
+cada entrada caduca `tts_cache_ttl_hours` después de su último uso y
+`tts_cache_loop` la borra cada hora. En `zero_data`, solo memoria y el disco
+se vacía. `GET`/`DELETE /ocabra/tts-cache` (system_admin) dan el estado y la
+vacían.
 
 ### 5.4 Config
 

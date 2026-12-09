@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 402 variables, pero una instalación solo necesita las de la
+oCabra lee 408 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -26,7 +26,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 
 ## Se cambian en el panel
 
-- **Ajustes → General**: `IDLE_TIMEOUT_SECONDS`, `DEFAULT_REASONING_EFFORT`, `ENERGY_COST_EUR_KWH`, `LOG_LEVEL`, `REALTIME_DEFAULT_STT_MODEL`, `REALTIME_DEFAULT_TTS_MODEL`, `REALTIME_DEFAULT_REASONING_EFFORT`, `REALTIME_DEFAULT_THINKING_AUDIO`, `REALTIME_THINKING_PHRASES`, `REALTIME_THINKING_PHRASE_INTERVAL_S`, `REALTIME_ANSWER_CUE`, `REALTIME_THINKING_SOUND`, `REQUIRE_API_KEY_OPENAI`, `REQUIRE_API_KEY_OLLAMA`, `NEW_USER_GROUP_NAMES`, `PRIVACY_MODE`, `OPENAI_FILES_RETENTION_HOURS`, `SELF_UPDATE_POLICY`, `SELF_UPDATE_IDLE_MINUTES`
+- **Ajustes → General**: `IDLE_TIMEOUT_SECONDS`, `DEFAULT_REASONING_EFFORT`, `ENERGY_COST_EUR_KWH`, `LOG_LEVEL`, `REALTIME_DEFAULT_STT_MODEL`, `REALTIME_DEFAULT_TTS_MODEL`, `REALTIME_DEFAULT_REASONING_EFFORT`, `REALTIME_DEFAULT_THINKING_AUDIO`, `REALTIME_THINKING_PHRASES`, `REALTIME_THINKING_PHRASE_INTERVAL_S`, `REALTIME_ANSWER_CUE`, `REALTIME_DEFAULT_TTS_CACHE`, `REALTIME_THINKING_SOUND`, `REQUIRE_API_KEY_OPENAI`, `REQUIRE_API_KEY_OLLAMA`, `NEW_USER_GROUP_NAMES`, `PRIVACY_MODE`, `OPENAI_FILES_RETENTION_HOURS`, `SELF_UPDATE_POLICY`, `SELF_UPDATE_IDLE_MINUTES`
 - **Ajustes → GPUs**: `DEFAULT_GPU_INDEX`, `IDLE_EVICTION_CHECK_INTERVAL_SECONDS`, `MAX_INFLIGHT_PER_MODEL`, `MAX_TEMPERATURE_C`, `VRAM_BUFFER_MB`, `VRAM_PRESSURE_THRESHOLD_PCT`, `EVICTION_FOLLOWUP_GRACE_S`, `EVICTION_FOLLOWUP_MAX_CHAIN_S`, `MODEL_LOAD_WAIT_TIMEOUT_S`, `PIN_RELOAD_POLL_INTERVAL_S`, `PRESSURE_EVICTION_DRAIN_TIMEOUT_S`, `GPU_THROTTLE_ENABLED`, `GPU_THROTTLE_POWER_REDUCTION_PCT`, `GPU_THROTTLE_COOLDOWN_S`, `GPU_THROTTLE_RECOVERY_MARGIN_C`, `LLAMA_CPP_MULTI_GPU_RESERVE_MB`, `LLAMA_CPP_RETURN_TO_INITIAL_SECONDS`
 - **Ajustes → Almacenamiento**: `DOWNLOAD_DIR`
 - **Ajustes → Generación**: `GENERATION_GPU_UTIL_THRESHOLD_PCT`, `COMFYUI_IDLE_UNLOAD_SECONDS`, `COMFYUI_GENERATION_GRACE_PERIOD_S`, `COMFYUI_PREFERRED_GPU`, `A1111_IDLE_UNLOAD_SECONDS`, `A1111_GENERATION_GRACE_PERIOD_S`, `A1111_PREFERRED_GPU`, `TRELLIS2_IDLE_UNLOAD_SECONDS`, `TRELLIS2_GENERATION_GRACE_PERIOD_S`, `TRELLIS2_PREFERRED_GPU`, `ACESTEP_IDLE_UNLOAD_SECONDS`, `ACESTEP_GENERATION_GRACE_PERIOD_S`, `ACESTEP_PREFERRED_GPU`, `UNSLOTH_IDLE_UNLOAD_SECONDS`, `UNSLOTH_GENERATION_GRACE_PERIOD_S`, `UNSLOTH_PREFERRED_GPU`
@@ -262,6 +262,12 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `REALTIME_THINKING_SOUND` | `music` | Ajustes → General | Fondo entre frases: music (música de ascensor suave), tone (campanita cada 2,5 s) o none (silencio). Y el tope de segundos de espera por respuesta. |
 | `REALTIME_THINKING_MAX_S` | `60` | .env (avanzado; casi nunca hace falta) | Fondo entre frases: music (música de ascensor suave), tone (campanita cada 2,5 s) o none (silencio). Y el tope de segundos de espera por respuesta. |
 | `REALTIME_ANSWER_CUE` | `chime` | Ajustes → General | Señal justo antes de la respuesta si sonaron sonidos de espera, para distinguirlos de ella: chime (dos notas ascendentes) o none. |
+| `REALTIME_DEFAULT_TTS_CACHE` | `false` | Ajustes → General | Caché de audio de frases cortas (≤ N palabras) que la sesión ya dijo; cada sesión la cambia con session.update tts_cache. |
+| `REALTIME_TTS_CACHE_MAX_WORDS` | `6` | .env (avanzado; casi nunca hace falta) | Caché de audio de frases cortas (≤ N palabras) que la sesión ya dijo; cada sesión la cambia con session.update tts_cache. |
+| `TTS_CACHE_DIR` | `/data/tts_cache` | .env (avanzado; casi nunca hace falta) | Caché de audio TTS (frases pedidas con cache:true en /v1/audio/speech, tts_cache en Realtime y las frases de espera). En modo normal va a memoria y a disco; cada entrada caduca N horas después de su último uso y se borra sola. En zero_data, solo memoria (el disco se vacía). |
+| `TTS_CACHE_TTL_HOURS` | `168` | .env (avanzado; casi nunca hace falta) | Caché de audio TTS (frases pedidas con cache:true en /v1/audio/speech, tts_cache en Realtime y las frases de espera). En modo normal va a memoria y a disco; cada entrada caduca N horas después de su último uso y se borra sola. En zero_data, solo memoria (el disco se vacía). |
+| `TTS_CACHE_MEMORY_MB` | `64` | .env (avanzado; casi nunca hace falta) | Caché de audio TTS (frases pedidas con cache:true en /v1/audio/speech, tts_cache en Realtime y las frases de espera). En modo normal va a memoria y a disco; cada entrada caduca N horas después de su último uso y se borra sola. En zero_data, solo memoria (el disco se vacía). |
+| `TTS_CACHE_DISK_MB` | `1024` | .env (avanzado; casi nunca hace falta) | Caché de audio TTS (frases pedidas con cache:true en /v1/audio/speech, tts_cache en Realtime y las frases de espera). En modo normal va a memoria y a disco; cada entrada caduca N horas después de su último uso y se borra sola. En zero_data, solo memoria (el disco se vacía). |
 
 ### Ollama (un único daemon para todos sus modelos)
 

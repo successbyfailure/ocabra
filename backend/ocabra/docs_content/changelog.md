@@ -16,6 +16,27 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.189.0 — 2026-12-09
+
+- **Caché de audio TTS para frases que se repiten.**
+  - **`POST /v1/audio/speech`** acepta `"cache": true`. Guarda esa síntesis
+    y responde al instante a las peticiones idénticas (mismo modelo, voz,
+    texto, formato y parámetros). La respuesta lleva la cabecera
+    `X-Ocabra-Tts-Cache: hit|miss`. Pensado para frases que el cliente dice a
+    menudo, como «Voy a pensarlo» o «Hecho».
+  - **Realtime:** con `tts_cache: true` en `session.update`, la sesión
+    reutiliza el audio de las frases cortas que ya dijo y guarda las nuevas
+    (6 palabras como mucho). El valor por defecto se cambia en Ajustes →
+    General → Realtime API.
+  - **Las frases de espera** (`thinking_phrases`) se cachean siempre y se
+    comparten entre sesiones, también tras un reinicio.
+  - **Privacidad:** en modo normal la caché vive en memoria y en disco, y
+    cada entrada caduca 7 días (`TTS_CACHE_TTL_HOURS`) después de su último
+    uso; una limpieza cada hora la borra. En `zero_data`, solo en memoria, y
+    lo que hubiera en disco se borra.
+  - Los administradores tienen `GET /ocabra/tts-cache` (estado) y
+    `DELETE /ocabra/tts-cache` (vaciarla).
+
 ## 0.188.0 — 2026-12-09
 
 - **Palabras de activación: probar una palabra en directo con una placa.**

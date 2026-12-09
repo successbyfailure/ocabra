@@ -230,6 +230,11 @@ ocabra/
   (solo con su clave de servicio, datasets propios) se guarda comprimido en
   `benchmark_captures`/`benchmark_artifacts` hasta que se borra a mano desde
   Benchmarks → Ejecuciones. Nunca amplíes esa captura a otras claves.
+  Cachés que hacen que la app funcione mejor (p. ej. el audio TTS de las
+  frases que el cliente pide cachear, `core/tts_cache.py`): en modo normal
+  se pueden escribir en disco, **siempre con caducidad y limpieza
+  automática** cuando pasa el tiempo en que son válidas; en `zero_data`,
+  **solo en memoria** (y lo que hubiera en disco se borra).
 - No instales dependencias globales; usa el entorno del proyecto.
 - No modifiques `docker-compose.yml` sin entender el impacto en otros servicios.
 - No uses `time.sleep()` en código async; usa `asyncio.sleep()`.

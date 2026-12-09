@@ -531,6 +531,8 @@ TRELLIS.2, ComfyUI, A1111, ACE-Step y Unsloth Studio. Los propios servicios llam
 | GET | `/ocabra/jobs/{job_id}` | Get one Playground job | `user` |
 | GET | `/ocabra/jobs/{job_id}/content` | Download a Playground job's result | `user` |
 | DELETE | `/ocabra/jobs/{job_id}` | Cancel or delete a Playground job | `user` |
+| GET | `/ocabra/tts-cache` | TTS cache status | `system_admin` |
+| DELETE | `/ocabra/tts-cache` | Empty the TTS cache | `system_admin` |
 
 ## Estadísticas
 

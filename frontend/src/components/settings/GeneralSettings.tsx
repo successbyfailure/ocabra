@@ -28,6 +28,7 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
   )
   const [rtPhraseInterval, setRtPhraseInterval] = useState(config.realtimeThinkingPhraseIntervalS ?? 8)
   const [rtAnswerCue, setRtAnswerCue] = useState(config.realtimeAnswerCue ?? "chime")
+  const [rtTtsCache, setRtTtsCache] = useState(config.realtimeTtsCache ? "on" : "off")
   const [rtThinkingSound, setRtThinkingSound] = useState(config.realtimeThinkingSound ?? "music")
 
   const [sttModels, setSttModels] = useState<ModelOption[]>([])
@@ -45,6 +46,7 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     setRtThinkingPhrases((config.realtimeThinkingPhrases ?? []).join("\n"))
     setRtPhraseInterval(config.realtimeThinkingPhraseIntervalS ?? 8)
     setRtAnswerCue(config.realtimeAnswerCue ?? "chime")
+    setRtTtsCache(config.realtimeTtsCache ? "on" : "off")
     setRtThinkingSound(config.realtimeThinkingSound ?? "music")
   }, [
     config.energyCostEurKwh,
@@ -58,6 +60,7 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     config.realtimeThinkingPhrases,
     config.realtimeThinkingPhraseIntervalS,
     config.realtimeAnswerCue,
+    config.realtimeTtsCache,
     config.realtimeThinkingSound,
   ])
 
@@ -124,6 +127,7 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
           .filter(Boolean),
         realtimeThinkingPhraseIntervalS: rtPhraseInterval,
         realtimeAnswerCue: rtAnswerCue,
+        realtimeTtsCache: rtTtsCache === "on",
         realtimeThinkingSound: rtThinkingSound,
       })
       toast.success("General settings guardadas")
@@ -303,12 +307,24 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
             ]}
           />
         </div>
+        <div className="space-y-1">
+          <span className="text-sm text-muted-foreground">Caché de frases cortas</span>
+          <StyledSelect
+            value={rtTtsCache}
+            onValueChange={setRtTtsCache}
+            className="w-full"
+            options={[
+              { value: "off", label: "Desactivada" },
+              { value: "on", label: "Activada (reutiliza el audio de frases cortas repetidas)" },
+            ]}
+          />
+        </div>
       </div>
       <p className="text-xs text-muted-foreground -mt-1">
         Cada sesión puede cambiarlos con <code>session.update</code> (o para una sola respuesta en{" "}
         <code>response.create</code>): <code>reasoning_effort</code>, <code>thinking_audio</code>,{" "}
         <code>thinking_phrases</code>, <code>thinking_phrase_interval_s</code>,{" "}
-        <code>thinking_sound</code>, <code>answer_cue</code>.
+        <code>thinking_sound</code>, <code>answer_cue</code>, <code>tts_cache</code>.
       </p>
 
       <button

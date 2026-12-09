@@ -110,6 +110,7 @@ const EMPTY_CONFIG: ServerConfig = {
   realtimeThinkingPhrases: ["Déjame pensar…", "Sigo pensando…", "Ya casi lo tengo…"],
   realtimeThinkingPhraseIntervalS: 8,
   realtimeAnswerCue: "chime",
+  realtimeTtsCache: false,
   realtimeThinkingSound: "music",
   federationEnabled: false,
   federationNodeName: "",

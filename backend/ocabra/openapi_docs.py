@@ -278,6 +278,11 @@ Los modelos con id `agent/<slug>` ejecutan un bucle de herramientas en el servid
 - **Razonamiento:** `low` por defecto en voz (`reasoning_effort` en `session.update` o `response.create` para cambiarlo).
 - **Mientras el modelo piensa:** siempre llega `response.thinking` (`status`: `started`/`done`). Con `thinking_audio: "on"` además suenan las frases `thinking_phrases`, separadas por `thinking_phrase_interval_s` segundos, con `thinking_sound` de fondo (`music`/`tone`/`none`). Si sonaron, `answer_cue` (`chime`/`none`) marca el inicio de la respuesta. El audio de espera llega como `response.audio.delta` con `filler: true`, y la señal con `answer_cue: true`; nunca en la transcripción. Valores por defecto en el panel; por sesión en `session.update` y por respuesta en `response.create`.
 - **Latencia:** el primer trozo de voz sale en la primera pausa de la respuesta (coma, etc.) sin esperar al punto; el texto sigue llegando mientras suena el audio.
+- **Caché de frases:** con `tts_cache: true` la sesión reutiliza el audio de frases cortas que ya dijo («Hecho.», «Voy a pensarlo.») y guarda las nuevas (≤ 6 palabras). Las frases de espera se cachean siempre.
+
+## Caché de audio TTS
+
+`POST /v1/audio/speech` acepta la extensión `"cache": true`: guarda esa síntesis y responde al instante las peticiones idénticas (mismo modelo, voz, texto, formato y parámetros), con la cabecera `X-Ocabra-Tts-Cache: hit|miss`. Pensado para las frases que un cliente dice a menudo. En modo de privacidad normal la caché vive en memoria y en disco, y cada entrada caduca `TTS_CACHE_TTL_HOURS` (7 días por defecto) después de su último uso; en `zero_data`, solo en memoria.
 """
 
 
@@ -448,7 +453,8 @@ def build_openapi_schema(app: FastAPI) -> dict:
                 "turn_detection, input_audio_format, output_audio_format, tools; extensiones "
                 "de oCabra: `tts_model`, `reasoning_effort`, `reasoning_budget`, "
                 "`input_audio_routing`, `thinking_audio`, `thinking_phrases`, "
-                "`thinking_phrase_interval_s`, `thinking_sound`, `answer_cue`) |\n"
+                "`thinking_phrase_interval_s`, `thinking_sound`, `answer_cue`, "
+                "`tts_cache`) |\n"
                 "| `input_audio_buffer.append` | Enviar chunk de audio PCM16 (base64) |\n"
                 "| `input_audio_buffer.commit` | Forzar procesamiento del buffer |\n"
                 "| `input_audio_buffer.clear` | Limpiar buffer de audio |\n"

@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.188.0"
+APP_VERSION = "0.189.0"
 
 
 class Settings(BaseSettings):
@@ -559,6 +559,23 @@ class Settings(BaseSettings):
     # Realtime API defaults (STT/TTS models for /v1/realtime sessions)
     realtime_default_stt_model: str = ""
     realtime_default_tts_model: str = ""
+    # Caché de audio TTS (core/tts_cache.py): frases que se repiten. En modo
+    # normal, memoria y disco con caducidad por último uso; en zero_data, solo
+    # memoria (el disco se vacía).
+    tts_cache_dir: str = "/data/tts_cache"
+    tts_cache_ttl_hours: float = Field(
+        default=168.0,
+        gt=0,
+        description="Hours an unused cached synthesis stays valid (memory and disk).",
+    )
+    tts_cache_memory_mb: int = Field(default=64, ge=1)
+    tts_cache_disk_mb: int = Field(default=1024, ge=1)
+    realtime_default_tts_cache: bool = Field(
+        default=False,
+        description="Realtime sessions cache the audio of their short sentences "
+        "(realtime_tts_cache_max_words) and reuse it. Per session: tts_cache.",
+    )
+    realtime_tts_cache_max_words: int = Field(default=6, ge=1)
     realtime_default_reasoning_effort: str = Field(
         default="low",
         description="reasoning_effort of every Realtime session unless the client "

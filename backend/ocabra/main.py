@@ -249,6 +249,7 @@ from ocabra.api.internal.registry import router as registry_router  # noqa: E402
 from ocabra.api.internal.services import router as services_router  # noqa: E402
 from ocabra.api.internal.status import router as status_router  # noqa: E402
 from ocabra.api.internal.system_update import router as system_update_router  # noqa: E402
+from ocabra.api.internal.tts_cache import router as tts_cache_router  # noqa: E402
 from ocabra.api.internal.video import router as video_router  # noqa: E402
 from ocabra.api.internal.ws import router as ws_router  # noqa: E402
 
@@ -257,6 +258,7 @@ app.include_router(status_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(video_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(mesh3d_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(media_jobs_router, prefix="/ocabra", include_in_schema=False)
+app.include_router(tts_cache_router, prefix="/ocabra", include_in_schema=False)
 # Profiles before models: models' catch-all GET /models/{model_id:path} would
 # otherwise swallow GET /models/{id}/profiles (it answered 404 "model
 # '<id>/profiles' not found").

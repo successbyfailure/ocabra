@@ -208,6 +208,11 @@ class ServerConfigPatch(BaseModel):
         alias="realtimeThinkingPhraseIntervalS",
         description="Seconds between one thinking phrase and the next.",
     )
+    realtime_default_tts_cache: bool | None = Field(
+        default=None,
+        alias="realtimeTtsCache",
+        description="Realtime sessions cache and reuse the audio of short sentences.",
+    )
     realtime_answer_cue: str | None = Field(
         default=None,
         alias="realtimeAnswerCue",
@@ -437,6 +442,7 @@ def _build_config_response(request: Request) -> dict[str, Any]:
         "realtimeThinkingPhrases": list(settings.realtime_thinking_phrases),
         "realtimeThinkingPhraseIntervalS": settings.realtime_thinking_phrase_interval_s,
         "realtimeAnswerCue": settings.realtime_answer_cue,
+        "realtimeTtsCache": settings.realtime_default_tts_cache,
         "realtimeThinkingSound": settings.realtime_thinking_sound,
         "federationEnabled": settings.federation_enabled,
         "federationNodeName": settings.federation_node_name,
@@ -823,6 +829,9 @@ async def patch_config(
             )
         settings.realtime_thinking_phrase_interval_s = interval
         await _persist("realtime_thinking_phrase_interval_s", interval)
+    if "realtime_default_tts_cache" in payload:
+        settings.realtime_default_tts_cache = bool(payload["realtime_default_tts_cache"])
+        await _persist("realtime_default_tts_cache", settings.realtime_default_tts_cache)
     if "realtime_answer_cue" in payload:
         value = str(payload["realtime_answer_cue"] or "none").strip().lower()
         if value not in ("chime", "none"):

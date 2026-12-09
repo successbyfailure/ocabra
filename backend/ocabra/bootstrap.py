@@ -620,6 +620,10 @@ async def _startup(app: FastAPI, teardown: _Teardown) -> None:
     )
     # Stats tables: prune old rows once their retention passes (stats/retention.py).
     # Off by default (settings.stats_retention_enabled); see that module.
+    from ocabra.core.tts_cache import tts_cache_loop as _tts_cache_loop
+
+    teardown.loop("tts-cache-loop", _tts_cache_loop)
+
     from ocabra.stats.retention import retention_loop as _stats_retention_loop
 
     teardown.loop(

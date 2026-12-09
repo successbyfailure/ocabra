@@ -563,6 +563,10 @@ class RealtimeSession:
         )
         self.thinking_sound: str = _thinking_sound(settings.realtime_thinking_sound)
         self.answer_cue: str = _answer_cue(settings.realtime_answer_cue)
+        # Reuse cached audio of sentences already said and keep the short
+        # ones (oCabra extension ``tts_cache``; core/tts_cache.py).
+        self.tts_cache: bool = bool(settings.realtime_default_tts_cache)
+        self._tts_cache_max_words = int(settings.realtime_tts_cache_max_words)
         # Synthesized filler phrases, keyed by what changes their sound.
         self._filler_cache: dict[tuple, bytes] = {}
         # One sender of response audio at a time: a filler and the first
@@ -1438,6 +1442,8 @@ class RealtimeSession:
             self.thinking_sound = _thinking_sound(session_cfg["thinking_sound"])
         if "answer_cue" in session_cfg:
             self.answer_cue = _answer_cue(session_cfg["answer_cue"])
+        if "tts_cache" in session_cfg:
+            self.tts_cache = bool(session_cfg["tts_cache"])
         if self._tts_ready.is_set() and any(
             key in session_cfg
             for key in (
@@ -3214,10 +3220,26 @@ class RealtimeSession:
                 "speed": 1.0,
             }
 
-            async with httpx.AsyncClient(timeout=120.0) as client:
-                resp = await client.post(url, json=payload)
-                resp.raise_for_status()
-                audio_bytes = resp.content
+            # Shared TTS cache (core/tts_cache.py): with ``tts_cache`` the
+            # session reuses phrases it already said and keeps its short ones.
+            from ocabra.core.tts_cache import get_tts_cache
+
+            tts_cache = get_tts_cache()
+            key = self._tts_cache_key(text)
+            cached = await tts_cache.get(key) if self.tts_cache else None
+            if cached is not None:
+                audio_bytes = cached[0]
+            else:
+                async with httpx.AsyncClient(timeout=120.0) as client:
+                    resp = await client.post(url, json=payload)
+                    resp.raise_for_status()
+                    audio_bytes = resp.content
+                if (
+                    self.tts_cache
+                    and audio_bytes
+                    and len(text.split()) <= self._tts_cache_max_words
+                ):
+                    await tts_cache.put(key, audio_bytes, "audio/wav")
 
             if not audio_bytes:
                 return
@@ -3257,6 +3279,14 @@ class RealtimeSession:
             )
 
     # ── Message helpers ─────────────────────────────────────────────────
+
+    def _tts_cache_key(self, text: str) -> str:
+        """Shared TTS cache key of a sentence in this session's voice (WAV)."""
+        from ocabra.core.tts_cache import cache_key
+
+        return cache_key(
+            kind="realtime-wav", model=self.tts_model_id, voice=self.voice, text=text.strip()
+        )
 
     def _encode_tts_audio(self, audio_bytes: bytes) -> tuple[bytes, float | None]:
         """TTS output (WAV, or raw PCM at the default rate) in the session's
@@ -3314,22 +3344,34 @@ class RealtimeSession:
         )
         if key in self._filler_cache:
             return self._filler_cache[key]
-        if not self.tts_model_id or not self._tts_ready.is_set():
-            return None
-        worker = self._worker_pool.get_worker(self.tts_model_id)
-        if not worker:
-            return None
-        try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                resp = await client.post(
-                    f"http://127.0.0.1:{worker.port}/synthesize",
-                    json={"input": phrase, "voice": self.voice, "response_format": "wav"},
-                )
-                resp.raise_for_status()
-        except Exception as exc:  # noqa: BLE001 - a missing phrase is only silence
-            logger.info("realtime_filler_synth_failed", error=str(exc)[:200])
-            return None
-        audio, _ = self._encode_tts_audio(resp.content)
+        from ocabra.core.tts_cache import get_tts_cache
+
+        # Waiting phrases are configuration, not conversation: kept in the
+        # shared TTS cache so every session (and a restart) has them ready.
+        shared = get_tts_cache()
+        shared_key = self._tts_cache_key(phrase)
+        cached = await shared.get(shared_key)
+        if cached is not None:
+            wav = cached[0]
+        else:
+            if not self.tts_model_id or not self._tts_ready.is_set():
+                return None
+            worker = self._worker_pool.get_worker(self.tts_model_id)
+            if not worker:
+                return None
+            try:
+                async with httpx.AsyncClient(timeout=20.0) as client:
+                    resp = await client.post(
+                        f"http://127.0.0.1:{worker.port}/synthesize",
+                        json={"input": phrase, "voice": self.voice, "response_format": "wav"},
+                    )
+                    resp.raise_for_status()
+            except Exception as exc:  # noqa: BLE001 - a missing phrase is only silence
+                logger.info("realtime_filler_synth_failed", error=str(exc)[:200])
+                return None
+            wav = resp.content
+            await shared.put(shared_key, wav, "audio/wav")
+        audio, _ = self._encode_tts_audio(wav)
         self._filler_cache[key] = audio
         return audio
 
@@ -3590,6 +3632,7 @@ class RealtimeSession:
             "thinking_phrase_interval_s": self.thinking_phrase_interval_s,
             "thinking_sound": self.thinking_sound,
             "answer_cue": self.answer_cue,
+            "tts_cache": self.tts_cache,
             "input_audio_routing": self._input_audio_routing,
             "transcribe_user_audio": self._transcribe_user_audio,
         }

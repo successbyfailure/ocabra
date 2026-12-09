@@ -410,9 +410,7 @@ async def transcriptions(
                             if vad_filter is not None:
                                 form_data["vad_filter"] = vad_filter
                             if condition_on_previous_text is not None:
-                                form_data["condition_on_previous_text"] = (
-                                    condition_on_previous_text
-                                )
+                                form_data["condition_on_previous_text"] = condition_on_previous_text
 
                         resp = await client.post(
                             url,
@@ -713,6 +711,10 @@ _SPEECH_DESCRIPTOR = RequestDescriptor(
 )
 
 
+# Largest synthesis kept by ``cache: true`` (a phrase, not an audiobook).
+_TTS_CACHE_MAX_BYTES = 8 * 1024 * 1024
+
+
 @router.post("/audio/speech", summary="Generate speech", responses=NON_STREAMING_LOAD_RESPONSE_DOC)
 async def speech(
     request: Request,
@@ -730,6 +732,13 @@ async def speech(
       - wav               : streaming RIFF header + raw PCM frames.
       - pcm               : raw PCM16LE frames, no header.
     Supported voices: alloy, echo, fable, onyx, nova, shimmer (mapped per model).
+
+    oCabra extension ``cache`` (bool, default false): keep this synthesis and
+    answer identical requests (same model, voice, text, format and engine
+    parameters) from the cache, header ``X-Ocabra-Tts-Cache: hit|miss``. For
+    phrases a client says often. Normal privacy mode: memory and disk, each
+    entry dropped ``tts_cache_ttl_hours`` after its last use; ``zero_data``:
+    memory only.
 
     If ``model`` is one of OpenAI's official TTS names (``tts-1``,
     ``tts-1-hd``, ``gpt-4o-mini-tts``) and an admin has pinned that exact
@@ -760,6 +769,9 @@ async def speech(
             code="invalid_input",
         )
     body["input"] = raw_input
+    # oCabra extension: keep this synthesis to serve identical requests at
+    # once (core/tts_cache.py). Never forwarded to the worker.
+    use_cache = bool(body.pop("cache", False))
     # Validate before any federation proxy or model load: a bad ``speed`` is
     # the client's mistake and must not cost a cold start (it was a 500).
     _parse_float_param(body.get("speed"), "speed", 1.0)
@@ -891,6 +903,18 @@ async def speech(
         )
         tts_headers["Content-Disposition"] = f'attachment; filename="speech.{response_format}"'
 
+        from ocabra.core.tts_cache import cache_key, get_tts_cache
+
+        tts_cache = get_tts_cache()
+        key = cache_key(kind="speech", model=profile.profile_id, payload=payload)
+        if use_cache:
+            cached = await tts_cache.get(key)
+            if cached is not None:
+                audio, cached_type = cached
+                tts_headers["X-Ocabra-Tts-Cache"] = "hit"
+                return Response(content=audio, media_type=cached_type, headers=tts_headers)
+            tts_headers["X-Ocabra-Tts-Cache"] = "miss"
+
         if not stream_safe:
             # Non-streaming (WAV): fetch full response so errors propagate correctly
             async with httpx.AsyncClient(timeout=300.0) as client:
@@ -905,6 +929,8 @@ async def speech(
                         "invalid_request_error" if resp.status_code < 500 else "server_error",
                         status_code=resp.status_code,
                     )
+                if use_cache:
+                    await tts_cache.put(key, resp.content, content_type)
                 return StreamingResponse(
                     iter([resp.content]),
                     media_type=content_type,
@@ -938,13 +964,26 @@ async def speech(
             )
 
         async def _stream_audio():
+            collected: list[bytes] | None = [] if use_cache else None
+            size = 0
+            complete = False
             try:
                 async for chunk in resp.aiter_bytes():
                     if chunk:
+                        if collected is not None:
+                            size += len(chunk)
+                            if size <= _TTS_CACHE_MAX_BYTES:
+                                collected.append(chunk)
+                            else:
+                                collected = None  # too long to be a phrase worth caching
                         yield chunk
+                complete = True
             finally:
                 await resp.aclose()
                 await client.aclose()
+                # Only a whole, finished synthesis is kept.
+                if complete and collected:
+                    await tts_cache.put(key, b"".join(collected), content_type)
 
         return StreamingResponse(
             _stream_audio(),
