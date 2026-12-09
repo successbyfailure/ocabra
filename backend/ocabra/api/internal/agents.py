@@ -66,6 +66,7 @@ def _serialize(row: Agent) -> AgentOut:
         tool_timeout_seconds=row.tool_timeout_seconds,
         require_approval=row.require_approval,
         request_defaults=row.request_defaults,
+        subagent_reasoning=getattr(row, "subagent_reasoning", None) or "inherit",
         subagent_slugs=list(row.subagent_slugs or []),
         group_id=row.group_id,
         mcp_servers=links,
@@ -251,6 +252,7 @@ async def create_agent(
             tool_timeout_seconds=body.tool_timeout_seconds,
             require_approval=body.require_approval,
             request_defaults=body.request_defaults,
+            subagent_reasoning=body.subagent_reasoning,
             subagent_slugs=subagent_slugs,
             group_id=body.group_id,
             created_by=_uuid.UUID(user.user_id) if user.user_id else None,
@@ -350,6 +352,7 @@ async def update_agent(
             "tool_timeout_seconds",
             "require_approval",
             "request_defaults",
+            "subagent_reasoning",
         ):
             if field_name in patch:
                 setattr(row, field_name, patch[field_name])

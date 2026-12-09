@@ -62,6 +62,12 @@ class Agent(Base):
     require_approval: Mapped[str] = mapped_column(String(16), nullable=False, default="never")
 
     request_defaults: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # When run as another agent's subagent: "inherit" = think at the level of
+    # the agent that delegates (if it has one), "own" = its own
+    # request_defaults.reasoning_effort / its model's default.
+    subagent_reasoning: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="inherit", server_default="inherit"
+    )
     subagent_slugs: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
 
     group_id: Mapped[uuid.UUID | None] = mapped_column(

@@ -319,6 +319,8 @@ def build_subagent_runner(
         agent_chain: tuple[UUID, ...],
         per_request_headers: dict[str, str] | None,
         per_request_allowed_tools: list[str] | None,
+        *,
+        parent_reasoning: dict[str, Any] | None = None,
     ) -> AgentExecutorResult:
         del user_ctx  # the outer request user is the authority for resolution
         from ocabra.database import AsyncSessionLocal
@@ -348,10 +350,18 @@ def build_subagent_runner(
         context = str(args.get("context") or "").strip()
         if context:
             messages[0]["content"] = f"{messages[0]['content']}\n\nContext:\n{context}"
+        # ``subagent_reasoning``: "inherit" thinks at the level of the agent
+        # that delegates (when it has one; else the child's own), "own" uses
+        # the child's request_defaults / its model's default. Until 0.192 a
+        # child always started from its own, so a voice turn at ``low`` could
+        # delegate to a child thinking at the global ``medium``.
+        options: dict[str, Any] = {}
+        if getattr(child, "subagent_reasoning", "inherit") != "own" and parent_reasoning:
+            options = dict(parent_reasoning)
         return await executor.run(
             child,
             messages,
-            {},
+            options,
             user,
             invoker,
             per_request_headers=per_request_headers,

@@ -380,6 +380,17 @@ y un estado 4xx/5xx representativo en error.
 Los sonidos de espera (`thinking_audio`: frases, música, señal de respuesta)
 y el calentamiento de TTS/STT al abrir la sesión no se registran.
 
+#### Razonamiento de agentes y subagentes
+
+`reasoning_effort`/`reasoning_budget` de un paso: el cuerpo de la petición,
+luego `request_defaults` del agente, del router y del perfil (con `enforce`
+del perfil por encima de todo) y por último el por defecto del modelo. Un
+subagente recibe del padre su nivel en vigor (`parent_reasoning` del
+`subagent_runner`) y lo usa si su `subagent_reasoning` es `inherit` (por
+defecto); con `own` arranca de sus propios `request_defaults`. En Realtime la
+sesión arranca con el `reasoning_effort` del agente si lo tiene, y si no con
+`realtime_default_reasoning_effort`.
+
 #### Estadísticas de agentes
 
 Una petición a `agent/<slug>` deja una fila raíz (la del middleware, con

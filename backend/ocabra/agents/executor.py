@@ -179,6 +179,16 @@ async def _cancel_and_drain(task: asyncio.Future[Any]) -> None:
         task.exception()
 
 
+# What a subagent with ``subagent_reasoning="inherit"`` takes from the agent
+# that delegates to it: the reasoning level in force in that request (the
+# caller's value, else the parent agent's request_defaults).
+REASONING_KEYS = ("reasoning_effort", "reasoning_budget")
+
+
+def _reasoning_options(options: dict[str, Any]) -> dict[str, Any]:
+    return {k: options[k] for k in REASONING_KEYS if options.get(k) is not None}
+
+
 def _trim_subagent_output(text: str, max_bytes: int) -> str:
     """Bound a subagent answer to *max_bytes* UTF-8 bytes, with a visible marker.
 
@@ -786,6 +796,7 @@ class AgentExecutor:
         user_ctx: UserContext,
         agent_chain: tuple[uuid.UUID, ...],
         per_request_allowed_tools: list[str] | None,
+        parent_reasoning: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], ToolCallRecord]:
         """Execute one tool_call and return ``(message, record)``.
 
@@ -1010,6 +1021,7 @@ class AgentExecutor:
                             agent_chain,
                             per_request_headers,
                             per_request_allowed_tools,
+                            parent_reasoning=parent_reasoning or {},
                         ),
                         timeout=self._subagent_timeout_s,
                     )
@@ -1294,6 +1306,7 @@ class AgentExecutor:
                 user_ctx=user_ctx,
                 agent_chain=setup.agent_chain,
                 per_request_allowed_tools=per_request_allowed_tools,
+                parent_reasoning=_reasoning_options(setup.merged_options),
             )
             for tc in outcome.tool_calls
         ]

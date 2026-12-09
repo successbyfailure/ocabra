@@ -55,6 +55,8 @@ function toAgent(raw: unknown): Agent {
     requestDefaults: isRecord(d.request_defaults ?? d.requestDefaults)
       ? ((d.request_defaults ?? d.requestDefaults) as Record<string, unknown>)
       : null,
+    subagentReasoning:
+      (d.subagent_reasoning ?? d.subagentReasoning) === "own" ? "own" : "inherit",
     subagentSlugs: Array.isArray(d.subagent_slugs ?? d.subagentSlugs)
       ? ((d.subagent_slugs ?? d.subagentSlugs) as unknown[]).map(String)
       : [],
@@ -80,6 +82,7 @@ function serializeAgent(data: AgentCreate | AgentUpdate): Record<string, unknown
   if (data.toolTimeoutSeconds !== undefined) out.tool_timeout_seconds = data.toolTimeoutSeconds
   if (data.requireApproval !== undefined) out.require_approval = data.requireApproval
   if (data.requestDefaults !== undefined) out.request_defaults = data.requestDefaults
+  if (data.subagentReasoning !== undefined) out.subagent_reasoning = data.subagentReasoning
   if (data.subagentSlugs !== undefined) out.subagent_slugs = data.subagentSlugs
   if (data.groupId !== undefined) out.group_id = data.groupId
   if (data.mcpServers !== undefined) {

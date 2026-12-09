@@ -86,6 +86,7 @@ export interface Agent {
   toolTimeoutSeconds: number
   requireApproval: AgentRequireApproval
   requestDefaults: Record<string, unknown> | null
+  subagentReasoning?: AgentSubagentReasoning
   subagentSlugs: string[]
   groupId: string | null
   // El backend (AgentOut) no devuelve group_name; se resuelve en la UI.
@@ -95,6 +96,9 @@ export interface Agent {
   createdAt: string
   updatedAt: string
 }
+
+/** Como subagente: "inherit" piensa al nivel del agente que lo llama, "own" al suyo. */
+export type AgentSubagentReasoning = "inherit" | "own"
 
 export interface AgentCreate {
   slug: string
@@ -108,6 +112,7 @@ export interface AgentCreate {
   toolTimeoutSeconds: number
   requireApproval: AgentRequireApproval
   requestDefaults?: Record<string, unknown> | null
+  subagentReasoning?: AgentSubagentReasoning
   subagentSlugs?: string[]
   groupId?: string | null
   mcpServers: AgentMCPBinding[]

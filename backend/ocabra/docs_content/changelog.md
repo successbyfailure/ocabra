@@ -16,6 +16,26 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.192.0 — 2026-12-09
+
+- **Agentes: nivel de razonamiento propio, también en voz.** El
+  `reasoning_effort` de los `request_defaults` de un agente ya se aplicaba en
+  chat, pero en Realtime lo pisaba siempre el `low` de voz. Ahora una sesión
+  `agent/<slug>` arranca con el nivel del agente si lo tiene (sigue ganando lo
+  que mandes en `session.update` o `response.create`).
+- **Subagentes: heredan el nivel del que delega.** Antes un subagente
+  arrancaba sin el nivel de la petición y pensaba al por defecto de su modelo
+  (p. ej. `medium` aunque la conversación de voz fuese `low`). Ahora, por
+  defecto, piensa al nivel en vigor del agente que le delega; el campo nuevo
+  del agente `subagent_reasoning` (`inherit`/`own`) permite que use el suyo.
+- **Routers con dos sesiones de voz a la vez: ya no fallan con «need … MB».**
+  Si una sesión Realtime tenía cargado el destino del router
+  (`recomendado-sota`), la segunda sesión intentaba cargar otro modelo en la
+  misma tarjeta, que no cabía, y el turno fallaba tras ~25 s con
+  `GPU 1: need 23448 MB, only 539 MB available after eviction`. Ahora
+  comparte el modelo ya cargado cuando la carga en frío tendría que usar esa
+  misma tarjeta.
+
 ## 0.191.0 — 2026-12-09
 
 - **Palabras de activación: reentrenar con vuestras grabaciones es mucho más

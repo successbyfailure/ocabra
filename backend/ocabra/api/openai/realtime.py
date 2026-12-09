@@ -310,6 +310,7 @@ async def build_realtime_agent(websocket: WebSocket, model: str, user: UserConte
         ):
             yield piece
 
+    agent_stream.request_defaults = dict(agent.request_defaults or {})  # type: ignore[attr-defined]
     return (agent.profile_id or agent.base_model_id), agent_stream
 
 
@@ -497,6 +498,7 @@ async def realtime_ws(
         router_resolver=router_resolver,
         agent_model=agent_model,
         agent_stream=agent_stream,
+        agent_request_defaults=getattr(agent_stream, "request_defaults", None),
     )
     # Bloque 20 — wire the SessionRegistry so the scheduler and router know
     # this session is holding its workers. Missing registry means the app

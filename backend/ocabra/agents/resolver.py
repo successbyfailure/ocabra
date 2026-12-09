@@ -58,6 +58,7 @@ class AgentSpec:
     require_approval: str
     request_defaults: dict[str, Any] | None
     group_id: UUID | None
+    subagent_reasoning: str = "inherit"
     subagent_slugs: list[str] = field(default_factory=list)
     subagent_names: dict[str, str] = field(default_factory=dict)
     subagent_descriptions: dict[str, str | None] = field(default_factory=dict)
@@ -162,6 +163,7 @@ async def resolve_agent(
         require_approval=row.require_approval,
         request_defaults=row.request_defaults,
         group_id=row.group_id,
+        subagent_reasoning=getattr(row, "subagent_reasoning", None) or "inherit",
         bindings=bindings,
     )
 
@@ -169,20 +171,20 @@ async def resolve_agent(
         wanted_slugs = [child_slug for child_slug in row.subagent_slugs if child_slug != row.slug]
         if wanted_slugs:
             child_rows = (
-                (
-                    await db_session.execute(
-                        sa.select(Agent.slug, Agent.display_name, Agent.description, Agent.group_id)
-                        .where(Agent.slug.in_(wanted_slugs))
-                    )
+                await db_session.execute(
+                    sa.select(
+                        Agent.slug, Agent.display_name, Agent.description, Agent.group_id
+                    ).where(Agent.slug.in_(wanted_slugs))
                 )
-                .all()
-            )
+            ).all()
             visible: dict[str, tuple[str, str | None]] = {}
             for child_slug, display_name, description, group_id in child_rows:
                 if user is not None and not _is_accessible(group_id, user):
                     continue
                 visible[str(child_slug)] = (str(display_name), description)
-            spec.subagent_slugs = [child_slug for child_slug in wanted_slugs if child_slug in visible]
+            spec.subagent_slugs = [
+                child_slug for child_slug in wanted_slugs if child_slug in visible
+            ]
             spec.subagent_names = {
                 child_slug: visible[child_slug][0] for child_slug in spec.subagent_slugs
             }
@@ -191,6 +193,8 @@ async def resolve_agent(
             }
 
     return spec
+
+
 # without pulling in :class:`AgentMCPServer`.
 __all__ = [
     "AGENT_PREFIX",

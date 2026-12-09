@@ -24,6 +24,7 @@ import type {
   AgentCreate,
   AgentMCPBinding,
   AgentRequireApproval,
+  AgentSubagentReasoning,
   AgentToolChoice,
   MCPServer,
 } from "@/types/agents"
@@ -73,6 +74,8 @@ function AgentFormModal({ open, onClose, initial, models, servers, groups, agent
   const [bindings, setBindings] = useState<AgentMCPBinding[]>([])
   const [defaultMaxTokens, setDefaultMaxTokens] = useState<string>("")
   const [defaultTemperature, setDefaultTemperature] = useState<string>("")
+  const [defaultReasoning, setDefaultReasoning] = useState<string>("")
+  const [subagentReasoning, setSubagentReasoning] = useState<AgentSubagentReasoning>("inherit")
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
 
@@ -99,6 +102,8 @@ function AgentFormModal({ open, onClose, initial, models, servers, groups, agent
       setDefaultTemperature(
         typeof rd.temperature === "number" ? String(rd.temperature) : "",
       )
+      setDefaultReasoning(typeof rd.reasoning_effort === "string" ? rd.reasoning_effort : "")
+      setSubagentReasoning(initial.subagentReasoning ?? "inherit")
     } else {
       setSlug("")
       setDisplayName("")
@@ -115,6 +120,8 @@ function AgentFormModal({ open, onClose, initial, models, servers, groups, agent
       setBindings([])
       setDefaultMaxTokens("")
       setDefaultTemperature("")
+      setDefaultReasoning("")
+      setSubagentReasoning("inherit")
     }
     setErr(null)
   }, [open, initial])
@@ -205,8 +212,14 @@ function AgentFormModal({ open, onClose, initial, models, servers, groups, agent
     }
 
     // Build request_defaults from the optional inputs. Only set keys that
-    // the user filled in; empty strings mean "no override".
-    const rd: Record<string, unknown> = {}
+    // the user filled in; empty strings mean "no override". Keys this form
+    // does not show (set through the API) are kept: until 0.192 saving here
+    // silently dropped them.
+    const rd: Record<string, unknown> = { ...(initial?.requestDefaults ?? {}) }
+    delete rd.max_tokens
+    delete rd.temperature
+    delete rd.reasoning_effort
+    if (defaultReasoning !== "") rd.reasoning_effort = defaultReasoning
     if (defaultMaxTokens.trim() !== "") {
       const n = Number(defaultMaxTokens)
       if (!Number.isFinite(n) || n < 1) {
@@ -236,6 +249,7 @@ function AgentFormModal({ open, onClose, initial, models, servers, groups, agent
       toolTimeoutSeconds: toolTimeout,
       requireApproval,
       requestDefaults: Object.keys(rd).length > 0 ? rd : null,
+      subagentReasoning,
       subagentSlugs,
       groupId: groupId || null,
       mcpServers: bindings,
@@ -567,6 +581,51 @@ function AgentFormModal({ open, onClose, initial, models, servers, groups, agent
                     onChange={(e) => setDefaultTemperature(e.target.value)}
                     className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-mono"
                   />
+                </div>
+                <div>
+                  <label
+                    className="mb-1 block text-xs text-muted-foreground"
+                    htmlFor="agent-default-reasoning"
+                  >
+                    Razonamiento (reasoning_effort)
+                  </label>
+                  <select
+                    id="agent-default-reasoning"
+                    value={defaultReasoning}
+                    onChange={(e) => setDefaultReasoning(e.target.value)}
+                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                  >
+                    <option value="">El del modelo</option>
+                    <option value="off">Sin razonar</option>
+                    <option value="low">Bajo</option>
+                    <option value="medium">Medio</option>
+                    <option value="high">Alto</option>
+                  </select>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    También en Realtime, salvo que el cliente pida otro.
+                  </p>
+                </div>
+                <div>
+                  <label
+                    className="mb-1 block text-xs text-muted-foreground"
+                    htmlFor="agent-subagent-reasoning"
+                  >
+                    Cuando lo llama otro agente
+                  </label>
+                  <select
+                    id="agent-subagent-reasoning"
+                    value={subagentReasoning}
+                    onChange={(e) =>
+                      setSubagentReasoning(e.target.value as AgentSubagentReasoning)
+                    }
+                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                  >
+                    <option value="inherit">Hereda el razonamiento del que lo llama</option>
+                    <option value="own">Usa su propio razonamiento</option>
+                  </select>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Heredar: si el agente que delega piensa en bajo (p. ej. en voz), este también.
+                  </p>
                 </div>
               </div>
             </div>

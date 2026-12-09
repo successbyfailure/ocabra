@@ -230,6 +230,9 @@ class RouterResolver:
         resolved: list[tuple[ModelProfile, object, object]] = []  # (target, runtime_plan, state)
         # First loaded target skipped only because a realtime session holds it.
         vetoed_loaded: ResolvedTarget | None = None
+        # GPUs of the loaded targets vetoed that way: a session's worker
+        # cannot be evicted, so a cold load needing those cards cannot fit.
+        vetoed_gpus: set[int] = set()
 
         for target_id in target_ids:
             if target_id in visited:
@@ -317,6 +320,7 @@ class RouterResolver:
                     )
                 ):
                     audit.append(CandidateAudit(target_id, "session_veto"))
+                    vetoed_gpus.update(int(g) for g in (getattr(state, "current_gpu", None) or []))
                     if vetoed_loaded is None:
                         vetoed_loaded = ResolvedTarget(
                             target_profile_id=target.profile_id,
@@ -382,6 +386,22 @@ class RouterResolver:
             if self._service_blocks(state):
                 audit.append(CandidateAudit(target.profile_id, "gpu_reserved_by_service"))
                 continue
+
+            # 3b) A warm target was skipped because a realtime session holds
+            # it, and this cold one would load on the same card: that worker
+            # cannot be evicted, so the load has nowhere to go and only
+            # fails after waiting. 2026-12-09: two voice sessions on
+            # recomendado-sota; the second one's agent skipped the warm
+            # ornith (held by the first) and tried qwen3.8:27b on GPU 1,
+            # «need 23448 MB, only 539 MB available after eviction», twice,
+            # ~25 s each. Sharing the warm worker answers.
+            if vetoed_loaded is not None and vetoed_gpus:
+                preferred = getattr(runtime_plan, "preferred_gpu", None)
+                if preferred is None:
+                    preferred = getattr(state, "preferred_gpu", None)
+                if preferred is None or int(preferred) in vetoed_gpus:
+                    audit.append(CandidateAudit(target.profile_id, "gpu_held_by_session"))
+                    continue
 
             # 3) Unloaded / configured / error. Only accept if loading here
             # won't force pressure-eviction over a *busy* neighbour. If some

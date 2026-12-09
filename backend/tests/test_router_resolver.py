@@ -270,6 +270,65 @@ class TestSessionVeto:
         assert result.reason == "loadable_no_disruption"
 
     @pytest.mark.asyncio
+    async def test_cold_load_on_the_card_of_a_session_held_worker_shares_it(self):
+        """2026-12-09: two voice sessions on recomendado-sota. The second
+        one's agent skipped the warm ornith (held by the first session) and
+        tried qwen3.8:27b on the same GPU 1, which cannot fit because a
+        session's worker is not evictable: two 409s after ~25 s each."""
+        router = _FakeProfile("g", "vllm/base", routing_targets=["t1", "t2"])
+        t1 = _FakeProfile("t1", "vllm/ornith")
+        t2 = _FakeProfile("t2", "vllm/qwen")
+        registry_mock = MagicMock()
+        registry_mock.has_active_session_holding = lambda k, *, exclude_session_id=None: (
+            k == "vllm/ornith"
+        )
+        held = _FakeState(_Status.LOADED)
+        held.current_gpu = [1]
+        cold = _FakeState(_Status.UNLOADED)
+        cold.preferred_gpu = 1
+        resolver, _, _ = _make_resolver(
+            router,
+            t1,
+            t2,
+            states={"vllm/ornith": held, "vllm/qwen": cold},
+            busy=set(),  # the other session is between turns
+            session_registry=registry_mock,
+        )
+        result = await resolver.pick(router)
+
+        assert result.target_profile_id == "t1"
+        assert result.reason == "shared_with_session"
+        assert ("t2", "gpu_held_by_session") in [
+            (a.target_profile_id, a.outcome) for a in result.considered
+        ]
+
+    @pytest.mark.asyncio
+    async def test_cold_load_on_another_card_still_beats_sharing(self):
+        router = _FakeProfile("g", "vllm/base", routing_targets=["t1", "t2"])
+        t1 = _FakeProfile("t1", "vllm/ornith")
+        t2 = _FakeProfile("t2", "vllm/qwen")
+        registry_mock = MagicMock()
+        registry_mock.has_active_session_holding = lambda k, *, exclude_session_id=None: (
+            k == "vllm/ornith"
+        )
+        held = _FakeState(_Status.LOADED)
+        held.current_gpu = [1]
+        cold = _FakeState(_Status.UNLOADED)
+        cold.preferred_gpu = 0
+        resolver, _, _ = _make_resolver(
+            router,
+            t1,
+            t2,
+            states={"vllm/ornith": held, "vllm/qwen": cold},
+            busy=set(),
+            session_registry=registry_mock,
+        )
+        result = await resolver.pick(router)
+
+        assert result.target_profile_id == "t2"
+        assert result.reason == "loadable_no_disruption"
+
+    @pytest.mark.asyncio
     async def test_session_does_not_veto_the_target_it_already_holds(self):
         """Una sesion que vuelve a resolver su propio router no puede vetarse a
         si misma. Antes del 2026-10-30 su propia reserva sobre el worker que

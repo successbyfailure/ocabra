@@ -628,7 +628,7 @@ async def test_subagent_timeout_returns_tool_error():
     agent = _agent(subagent_slugs=["child-bot"])
     worker = _delegating_worker()
 
-    async def hanging_runner(*_args):
+    async def hanging_runner(*_args, **_kwargs):
         await asyncio.sleep(3600)
 
     executor = AgentExecutor(

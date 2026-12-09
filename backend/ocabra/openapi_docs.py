@@ -266,6 +266,7 @@ Los modelos con id `agent/<slug>` ejecutan un bucle de herramientas en el servid
 - **Tus funciones** (`tools` de la petición) se te devuelven con su nombre y `finish_reason: "tool_calls"`, como con cualquier modelo; las devuelves en mensajes `role: "tool"`.
 - **Las herramientas internas** del agente no salen en el stream estándar. Para ver su progreso como eventos SSE de oCabra (`event: ocabra.tool_started` / `ocabra.tool_result`, y sus `tool_calls` en el delta), envía `X-Ocabra-Stream-Events: true`; sin esa cabecera el stream es **OpenAI-estándar**.
 - Un error del backend a mitad de un stream llega como chunk `{"error": {...}}` seguido de `[DONE]`.
+- **Nivel de razonamiento:** el `reasoning_effort` de tu petición gana; si no mandas ninguno, el del agente (sus `request_defaults`) y luego el del modelo. Un **subagente** piensa por defecto al nivel del agente que le delega (`subagent_reasoning: "inherit"`), o al suyo propio si se configuró con `"own"`. En Realtime, un agente con nivel propio lo usa en vez del `low` de voz, salvo que el cliente pida otro.
 
 ## Realtime (voz)
 

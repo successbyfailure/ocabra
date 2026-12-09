@@ -74,7 +74,8 @@ def _agent(**kw: Any) -> AgentSpec:
         max_tool_hops=kw.get("max_hops", 4),
         tool_timeout_seconds=30,
         require_approval=kw.get("require_approval", "never"),
-        request_defaults=None,
+        request_defaults=kw.get("request_defaults"),
+        subagent_reasoning=kw.get("subagent_reasoning", "inherit"),
         subagent_slugs=kw.get("subagents", []),
         subagent_names={s: s for s in kw.get("subagents", [])},
         subagent_descriptions={s: None for s in kw.get("subagents", [])},
@@ -411,6 +412,83 @@ async def test_subagent_runner_refuses_child_that_requires_approval(monkeypatch)
     build.assert_not_called()
 
 
+# ── Razonamiento de los subagentes ────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_parent_passes_its_reasoning_level_to_the_subagent_runner():
+    worker = FakeWorker(
+        [
+            _assistant_response(
+                tool_calls=[
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {
+                            "name": "delegate_child",
+                            "arguments": json.dumps({"task": "t"}),
+                        },
+                    }
+                ],
+                finish="tool_calls",
+            ),
+            _assistant_response(content="vale"),
+        ]
+    )
+    runner = AsyncMock(
+        return_value=AgentExecutorResult(
+            openai_response=_assistant_response(content="hecho"), hops_used=0
+        )
+    )
+    executor = AgentExecutor(_registry(), subagent_runner=runner)
+    parent = _agent(subagents=["child"], request_defaults={"reasoning_effort": "high"})
+    # The request's level wins over the parent's own (high).
+    await executor.run(
+        parent, [{"role": "user", "content": "x"}], {"reasoning_effort": "low"}, _user(), worker
+    )
+    assert runner.await_args.kwargs["parent_reasoning"] == {"reasoning_effort": "low"}
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [("inherit", {"reasoning_effort": "low"}), ("own", {})],
+)
+@pytest.mark.asyncio
+async def test_subagent_inherits_or_keeps_its_own_level(monkeypatch, mode, expected):
+    from ocabra.agents import chat_glue
+
+    child = _agent(
+        slug="child", subagent_reasoning=mode, request_defaults={"reasoning_effort": "high"}
+    )
+
+    class _Session:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *a):
+            return False
+
+    monkeypatch.setattr("ocabra.database.AsyncSessionLocal", lambda: _Session())
+    monkeypatch.setattr(chat_glue, "resolve_agent", AsyncMock(return_value=child))
+    monkeypatch.setattr(chat_glue, "build_invoker_for_agent", AsyncMock())
+    executor = AgentExecutor(_registry())
+    executor.run = AsyncMock(return_value="ok")
+    runner = chat_glue.build_subagent_runner(
+        executor, model_manager=None, profile_registry=None, user=_user(), worker_pool=None
+    )
+    await runner(
+        "child",
+        {"task": "t"},
+        _user(),
+        (),
+        None,
+        None,
+        parent_reasoning={"reasoning_effort": "low"},
+    )
+    # positional: (child, messages, request_options, user, invoker)
+    assert executor.run.await_args.args[2] == expected
+
+
 # ── Trazas ────────────────────────────────────────────────────
 
 
@@ -669,7 +747,7 @@ async def test_the_parent_lets_go_of_its_model_while_a_subagent_runs():
         ]
     )
 
-    async def runner(*args):
+    async def runner(*args, **kwargs):
         held.append(lease_state["held"])
         return AgentExecutorResult(openai_response=_assistant_response(content="hijo"), hops_used=0)
 

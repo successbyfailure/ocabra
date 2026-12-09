@@ -225,3 +225,28 @@ async def test_cached_audio_is_not_reused_at_another_speed(monkeypatch, tmp_path
     assert await session._filler_audio("Ya va.", 1.0)  # noqa: SLF001
     assert await session._filler_audio("Ya va.", 1.2)  # noqa: SLF001
     assert _FakeClient.calls.count("Ya va.") == 2
+
+
+def test_realtime_agent_thinks_at_its_own_level_unless_the_client_sets_one(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from ocabra.core.realtime_session import RealtimeSession
+
+    monkeypatch.setattr(settings, "realtime_default_reasoning_effort", "low")
+    ws = MagicMock()
+    ws.send_text = AsyncMock()
+
+    def make(defaults):
+        return RealtimeSession(
+            ws=ws,
+            model_id="llama_cpp/x",
+            worker_pool=MagicMock(),
+            model_manager=MagicMock(),
+            agent_model="agent/a",
+            agent_stream=MagicMock(),
+            agent_request_defaults=defaults,
+        )
+
+    assert make({"reasoning_effort": "medium"}).reasoning_effort == "medium"
+    assert make({}).reasoning_effort == "low"  # agent without a level: realtime default
+    assert make(None).reasoning_effort == "low"

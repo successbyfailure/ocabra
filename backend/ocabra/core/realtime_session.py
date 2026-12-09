@@ -448,6 +448,7 @@ class RealtimeSession:
         agent_model: str | None = None,
         agent_stream: Callable[[list[dict[str, Any]], dict[str, Any]], AsyncIterator[bytes]]
         | None = None,
+        agent_request_defaults: dict[str, Any] | None = None,
     ) -> None:
         from ocabra.config import settings
 
@@ -570,6 +571,13 @@ class RealtimeSession:
         # otherwise (realtime_default_reasoning_effort, "" = model default).
         self.reasoning_effort: str | None = settings.realtime_default_reasoning_effort or None
         self.reasoning_budget: int | None = settings.realtime_default_reasoning_budget or None
+        # An agent with its own level (request_defaults.reasoning_effort)
+        # thinks at it in voice too, unless the client sets one; until 0.192
+        # the realtime ``low`` always won over the agent's setting.
+        agent_effort = (agent_request_defaults or {}).get("reasoning_effort")
+        if agent_effort:
+            self.reasoning_effort = str(agent_effort)
+            self.reasoning_budget = (agent_request_defaults or {}).get("reasoning_budget")
         # «Babble» while the LLM thinks (oCabra extension, session.update
         # ``thinking_audio``): "filler" or "off".
         self.thinking_audio: str = _thinking_mode(settings.realtime_default_thinking_audio)
