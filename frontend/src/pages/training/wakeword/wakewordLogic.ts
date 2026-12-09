@@ -986,6 +986,16 @@ export function matchPositiveSet<T extends SetLike>(sets: T[], job: Pick<Wakewor
   return ranked[0] ?? null
 }
 
+/** Frases parecidas de esta palabra: el conjunto que ya usa el trabajo o el de la misma frase con más tomas. */
+export function matchNearSet<T extends SetLike>(sets: T[], job: Pick<WakewordJob, "wakeWord" | "language" | "config">): T | null {
+  const used = job.config.negatives?.near_miss_sets ?? []
+  const near = sets.filter((s) => s.kind === "near_miss")
+  const phrase = normalizePhrase(job.wakeWord)
+  return near.find((s) => used.includes(s.id)) ??
+    near.filter((s) => sameLanguage(s.language, job.language) && normalizePhrase(s.phrase) === phrase).sort((a, b) => b.sampleCount - a.sampleCount)[0] ??
+    null
+}
+
 /** Audio de la casa: el que ya usa el trabajo o uno del mismo idioma con más clips. */
 export function matchAmbientSet<T extends SetLike>(sets: T[], job: Pick<WakewordJob, "language" | "config">): T | null {
   const used = job.config.negatives?.ambient_sets ?? []
@@ -1027,12 +1037,18 @@ export function iteratePayload(
   job: Pick<WakewordJob, "id" | "config">,
   positiveSetId: string | null,
   ambientSetId: string | null = null,
+  nearSetId: string | null = null,
 ): { config: Partial<WakewordConfig> & { sources?: Partial<WakewordSourcesConfig>; negatives?: Partial<WakewordConfig["negatives"]> } } {
   const userSets = job.config.sources?.user_sets ?? []
   const ambientSets = job.config.negatives?.ambient_sets ?? []
+  const nearSets = job.config.negatives?.near_miss_sets ?? []
+  const add = (list: string[], id: string) => (list.includes(id) ? [...list] : [...list, id])
   const config: Record<string, unknown> = { reuse_samples_from: job.id }
-  if (positiveSetId) config.sources = { user_sets: userSets.includes(positiveSetId) ? [...userSets] : [...userSets, positiveSetId] }
-  if (ambientSetId) config.negatives = { ambient_sets: ambientSets.includes(ambientSetId) ? [...ambientSets] : [...ambientSets, ambientSetId] }
+  if (positiveSetId) config.sources = { user_sets: add(userSets, positiveSetId) }
+  const negatives: Record<string, string[]> = {}
+  if (ambientSetId) negatives.ambient_sets = add(ambientSets, ambientSetId)
+  if (nearSetId) negatives.near_miss_sets = add(nearSets, nearSetId)
+  if (Object.keys(negatives).length) config.negatives = negatives
   return { config } as ReturnType<typeof iteratePayload>
 }
 

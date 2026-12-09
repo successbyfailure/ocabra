@@ -59,7 +59,7 @@ export function MicSourcePicker({
         </button>
       )}
       <button type="button" onClick={() => setInstalling({ device: null })} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1.5 text-xs hover:bg-muted">
-        <Plus size={12} /> <Cpu size={12} /> Instalar una placa
+        <Plus size={12} /> <Cpu size={12} /> Instalar un dispositivo remoto
       </button>
       <InstallBoardDialog
         open={installing != null}

@@ -59,7 +59,7 @@ export function DevicesTab({ jobs }: { jobs: WakewordJob[] }) {
       await api.training.wakeword.devices.remove(device.id)
       await load()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "No se pudo borrar la placa")
+      toast.error(e instanceof Error ? e.message : "No se pudo borrar el dispositivo")
     }
   }
 
@@ -67,11 +67,11 @@ export function DevicesTab({ jobs }: { jobs: WakewordJob[] }) {
     <div className="space-y-4" data-testid="ww-devices-tab">
       <SectionCard
         icon={Cpu}
-        title="Tus placas"
-        description="Placas ESP con el firmware grabadora de oCabra: graban con su propio micrófono, el mismo que luego escuchará la palabra."
+        title="Tus dispositivos remotos"
+        description="Placas ESP con el firmware grabadora de oCabra: graban, calibran y prueban con su propio micrófono, el mismo que luego escuchará la palabra."
         actions={
           <button type="button" onClick={() => setInstalling({ device: null })} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground">
-            <Plus size={14} /> Instalar una placa
+            <Plus size={14} /> Instalar un dispositivo
           </button>
         }
       >
@@ -79,7 +79,7 @@ export function DevicesTab({ jobs }: { jobs: WakewordJob[] }) {
           <p className="text-sm text-muted-foreground">Cargando…</p>
         ) : devices.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            Aún no tienes ninguna. Conecta una BOX-3 por USB a este ordenador y pulsa «Instalar una placa»: en un par de minutos graba para oCabra.
+            Aún no tienes ninguno. Conecta una placa (BOX-3, Atom Echo, Waveshare o un ESP32 con INMP441) por USB a este ordenador y pulsa «Instalar un dispositivo»: en un par de minutos graba para oCabra.
           </p>
         ) : (
           <ul className="space-y-2">
@@ -157,7 +157,7 @@ export function DevicesTab({ jobs }: { jobs: WakewordJob[] }) {
       <ConfirmDialog
         open={confirmDelete !== null}
         onOpenChange={(o) => !o && setConfirmDelete(null)}
-        title="Olvidar la placa"
+        title="Olvidar el dispositivo"
         description={`«${confirmDelete?.name ?? ""}» deja de poder conectarse a oCabra. Las grabaciones que hizo se quedan.`}
         variant="danger"
         confirmLabel="Olvidar"

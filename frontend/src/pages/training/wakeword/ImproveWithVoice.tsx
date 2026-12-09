@@ -1,12 +1,23 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import * as Dialog from "@radix-ui/react-dialog"
-import { ChevronDown, ChevronRight, Home, Info, Loader2, Mic, Plus, RefreshCw } from "lucide-react"
+import { ArrowRight, Ban, BookOpen, Home, Loader2, Mic, Plus, RefreshCw, Users, X, Zap } from "lucide-react"
+import { SectionCard, StatusChip } from "@/components/common/SectionCard"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import type { WakewordEstimate, WakewordJob, WakewordSampleSet } from "@/types/wakeword"
 import { formatSeconds } from "../common/format"
 import { Hint } from "../common/fields"
 import { SampleSetEditor } from "./SampleSetPanel"
+import { basicNearPhrases, loadPhrases } from "./NearMissPhrases"
+import {
+  AMBIENT_TARGET_MIN,
+  contributionStatus,
+  countTakes,
+  nearMissScript,
+  positiveScript,
+  promptFromFilename,
+  type BlockState,
+} from "./recordingQuality"
 import {
   defaultPositiveSetName,
   estimateBasisText,
@@ -15,23 +26,28 @@ import {
   iteratePayload,
   iteratedConfig,
   matchAmbientSet,
+  matchNearSet,
   matchPositiveSet,
   newTakes,
   usedUserTakes,
 } from "./wakewordLogic"
 
+export type ImproveKind = "positive" | "ambient" | "near_miss"
+
 export interface ImproveSets {
   sets: WakewordSampleSet[]
   positive: WakewordSampleSet | null
   ambient: WakewordSampleSet | null
+  /** Frases parecidas de esta palabra (bloque D del guion). */
+  near: WakewordSampleSet | null
   loaded: boolean
   reload: () => Promise<void>
   /** Devuelve el conjunto (creándolo si no existe). */
-  ensure: (kind: "positive" | "ambient") => Promise<WakewordSampleSet>
+  ensure: (kind: ImproveKind) => Promise<WakewordSampleSet>
   /** Cambia cuando se suben tomas desde fuera del editor (p. ej. «Probar con tu voz»). */
   reloadToken: number
   /** Sube una toma a uno de los dos conjuntos (lo crea si hace falta). */
-  addTake: (kind: "positive" | "ambient", blob: Blob, filename: string) => Promise<void>
+  addTake: (kind: ImproveKind, blob: Blob, filename: string) => Promise<void>
 }
 
 /** Conjuntos de tomas de esta palabra (positivo) y de audio de la casa del idioma. */
@@ -54,24 +70,27 @@ export function useImproveSets(job: WakewordJob): ImproveSets {
 
   const positive = matchPositiveSet(sets, job)
   const ambient = matchAmbientSet(sets, job)
+  const near = matchNearSet(sets, job)
 
   const ensure = useCallback(
-    async (kind: "positive" | "ambient") => {
-      const found = kind === "positive" ? positive : ambient
+    async (kind: ImproveKind) => {
+      const found = kind === "positive" ? positive : kind === "near_miss" ? near : ambient
       if (found) return found
       const set = await api.training.wakeword.sampleSets.create(
         kind === "positive"
           ? { name: defaultPositiveSetName(job.wakeWord), kind, language: job.language, phrase: job.wakeWord }
-          : { name: "Audio de la casa", kind, language: job.language, phrase: null },
+          : kind === "near_miss"
+            ? { name: `${job.wakeWord.trim()} — frases parecidas`, kind, language: job.language, phrase: job.wakeWord }
+            : { name: "Audio de la casa", kind, language: job.language, phrase: null },
       )
       setSets((prev) => [...prev, set])
       return set
     },
-    [positive, ambient, job.wakeWord, job.language],
+    [positive, ambient, near, job.wakeWord, job.language],
   )
 
   const addTake = useCallback(
-    async (kind: "positive" | "ambient", blob: Blob, filename: string) => {
+    async (kind: ImproveKind, blob: Blob, filename: string) => {
       const set = await ensure(kind)
       const result = await api.training.wakeword.sampleSets.upload(set.id, [blob], kind === "positive" ? "pruebas" : null, filename)
       if (result.rejected.length) throw new Error(`${result.rejected[0].name}: ${result.rejected[0].reason}`)
@@ -81,15 +100,45 @@ export function useImproveSets(job: WakewordJob): ImproveSets {
     [ensure, reload],
   )
 
-  return { sets, positive, ambient, loaded, reload, ensure, reloadToken, addTake }
+  return { sets, positive, ambient, near, loaded, reload, ensure, reloadToken, addTake }
 }
 
 const btn = "inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-muted disabled:opacity-50"
 
+const STATE_CHIP: Record<BlockState | "ambient-done", { tone: "ok" | "warn" | "bad" | "idle"; text: string }> = {
+  done: { tone: "ok", text: "Completado" },
+  "ambient-done": { tone: "ok", text: "Completado" },
+  partial: { tone: "warn", text: "En marcha" },
+  todo: { tone: "bad", text: "Pendiente" },
+  optional: { tone: "idle", text: "Opcional" },
+}
+
+/** Tomas por persona e indicación de un conjunto (para el estado del guion). */
+function useTakeCounts(set: WakewordSampleSet | null, reloadToken: number) {
+  const [counts, setCounts] = useState<Record<string, Record<string, number>>>({})
+  useEffect(() => {
+    if (!set || set.sampleCount === 0) {
+      setCounts({})
+      return
+    }
+    let alive = true
+    void api.training.wakeword.sampleSets
+      .files(set.id)
+      .then((files) => {
+        if (alive) setCounts(countTakes(files.map((f) => ({ speaker: f.speaker || "sin nombre", prompt: promptFromFilename(f.name) ?? "otras" }))))
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [set?.id, set?.sampleCount, reloadToken]) // eslint-disable-line react-hooks/exhaustive-deps
+  return counts
+}
+
 /**
- * «Mejora el modelo con tu voz»: sigue grabando o subiendo tomas de la
- * palabra (y audio de la casa) y reentrena reutilizando las voces sintéticas
- * ya generadas. Visible con el trabajo en marcha y terminado.
+ * «Vuestras grabaciones»: qué parte del guion de grabación está hecha (por
+ * bloque y persona), qué falta, si ya lo usa este modelo, la guía para grabar
+ * y reentrenar con lo nuevo. Visible con el trabajo en marcha y terminado.
  */
 export function ImproveWithVoice({
   job,
@@ -100,11 +149,12 @@ export function ImproveWithVoice({
   improve: ImproveSets
   onOpenJob?: (id: string) => void
 }) {
-  const { positive, ambient, sets } = improve
+  const { positive, ambient, near, sets } = improve
   const active = isActiveJob(job)
-  const [open, setOpen] = useState<"positive" | "ambient" | null>(null)
-  const [creating, setCreating] = useState<"positive" | "ambient" | null>(null)
+  const [guide, setGuide] = useState<ImproveKind | null>(null)
+  const [creating, setCreating] = useState(false)
   const [useAmbient, setUseAmbient] = useState(true)
+  const [useNear, setUseNear] = useState(true)
   const [confirm, setConfirm] = useState(false)
   const [estimate, setEstimate] = useState<WakewordEstimate | null>(null)
   const [estimating, setEstimating] = useState(false)
@@ -114,19 +164,33 @@ export function ImproveWithVoice({
   const used = usedUserTakes(job)
   const fresh = positive ? newTakes(positive, sets, job) : null
   const ambientNew = ambient && ambient.sampleCount > 0 && !(job.config.negatives?.ambient_sets ?? []).includes(ambient.id)
+  const nearNew = near && near.sampleCount > 0 && !(job.config.negatives?.near_miss_sets ?? []).includes(near.id)
   const includeAmbient = !!ambient && ambient.sampleCount > 0 && useAmbient
-  const payload = iteratePayload(job, positive?.id ?? null, includeAmbient ? ambient!.id : null)
+  const includeNear = !!near && near.sampleCount > 0 && useNear
+  const payload = iteratePayload(job, positive?.id ?? null, includeAmbient ? ambient!.id : null, includeNear ? near!.id : null)
 
-  const openEditor = async (kind: "positive" | "ambient") => {
-    if (open === kind) return setOpen(null)
-    setCreating(kind)
+  const positiveCounts = useTakeCounts(positive, improve.reloadToken)
+  const nearCounts = useTakeCounts(near, improve.reloadToken)
+  const nearPhrases = useMemo(() => (near ? loadPhrases(near.id) : null) ?? basicNearPhrases(job.wakeWord), [near, job.wakeWord])
+  const blocks = contributionStatus(positiveCounts, nearCounts, positiveScript(job.wakeWord), nearMissScript(nearPhrases))
+  const ambientMin = ambient ? ambient.totalSeconds / 60 : 0
+  const ambientState: BlockState | "ambient-done" = ambientMin >= AMBIENT_TARGET_MIN ? "ambient-done" : ambientMin > 0 ? "partial" : "todo"
+  const nextBlock = blocks.find((b) => !b.optional && b.state !== "done")
+  const nextStep = nextBlock
+    ? `Siguiente: ${nextBlock.title}${nextBlock.state === "partial" ? " (está a medias)" : ""}.`
+    : ambientState !== "ambient-done"
+      ? `Siguiente: ${AMBIENT_TARGET_MIN} minutos de ruido de la casa.`
+      : "Guion completo. Más personas o más ruido de la casa siguen ayudando."
+
+  const openGuide = async (kind: ImproveKind) => {
+    setCreating(true)
     try {
       await improve.ensure(kind)
-      setOpen(kind)
+      setGuide(kind)
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "No se pudo crear el conjunto")
     } finally {
-      setCreating(null)
+      setCreating(false)
     }
   }
 
@@ -158,7 +222,7 @@ export function ImproveWithVoice({
   }
 
   const retrainBlocker = active
-    ? "Espera a que termine este entrenamiento; mientras, puedes seguir grabando."
+    ? "Espera a que termine este entrenamiento; mientras, podéis seguir grabando."
     : !positive || positive.sampleCount === 0
       ? "Graba o sube primero algunas tomas."
       : null
@@ -167,108 +231,131 @@ export function ImproveWithVoice({
       ? null
       : fresh > 0
         ? `${fmtInt(fresh)} toma${fresh === 1 ? "" : "s"} que este modelo aún no ha usado`
-        : "Este modelo ya usó todas tus tomas: reentrenar sin añadir más apenas cambia nada"
+        : "Este modelo ya usó todas vuestras tomas: reentrenar sin añadir más apenas cambia nada"
 
   return (
-    <section id="ww-improve" className="space-y-3 rounded-md border border-border p-3" data-testid="ww-improve">
-      <div>
-        <h4 className="flex items-center gap-1.5 text-sm font-medium">
-          <Mic size={14} /> Mejora el modelo con tu voz
-        </h4>
-        <p className="text-xs text-muted-foreground">
-          Las voces sintéticas enseñan la palabra; tus tomas le enseñan cómo suena en tu casa (vuestras voces, vuestro
-          micrófono, vuestra distancia). Puedes seguir grabando {active ? "mientras entrena" : "cuando quieras"} y reentrenar:
-          se reutilizan las voces ya generadas y solo se rehacen la preparación y el entrenamiento.
+    <div id="ww-improve" data-testid="ww-improve">
+      <SectionCard
+        icon={Users}
+        tone="emerald"
+        title="Vuestras grabaciones"
+        description="Las voces sintéticas enseñan la palabra; vuestras tomas le enseñan cómo suena en casa. El guion va por bloques: hacedlo cada persona."
+        actions={
+          positive ? (
+            <button type="button" disabled={creating} onClick={() => void openGuide("positive")} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50">
+              <BookOpen size={14} /> Ver la guía y grabar
+            </button>
+          ) : (
+            <button type="button" disabled={creating || !improve.loaded} onClick={() => void openGuide("positive")} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50">
+              {creating ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} Crear «{defaultPositiveSetName(job.wakeWord)}» y grabar
+            </button>
+          )
+        }
+      >
+        <p className="text-sm">
+          {positive ? (
+            <>
+              <strong>{positive.name}</strong>: {fmtInt(positive.sampleCount)} toma{positive.sampleCount === 1 ? "" : "s"}
+              {positive.speakers.length ? ` de ${positive.speakers.length} persona${positive.speakers.length === 1 ? "" : "s"}` : ""}
+            </>
+          ) : improve.loaded ? (
+            <span className="text-muted-foreground">Aún no hay tomas vuestras de «{job.wakeWord}».</span>
+          ) : (
+            <span className="text-muted-foreground">Buscando vuestras tomas…</span>
+          )}
         </p>
-      </div>
 
-      <p className="flex items-start gap-1.5 rounded-md bg-primary/10 p-2 text-xs">
-        <Info size={13} className="mt-0.5 shrink-0 text-primary" />
-        Recomendado: entre 50 y 200 tomas de varias personas, a distintas distancias (cerca, al otro lado de la habitación) y
-        con volumen normal, bajo y alto. La grabación guiada te lo va pidiendo.
-      </p>
+        <ul className="divide-y divide-border rounded-lg border border-border" data-testid="ww-contribution">
+          {blocks.map((b) => {
+            const chip = STATE_CHIP[b.state]
+            const kind: ImproveKind = b.block === "D" ? "near_miss" : "positive"
+            return (
+              <li key={b.block} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-semibold">{b.block}</span>
+                <span className="min-w-40 flex-1">
+                  <span className="block text-sm font-medium">{b.title.replace(/^[A-Z] · /, "")}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {b.people.length ? b.people.map((p) => `${p.speaker} ${p.done}/${p.target}${p.done >= p.target ? " ✓" : ""}`).join(" · ") : "Nadie lo ha grabado aún"}
+                  </span>
+                </span>
+                <StatusChip tone={chip.tone}>{chip.text}</StatusChip>
+                <button type="button" disabled={creating} onClick={() => void openGuide(kind)} className={btn}>
+                  {b.state === "done" ? "Otra persona" : "Grabar"}
+                </button>
+              </li>
+            )
+          })}
+          <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-semibold">E</span>
+            <span className="min-w-40 flex-1">
+              <span className="block text-sm font-medium">Ruido de la casa</span>
+              <span className="block text-xs text-muted-foreground">
+                {Math.round(ambientMin)} de {AMBIENT_TARGET_MIN} minutos{ambient ? ` · ${ambient.name}` : ""}
+              </span>
+            </span>
+            <StatusChip tone={STATE_CHIP[ambientState].tone}>{STATE_CHIP[ambientState].text}</StatusChip>
+            <button type="button" disabled={creating} onClick={() => void openGuide("ambient")} className={btn}>
+              Grabar
+            </button>
+          </li>
+        </ul>
 
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="flex-1">
-            {positive ? (
-              <>
-                <strong>{positive.name}</strong>: {fmtInt(positive.sampleCount)} toma{positive.sampleCount === 1 ? "" : "s"}
-                {positive.speakers.length ? ` de ${positive.speakers.length} persona${positive.speakers.length === 1 ? "" : "s"}` : ""}
-              </>
-            ) : improve.loaded ? (
-              <span className="text-muted-foreground">Aún no tienes tomas de «{job.wakeWord}».</span>
-            ) : (
-              <span className="text-muted-foreground">Buscando tus tomas…</span>
-            )}
-          </span>
-          <button type="button" className={btn} disabled={creating != null} onClick={() => void openEditor("positive")} aria-expanded={open === "positive"}>
-            {creating === "positive" ? <Loader2 size={12} className="animate-spin" /> : open === "positive" ? <ChevronDown size={12} /> : positive ? <ChevronRight size={12} /> : <Plus size={12} />}
-            {positive ? "Grabar o subir tomas" : `Crear «${defaultPositiveSetName(job.wakeWord)}» y grabar`}
-          </button>
-        </div>
+        <p className="flex items-start gap-1.5 rounded-md bg-primary/10 p-2 text-sm" data-testid="ww-next-step">
+          <ArrowRight size={15} className="mt-0.5 shrink-0 text-primary" /> {nextStep}
+        </p>
+
         <p className="text-xs text-muted-foreground" data-testid="ww-improve-used">
           {used != null
-            ? `Este modelo usó ${fmtInt(used)} toma${used === 1 ? "" : "s"} tuya${used === 1 ? "" : "s"}`
+            ? `Este modelo usó ${fmtInt(used)} toma${used === 1 ? "" : "s"} vuestra${used === 1 ? "" : "s"}`
             : usedSets.length
-              ? `Este modelo usa ${usedSets.length} conjunto${usedSets.length === 1 ? "" : "s"} de tomas tuyas`
-              : "Este modelo no usó tomas tuyas"}
+              ? `Este modelo usa ${usedSets.length} conjunto${usedSets.length === 1 ? "" : "s"} de tomas vuestras`
+              : "Este modelo no usó tomas vuestras"}
           {freshText ? ` · ${freshText}.` : "."}
         </p>
-        {open === "positive" && positive && (
-          <SampleSetEditor set={positive} kind="positive" onChanged={() => void improve.reload()} idPrefix="improve" reloadToken={improve.reloadToken} />
-        )}
-      </div>
 
-      <div className="space-y-2 border-t border-border pt-2">
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <Home size={14} className="text-muted-foreground" />
-          <span className="flex-1">
-            Audio de la casa
-            <span className="ml-1 text-xs text-muted-foreground">
-              {ambient ? `· ${ambient.name}: ${fmtInt(ambient.sampleCount)} clip${ambient.sampleCount === 1 ? "" : "s"}, ${Math.round(ambient.totalSeconds / 60)} min` : "· sin grabar"}
-            </span>
-          </span>
-          <button type="button" className={btn} disabled={creating != null} onClick={() => void openEditor("ambient")} aria-expanded={open === "ambient"}>
-            {creating === "ambient" ? <Loader2 size={12} className="animate-spin" /> : open === "ambient" ? <ChevronDown size={12} /> : ambient ? <ChevronRight size={12} /> : <Plus size={12} />}
-            {ambient ? "Grabar o subir audio" : "Crear y grabar"}
+        <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3">
+          <button
+            type="button"
+            disabled={!!retrainBlocker}
+            onClick={() => void askRetrain()}
+            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50"
+            data-testid="ww-retrain"
+          >
+            <RefreshCw size={14} /> Reentrenar con mis tomas
           </button>
+          {ambient && ambient.sampleCount > 0 && (
+            <label className="inline-flex items-center gap-1.5 text-xs">
+              <input type="checkbox" checked={useAmbient} onChange={(e) => setUseAmbient(e.target.checked)} />
+              Incluir el ruido de la casa{ambientNew ? " (nuevo)" : ""}
+            </label>
+          )}
+          {near && near.sampleCount > 0 && (
+            <label className="inline-flex items-center gap-1.5 text-xs">
+              <input type="checkbox" checked={useNear} onChange={(e) => setUseNear(e.target.checked)} />
+              Incluir las frases parecidas{nearNew ? " (nuevo)" : ""}
+            </label>
+          )}
+          <span className="text-xs text-muted-foreground">{retrainBlocker ?? "Crea un trabajo nuevo; este se queda como está para comparar."}</span>
         </div>
-        <p className="text-xs text-muted-foreground">
-          Minutos de tele, conversación o cocina donde va a estar el aparato, sin decir la palabra: le enseñan lo que no debe
-          activarlo y miden las falsas activaciones reales.
-        </p>
-        {open === "ambient" && ambient && (
-          <SampleSetEditor set={ambient} kind="ambient" onChanged={() => void improve.reload()} idPrefix="improve" reloadToken={improve.reloadToken} />
-        )}
-      </div>
+      </SectionCard>
 
-      <div className="flex flex-wrap items-center gap-3 border-t border-border pt-2">
-        <button
-          type="button"
-          disabled={!!retrainBlocker}
-          onClick={() => void askRetrain()}
-          className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50"
-          data-testid="ww-retrain"
-        >
-          <RefreshCw size={14} /> Reentrenar con mis tomas
-        </button>
-        {ambient && ambient.sampleCount > 0 && (
-          <label className="inline-flex items-center gap-1.5 text-xs">
-            <input type="checkbox" checked={useAmbient} onChange={(e) => setUseAmbient(e.target.checked)} />
-            Incluir el audio de la casa{ambientNew ? " (nuevo)" : ""}
-          </label>
-        )}
-        <span className="text-xs text-muted-foreground">{retrainBlocker ?? "Crea un trabajo nuevo; este se queda como está para comparar."}</span>
-      </div>
+      <GuideDialog
+        open={guide != null}
+        tab={guide ?? "positive"}
+        onTab={setGuide}
+        onClose={() => setGuide(null)}
+        job={job}
+        improve={improve}
+      />
 
       <Dialog.Root open={confirm} onOpenChange={setConfirm}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-40 bg-black/60" />
           <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[95vw] max-w-md -translate-x-1/2 -translate-y-1/2 space-y-3 rounded-lg border border-border bg-card p-5">
-            <Dialog.Title className="text-lg font-semibold">Reentrenar con tus tomas</Dialog.Title>
+            <Dialog.Title className="text-lg font-semibold">Reentrenar con vuestras tomas</Dialog.Title>
             <Dialog.Description className="text-sm text-muted-foreground">
               Se crea un trabajo nuevo con la misma configuración que este, añadiendo «{positive?.name}» ({fmtInt(positive?.sampleCount ?? 0)} tomas)
+              {includeNear ? `, «${near!.name}»` : ""}
               {includeAmbient ? ` y «${ambient!.name}»` : ""}. Las voces sintéticas y los clones ya generados se reutilizan; se
               rehacen la preparación, el entrenamiento y la comprobación. La URL de ESPHome del modelo nuevo será otra.
             </Dialog.Description>
@@ -302,6 +389,94 @@ export function ImproveWithVoice({
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
-    </section>
+    </div>
+  )
+}
+
+const GUIDE_TABS: { id: ImproveKind; label: string; icon: typeof Mic }[] = [
+  { id: "positive", label: "La palabra (A, B, F)", icon: Mic },
+  { id: "near_miss", label: "Frases parecidas (D)", icon: Ban },
+  { id: "ambient", label: "Ruido de la casa (E)", icon: Home },
+]
+
+/** La guía de grabación y los grabadores de los tres conjuntos de esta palabra. */
+function GuideDialog({
+  open,
+  tab,
+  onTab,
+  onClose,
+  job,
+  improve,
+}: {
+  open: boolean
+  tab: ImproveKind
+  onTab: (t: ImproveKind) => void
+  onClose: () => void
+  job: WakewordJob
+  improve: ImproveSets
+}) {
+  const set = tab === "positive" ? improve.positive : tab === "near_miss" ? improve.near : improve.ambient
+  const [creating, setCreating] = useState(false)
+  const choose = async (t: ImproveKind) => {
+    setCreating(true)
+    try {
+      await improve.ensure(t)
+      onTab(t)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "No se pudo crear el conjunto")
+    } finally {
+      setCreating(false)
+    }
+  }
+  return (
+    <Dialog.Root open={open} onOpenChange={(o) => !o && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/60" />
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[92vh] w-[96vw] max-w-3xl -translate-x-1/2 -translate-y-1/2 space-y-4 overflow-y-auto rounded-xl border border-border bg-card p-5" data-testid="ww-guide">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <Dialog.Title className="text-lg font-semibold">Guía de grabación de «{job.wakeWord}»</Dialog.Title>
+              <Dialog.Description className="text-sm text-muted-foreground">
+                Cada persona de la casa hace los bloques A, B y D. Mejor con el dispositivo remoto donde va a estar (es el micrófono que escuchará la
+                palabra); si no, con el móvil o el ordenador.
+              </Dialog.Description>
+            </div>
+            <Dialog.Close className="rounded p-1 text-muted-foreground hover:bg-muted" aria-label="Cerrar">
+              <X size={16} />
+            </Dialog.Close>
+          </div>
+          <ol className="grid gap-2 text-sm sm:grid-cols-2">
+            <li className="rounded-md border border-border p-2.5"><strong>A · De cerca (1 m)</strong>: 10 veces variando el tono (normal, como pregunta, deprisa, cansado, llamando).</li>
+            <li className="rounded-md border border-border p-2.5"><strong>B · De lejos (3 m)</strong>: 7 veces normal y 3 un poco más alto.</li>
+            <li className="rounded-md border border-border p-2.5"><strong>D · Frases parecidas</strong>: cada una una vez, con naturalidad. Igual de importantes que A y B.</li>
+            <li className="rounded-md border border-border p-2.5"><strong>E · Ruido de la casa</strong>: {AMBIENT_TARGET_MIN}–30 minutos de vida normal donde va a estar el aparato.</li>
+            <li className="rounded-md border border-border p-2.5 text-muted-foreground"><strong>F · Susurrando</strong> (opcional): 5 veces.</li>
+            <li className="flex items-start gap-1.5 rounded-md border border-border p-2.5 text-muted-foreground">
+              <Zap size={14} className="mt-0.5 shrink-0 text-amber-300" />
+              <span><strong>«{job.wakeWord}, enciende la luz»</strong> no se graba para entrenar (aprende con la palabra al final): pruébalo en directo en «Probar».</span>
+            </li>
+          </ol>
+          <nav className="flex flex-wrap gap-1 border-b border-border" aria-label="Qué grabar">
+            {GUIDE_TABS.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                disabled={creating}
+                onClick={() => void choose(id)}
+                aria-current={tab === id ? "page" : undefined}
+                className={`-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm ${tab === id ? "border-primary font-semibold text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}
+              >
+                <Icon size={15} /> {label}
+              </button>
+            ))}
+          </nav>
+          {set ? (
+            <SampleSetEditor key={set.id} set={set} kind={tab} onChanged={() => void improve.reload()} idPrefix="guide" reloadToken={improve.reloadToken} />
+          ) : (
+            <p className="flex items-center gap-1.5 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Preparando el conjunto…</p>
+          )}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }

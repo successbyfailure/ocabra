@@ -204,6 +204,29 @@ export function ModelCard({ model }: { model: ModelState }) {
 - No CSS modules ni styled-components
 - Responsive: mobile-first, aunque el target principal es desktop
 
+### Pantallas legibles (patrón de la UI, 09/12)
+
+Nacido en Entrenamiento → Palabras de activación; es el patrón para el resto de la UI.
+
+- **Un bloque, una tarjeta.** Cada bloque de contenido va en `SectionCard`
+  (`components/common/SectionCard.tsx`): borde, fondo de tarjeta, cabecera con **icono en
+  un recuadro de color**, **título de tamaño de sección** (`text-base font-semibold`, no
+  `text-xs` gris), una línea de descripción y las acciones a la derecha. Entre tarjetas,
+  `space-y-4`: se tiene que ver dónde acaba un bloque y empieza otro.
+- **Navegación con icono y explicación.** Pestañas y apartados llevan icono, título y una
+  línea debajo («LoRA — Unsloth · ajustar un modelo de lenguaje»); contadores en chip.
+- **Subtítulos dentro de una tarjeta** en `text-sm font-semibold` (con `Hint` si hace falta
+  explicar), nunca etiquetas diminutas en gris como único rótulo.
+- **Estados con `StatusChip`** (punto de color + texto): Completado, En marcha, Pendiente,
+  Opcional, Conectado… No solo color: siempre con palabra.
+- **Progreso que guía.** Lo que el usuario tiene que completar muestra hecho/objetivo por
+  parte (y por persona si aplica), qué es opcional, y una línea «Siguiente: …» que dice qué
+  hacer ahora, con el botón para hacerlo.
+- **Lo de un objeto, en su ficha.** Lo que pertenece a una cosa (las grabaciones de una
+  palabra, sus pruebas) va dentro de su ficha, no en un apartado aparte.
+- **Avisos de lo irreversible** en un recuadro ámbar y en negrita («Esto borra…»), sin
+  ambigüedad sobre lo que se puede deshacer y lo que no.
+
 ### Tests
 - Framework: **Vitest + Testing Library**
 - Ficheros: `src/__tests__/<Componente>.test.tsx` (36), o `__tests__/`

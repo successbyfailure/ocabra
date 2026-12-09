@@ -9,9 +9,9 @@ export type TrainingTab = "jobs" | "datasets" | "wakeword"
 export const TABS: TrainingTab[] = ["jobs", "datasets", "wakeword"]
 
 /** Apartado dentro de «Palabras de activación». */
-export type WakewordSection = "words" | "devices" | "recordings"
+export type WakewordSection = "words" | "devices"
 
-export const WAKEWORD_SECTIONS: WakewordSection[] = ["words", "devices", "recordings"]
+export const WAKEWORD_SECTIONS: WakewordSection[] = ["words", "devices"]
 
 export interface TrainingUrlState {
   tab: TrainingTab

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { api } from "@/api/client"
-import { AudioLines, Cpu, GitCompare, Mic, Plus } from "lucide-react"
+import { AudioLines, Cpu, GitCompare, Plus } from "lucide-react"
 import { EmptyState } from "@/components/common/EmptyState"
 import type { WakewordJob } from "@/types/wakeword"
 import { ComparePanel } from "../common/ComparePanel"
@@ -9,7 +9,6 @@ import { EMPTY_FILTER, JobFilters, JobRow, filterJobs, type JobFilterState } fro
 import { isActive } from "../common/StatusBadge"
 import { MAX_COMPARE, toggleCompare, type WakewordSection } from "../common/urlState"
 import { DevicesTab } from "./devices/DevicesTab"
-import { RecordingsTab } from "./RecordingsTab"
 import { WakewordJobDetail } from "./WakewordJobDetail"
 import { WIZARD_DRAFT_KEY, WakewordWizard, readWizardDraft } from "./WakewordWizard"
 import { ConfirmAction } from "../common/ConfirmAction"
@@ -118,14 +117,6 @@ export function WakewordTab({
       <div className="space-y-4">
         {nav}
         <DevicesTab jobs={jobs} />
-      </div>
-    )
-  }
-  if (section === "recordings") {
-    return (
-      <div className="space-y-4">
-        {nav}
-        <RecordingsTab />
       </div>
     )
   }
@@ -247,6 +238,7 @@ export function WakewordTab({
                 <p className="border-t border-border pt-3 text-xs uppercase tracking-wide text-muted-foreground lg:hidden">Detalle del trabajo seleccionado</p>
               <WakewordJobDetail
                 job={current}
+                onOpenDevices={() => onSection("devices")}
                 onChanged={() => void onRefresh()}
                 onImprove={(job) => onWizard(job.id)}
                 onOpenJob={(id) => {
@@ -307,15 +299,14 @@ function revealDetail(): void {
 }
 
 const SECTIONS: { id: WakewordSection; label: string; hint: string; icon: typeof AudioLines }[] = [
-  { id: "words", label: "Palabras", hint: "Entrenar, ver resultados y descargar", icon: AudioLines },
-  { id: "devices", label: "Placas", hint: "Grabar y probar con una placa ESP", icon: Cpu },
-  { id: "recordings", label: "Grabaciones", hint: "Vuestras tomas y el ruido de casa", icon: Mic },
+  { id: "words", label: "Palabras", hint: "Entrenar, grabar, probar y descargar", icon: AudioLines },
+  { id: "devices", label: "Dispositivos remotos", hint: "Placas ESP que graban y prueban con su micrófono", icon: Cpu },
 ]
 
 /** Los tres apartados de «Palabras de activación», grandes y con icono. */
 function SectionNav({ section, onSection, devicesHint }: { section: WakewordSection; onSection: (s: WakewordSection) => void; devicesHint: boolean }) {
   return (
-    <nav className="grid gap-2 sm:grid-cols-3" aria-label="Apartados de palabras de activación">
+    <nav className="grid gap-2 sm:grid-cols-2" aria-label="Apartados de palabras de activación">
       {SECTIONS.map(({ id, label, hint, icon: Icon }) => {
         const active = id === section
         return (
@@ -331,7 +322,7 @@ function SectionNav({ section, onSection, devicesHint }: { section: WakewordSect
             </span>
             <span className="min-w-0">
               <span className="block font-semibold">{label}</span>
-              <span className="block truncate text-xs text-muted-foreground">{id === "devices" && devicesHint ? "Grabar, y probar tus palabras en directo" : hint}</span>
+              <span className="block truncate text-xs text-muted-foreground">{id === "devices" && devicesHint ? "Grabar, calibrar y probar tus palabras en directo" : hint}</span>
             </span>
           </button>
         )

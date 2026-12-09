@@ -188,3 +188,53 @@ export function scriptProgress(script: ScriptItem[], done: Record<string, number
   }
   return blocks
 }
+
+
+/** Minutos de ruido de la casa que recomienda el guion (bloque E). */
+export const AMBIENT_TARGET_MIN = 15
+
+export type BlockState = "done" | "partial" | "todo" | "optional"
+
+/** Estado de un bloque del guion para una persona (o el ruido de la casa). */
+export interface BlockStatus {
+  block: string
+  title: string
+  optional: boolean
+  /** Por persona: hechas y objetivo (el ruido de la casa no va por persona). */
+  people: { speaker: string; done: number; target: number }[]
+  state: BlockState
+}
+
+/**
+ * Estado del guion de una palabra a partir de las tomas subidas: por bloque
+ * (A, B, F de la palabra; D de las frases parecidas) y persona. Un bloque está
+ * hecho si al menos una persona lo completó; «partial» si alguien empezó.
+ */
+export function contributionStatus(
+  positiveCounts: Record<string, Record<string, number>>,
+  nearCounts: Record<string, Record<string, number>>,
+  positive: ScriptItem[],
+  near: ScriptItem[],
+): BlockStatus[] {
+  const blocks: BlockStatus[] = []
+  const add = (counts: Record<string, Record<string, number>>, script: ScriptItem[]) => {
+    for (const row of scriptProgress(script, {})) {
+      const items = script.filter((s) => s.block === row.block)
+      const people = Object.entries(counts)
+        .map(([speaker, done]) => ({
+          speaker,
+          done: items.reduce((a, s) => a + Math.min(done[s.id] ?? 0, s.target), 0),
+          target: row.target,
+        }))
+        .filter((p) => p.done > 0)
+        .sort((a, b) => b.done - a.done)
+      const complete = people.some((p) => p.done >= p.target)
+      const state: BlockState = complete ? "done" : people.length ? "partial" : row.optional ? "optional" : "todo"
+      blocks.push({ block: row.block, title: row.title, optional: row.optional, people, state })
+    }
+  }
+  add(positiveCounts, positive)
+  if (near.length) add(nearCounts, near)
+  const order = ["A", "B", "D", "F"]
+  return blocks.sort((a, b) => order.indexOf(a.block) - order.indexOf(b.block))
+}

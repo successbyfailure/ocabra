@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { basicNearPhrases } from "@/pages/training/wakeword/NearMissPhrases"
 import {
+  contributionStatus,
   guidedFilename,
   nearMissScript,
   nextScriptItem,
@@ -44,5 +45,32 @@ describe("guion de grabación", () => {
     expect(promptFromFilename(guidedFilename("d_oye_pepa", "wav", 9))).toBe("d_oye_pepa")
     expect(promptFromFilename("toma-lejos-123.webm")).toBe("lejos")
     expect(promptFromFilename("toma-raro-123.webm")).toBeNull()
+  })
+})
+
+describe("estado del guion en la ficha", () => {
+  it("por bloque y persona: hecho, a medias, pendiente u opcional", () => {
+    const positive = positiveScript("Oye Pepe")
+    const near = nearMissScript(["Oye, Pepa", "Pepe"])
+    const blocks = contributionStatus(
+      {
+        Ana: { a_normal: 3, a_pregunta: 2, a_rapido: 2, a_bajo: 2, a_llamar: 1, b_normal: 2 },
+        Luis: { a_normal: 1 },
+      },
+      { Ana: { d_oye_pepa: 1 } },
+      positive,
+      near,
+    )
+    const by = Object.fromEntries(blocks.map((b) => [b.block, b]))
+    expect(blocks.map((b) => b.block)).toEqual(["A", "B", "D", "F"])
+    expect(by.A.state).toBe("done")
+    expect(by.A.people).toEqual([
+      { speaker: "Ana", done: 10, target: 10 },
+      { speaker: "Luis", done: 1, target: 10 },
+    ])
+    expect(by.B.state).toBe("partial")
+    expect(by.D.state).toBe("partial")
+    expect(by.D.people[0]).toEqual({ speaker: "Ana", done: 1, target: 2 })
+    expect(by.F.state).toBe("optional")
   })
 })

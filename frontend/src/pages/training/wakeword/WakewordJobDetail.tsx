@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from "react"
-import { AlertTriangle, Ban, CheckCircle2, ChevronDown, ChevronRight, Clock, Download, Headphones, ListChecks, Loader2, Save, Settings2, Trash2 } from "lucide-react"
+import { AlertTriangle, AudioLines, Ban, CheckCircle2, ChevronDown, ChevronRight, Clock, Cpu, Download, Headphones, ListChecks, Loader2, Save, Settings2, Trash2, Trophy } from "lucide-react"
+import { SectionCard } from "@/components/common/SectionCard"
 import { CartesianGrid, Line, LineChart, ReferenceDot, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { toast } from "sonner"
 import { api } from "@/api/client"
@@ -15,7 +16,7 @@ import { ImproveWithVoice, useImproveSets } from "./ImproveWithVoice"
 import { InlineName } from "./InlineName"
 import { PhaseTimeline } from "./PhaseTimeline"
 import { SourceExamples } from "./SourceExamples"
-import { VoiceTestPanel } from "./VoiceTestPanel"
+import { TestCard } from "./TestCard"
 import { languageLabel } from "./wakewordFormat"
 import {
   clockTime,
@@ -135,6 +136,7 @@ export function WakewordJobDetail({
   onChanged,
   onImprove,
   onOpenJob,
+  onOpenDevices,
 }: {
   job: WakewordJob
   onChanged: () => void
@@ -142,6 +144,8 @@ export function WakewordJobDetail({
   onImprove: (job: WakewordJob) => void
   /** Muestra otro trabajo (el nuevo tras «Reentrenar con mis tomas»). */
   onOpenJob?: (id: string) => void
+  /** Ir a «Dispositivos remotos» (para probar con uno). */
+  onOpenDevices?: () => void
 }) {
   // La lista no trae la curva ROC: se pide el detalle.
   const [detail, setDetail] = useState<WakewordJob | null>(null)
@@ -213,79 +217,19 @@ export function WakewordJobDetail({
     }
   }
 
-  return (
-    <div className="space-y-4 rounded-lg border border-border bg-card p-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h3 className="flex flex-wrap items-baseline gap-x-2 font-semibold">
-            «{job.wakeWord}»
-            <InlineName value={job.name ?? ""} placeholder="Nombre del trabajo" ariaLabel="Cambiar el nombre del trabajo" onSave={rename} className="text-sm font-normal text-muted-foreground">
-              {job.name ? <span className="truncate">{job.name}</span> : <span className="italic">sin nombre</span>}
-            </InlineName>
-          </h3>
-          <p className="text-xs text-muted-foreground">
-            {languageLabel(job.language)}
-            {job.gpu != null ? ` · GPU ${job.gpu}` : ""}
-            {job.config.train?.steps ? ` · ${job.config.train.steps.toLocaleString()} pasos` : ""}
-            {job.config.target_faph != null ? ` · meta: ${job.config.target_faph} falsas activaciones por hora` : ""}
-            {job.startedAt ? ` · ${job.finishedAt ? "duró" : "lleva"} ${elapsed(job.startedAt, job.finishedAt)}` : ""}
-            {job.finishedAt ? ` · terminó ${clockTime(Date.parse(job.finishedAt))}` : ""}
-          </p>
-          {job.parentId && onOpenJob && (
-            <button type="button" onClick={() => onOpenJob(job.parentId!)} className="text-xs text-primary underline-offset-2 hover:underline">
-              Reentrenado a partir de otro trabajo: ver el anterior
-            </button>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <StatusBadge status={job.status} waiting={active && !!job.progress?.waiting} />
-          {!active && (
-            <button type="button" onClick={() => onImprove(job)} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted"
-              title="Abre el asistente con la configuración de este trabajo para cambiar voces, pasos o negativos; crea un trabajo nuevo y reutiliza lo que no cambie">
-              <Settings2 size={12} /> Cambiar ajustes y reentrenar
-            </button>
-          )}
-          {active ? (
-            <ConfirmAction
-              title="Cancelar el entrenamiento"
-              description="Se para el contenedor y se libera la GPU. Las etapas terminadas se conservan: «Mejorar» puede reutilizar las muestras ya generadas."
-              confirmLabel="Cancelar entrenamiento"
-              onConfirm={() => act("cancel")}
-              className="inline-flex items-center gap-1 rounded-md border border-red-500/40 px-2 py-1 text-xs text-red-200 hover:bg-red-500/20"
-            >
-              <Ban size={12} /> Cancelar
-            </ConfirmAction>
-          ) : (
-            <ConfirmAction
-              title="Borrar la palabra de activación"
-              description="Se borran la carpeta del trabajo y sus ficheros; la URL de ESPHome dejará de funcionar. Tus grabaciones no se borran."
-              confirmLabel="Borrar"
-              onConfirm={() => act("delete")}
-            >
-              <Trash2 size={12} /> Borrar
-            </ConfirmAction>
-          )}
-        </div>
-      </div>
 
-      {active && <WaitingNotice job={job} />}
-
-      {job.status === "completed" && <ResultSummary job={job} cutoff={served} />}
-
-      <PhaseTimeline job={job} />
-
-      {job.error && <pre className="whitespace-pre-wrap rounded-md bg-red-500/10 p-2 text-xs text-red-200">{job.error}</pre>}
-
-      {seriesFromCurve(job.curve).length > 0 && (
-        <div>
-          <p className="mb-1 flex items-center gap-1 text-xs font-medium text-muted-foreground">
+  const curveBlock = seriesFromCurve(job.curve).length > 0 ? (
+    <div>
+          <h4 className="mb-1 flex items-center gap-1 text-sm font-semibold">
             Curva del entrenamiento
             <Hint text="Acierto (recall) y falsas activaciones por hora medidos cada pocos miles de pasos con el conjunto de validación. Lo normal es que el acierto suba y las falsas activaciones bajen." />
-          </p>
+          </h4>
           <CurveChart series={seriesFromCurve(job.curve)} height={208} />
         </div>
-      )}
+  ) : null
 
+  const resultBlocks = (
+    <>
       {report && (
         <MetricCards
           columns={4}
@@ -300,10 +244,10 @@ export function WakewordJobDetail({
 
       {rocRows.length > 1 && (
         <div id={`ww-threshold-${job.id}`} className="space-y-2 rounded-md border border-border p-3">
-          <p className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+          <h4 className="flex items-center gap-1 text-sm font-semibold">
             Umbral: falsas activaciones por hora ↔ rechazos
             <Hint text="Cada punto es un umbral: hacia la izquierda se activa menos sin querer pero te ignora más veces. Mueve el deslizador y guárdalo para que ESPHome lo use." />
-          </p>
+          </h4>
           <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={rocRows} margin={{ top: 5, right: 10, bottom: 15, left: 0 }}>
@@ -352,11 +296,11 @@ export function WakewordJobDetail({
 
       {report && report.by_source.length > 0 && (
         <div id={`ww-by-source-${job.id}`} className="space-y-1">
-        <p className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
+        <h4 className="flex items-center gap-1 text-sm font-semibold">
           Acierto por tipo de voz
           <Hint text="Tomas limpias que el modelo no vio al entrenar, con el umbral elegido al entrenar. «Casi palabras» son frases parecidas que NO deben activarlo: cuantas menos se cuelen, mejor." />
-        </p>
-        <table className="w-full text-xs">
+        </h4>
+        <table className="w-full text-sm">
           <thead className="text-left text-muted-foreground">
             <tr>
               <th className="py-1">Voces</th>
@@ -444,9 +388,13 @@ export function WakewordJobDetail({
         </details>
       )}
 
-      {job.status === "completed" && (
-        <div id={`ww-esphome-${job.id}`} className="space-y-3 rounded-md border border-border p-3">
-          <p className="text-xs font-medium text-muted-foreground">Usarlo en ESPHome</p>
+
+    </>
+  )
+
+  const esphomeBlock = (
+    <div id={`ww-esphome-${job.id}`}>
+        <SectionCard icon={Cpu} tone="violet" title="Usarlo en ESPHome" description="Descarga el modelo o enlázalo desde el YAML del dispositivo.">
           <div className="flex flex-wrap gap-2">
             {(["tflite", "json", "zip"] as const).map((kind) => (
               <a
@@ -483,23 +431,101 @@ export function WakewordJobDetail({
               <AlertTriangle size={12} /> El servidor no ha devuelto la URL pública todavía.
             </p>
           )}
+        </SectionCard>
         </div>
+  )
+
+  return (
+    <div className="space-y-4">
+      <section className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-sm">
+        <div className="flex min-w-0 items-start gap-3">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary"><AudioLines size={22} /></span>
+          <div className="min-w-0">
+          <h3 className="flex flex-wrap items-baseline gap-x-2 text-xl font-semibold">
+            «{job.wakeWord}»
+            <InlineName value={job.name ?? ""} placeholder="Nombre del trabajo" ariaLabel="Cambiar el nombre del trabajo" onSave={rename} className="text-sm font-normal text-muted-foreground">
+              {job.name ? <span className="truncate">{job.name}</span> : <span className="italic">sin nombre</span>}
+            </InlineName>
+          </h3>
+          <p className="text-sm text-muted-foreground">
+            {languageLabel(job.language)}
+            {job.gpu != null ? ` · GPU ${job.gpu}` : ""}
+            {job.config.train?.steps ? ` · ${job.config.train.steps.toLocaleString()} pasos` : ""}
+            {job.config.target_faph != null ? ` · meta: ${job.config.target_faph} falsas activaciones por hora` : ""}
+            {job.startedAt ? ` · ${job.finishedAt ? "duró" : "lleva"} ${elapsed(job.startedAt, job.finishedAt)}` : ""}
+            {job.finishedAt ? ` · terminó ${clockTime(Date.parse(job.finishedAt))}` : ""}
+          </p>
+          {job.parentId && onOpenJob && (
+            <button type="button" onClick={() => onOpenJob(job.parentId!)} className="text-xs text-primary underline-offset-2 hover:underline">
+              Reentrenado a partir de otro trabajo: ver el anterior
+            </button>
+          )}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge status={job.status} waiting={active && !!job.progress?.waiting} />
+          {!active && (
+            <button type="button" onClick={() => onImprove(job)} className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted"
+              title="Abre el asistente con la configuración de este trabajo para cambiar voces, pasos o negativos; crea un trabajo nuevo y reutiliza lo que no cambie">
+              <Settings2 size={12} /> Cambiar ajustes y reentrenar
+            </button>
+          )}
+          {active ? (
+            <ConfirmAction
+              title="Cancelar el entrenamiento"
+              description="Se para el contenedor y se libera la GPU. Las etapas terminadas se conservan: «Mejorar» puede reutilizar las muestras ya generadas."
+              confirmLabel="Cancelar entrenamiento"
+              onConfirm={() => act("cancel")}
+              className="inline-flex items-center gap-1 rounded-md border border-red-500/40 px-2 py-1 text-xs text-red-200 hover:bg-red-500/20"
+            >
+              <Ban size={12} /> Cancelar
+            </ConfirmAction>
+          ) : (
+            <ConfirmAction
+              title="Borrar la palabra de activación"
+              description="Se borran la carpeta del trabajo y sus ficheros; la URL de ESPHome dejará de funcionar. Tus grabaciones no se borran."
+              confirmLabel="Borrar"
+              onConfirm={() => act("delete")}
+            >
+              <Trash2 size={12} /> Borrar
+            </ConfirmAction>
+          )}
+        </div>
+      </section>
+
+      {job.status !== "completed" && (
+        <SectionCard icon={ListChecks} tone="sky" title="Progreso" description="Cada fase del entrenamiento, cuánto lleva y cuánto queda.">
+          {active && <WaitingNotice job={job} />}
+          <PhaseTimeline job={job} />
+          {job.error && <pre className="whitespace-pre-wrap rounded-md bg-red-500/10 p-2 text-xs text-red-200">{job.error}</pre>}
+          {curveBlock}
+        </SectionCard>
       )}
 
       {job.status === "completed" && (
-        <div id={`ww-voice-test-${job.id}`}>
-          <VoiceTestPanel
-            jobId={job.id}
-            cutoff={served}
-            onAddPositive={(blob, filename) => improve.addTake("positive", blob, filename)}
-            onAddAmbient={(blob, filename) => improve.addTake("ambient", blob, filename)}
-          />
-        </div>
+        <SectionCard icon={Trophy} tone="emerald" title="Resultado" description="Cómo funciona el modelo: en llano, con cifras y por tipo de voz.">
+          <ResultSummary job={job} cutoff={served} />
+          {resultBlocks}
+        </SectionCard>
       )}
+
+      {job.status === "completed" && esphomeBlock}
 
       {(active || job.status === "completed") && <ImproveWithVoice job={job} improve={improve} onOpenJob={onOpenJob} />}
 
-      <LogViewer load={() => api.training.wakeword.jobs.log(job.id, 300)} active={active} sourceKey={job.id} />
+      {job.status === "completed" && (
+        <TestCard
+          job={job}
+          cutoff={served}
+          onAddPositive={(blob, filename) => improve.addTake("positive", blob, filename)}
+          onAddAmbient={(blob, filename) => improve.addTake("ambient", blob, filename)}
+          onOpenDevices={onOpenDevices}
+        />
+      )}
+
+      <section className="rounded-xl border border-border bg-card p-4 shadow-sm">
+        <LogViewer load={() => api.training.wakeword.jobs.log(job.id, 300)} active={active} sourceKey={job.id} />
+      </section>
     </div>
   )
 }
