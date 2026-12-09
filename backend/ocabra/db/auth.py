@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Text, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ocabra.database import Base
@@ -101,6 +101,13 @@ class ApiKey(Base):
     # Tope de rol de la clave: la clave actúa con el menor entre este y el rol
     # de su dueño. NULL = el rol del dueño (lo de siempre). Migración 0069.
     max_role: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # What the key may call (core/api_key_scopes.py): named scopes ("read",
+    # "chat"…) and endpoint rules ("POST /v1/chat/completions"). NULL = no
+    # restriction, everything the owner's role allows. Migration 0070.
+    scopes: Mapped[list[str] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True, default=None
+    )
 
     user: Mapped[User] = relationship("User", back_populates="api_keys")
     group: Mapped[Group | None] = relationship("Group", foreign_keys=[group_id])

@@ -50,12 +50,43 @@ class CreateApiKeyRequest(BaseModel):
     # Tope de rol de la clave (null = el del dueño). Nunca por encima del de
     # quien la crea.
     max_role: RoleName | None = None
+    # What the key may call (core/api_key_scopes.py); null = everything the
+    # owner's role allows.
+    scopes: list[str] | None = None
 
 
 class UpdateApiKeyRequest(BaseModel):
+    # Omitted fields are left unchanged; ``max_role``/``scopes`` present and
+    # null remove the cap / the restriction.
     request_class: RequestClass | None = None
-    # Presente y null = quitar el tope (vuelve al rol del dueño).
     max_role: RoleName | None = None
+    scopes: list[str] | None = None
+
+
+def resolve_new_key_scopes(requested: list[str] | None, creator: UserContext) -> list[str] | None:
+    """Validated scopes for a key being created or edited by ``creator``.
+
+    400 for an invalid list. A key created with a scoped key cannot get more
+    than the creating key: without explicit scopes it inherits them, and
+    wider ones are refused with 403.
+    """
+    from ocabra.core.api_key_scopes import ScopeError, normalize_scopes, scopes_within
+
+    try:
+        scopes = normalize_scopes(requested)
+    except ScopeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    parent = creator.key_scopes if creator.via_api_key else None
+    if parent is None:
+        return scopes
+    if scopes is None:
+        return list(parent)
+    if not scopes_within(scopes, parent):
+        raise HTTPException(
+            status_code=403,
+            detail="A key cannot grant scopes beyond those of the key that creates it.",
+        )
+    return scopes
 
 
 # ── Helper ────────────────────────────────────────────────────────────────────
@@ -302,6 +333,41 @@ async def me(
         "email": db_user.email,
         "role": db_user.role,
         "created_at": db_user.created_at.isoformat(),
+        # Only when called with an API key: its scopes (null = unrestricted).
+        **({"key_scopes": user.key_scopes} if user.via_api_key else {}),
+    }
+
+
+@router.get(
+    "/auth/scopes",
+    summary="List API key scopes",
+    description=(
+        "Catalogue of named scopes an API key can be limited to, plus the syntax of endpoint rules."
+    ),
+    responses={401: {"description": "Not authenticated"}},
+)
+async def list_api_key_scopes(
+    user: Annotated[UserContext, Depends(require_role("user"))],
+) -> dict:
+    """Return the scopes an API key can be restricted to.
+
+    Returns:
+        ``{ scopes: [{ id, label, description }], presets: { name: [scope] },
+        endpoint_rule: str }`` — ``endpoint_rule`` explains the
+        ``"METHOD /path"`` form for arbitrary endpoints.
+
+    Raises:
+        HTTP 401: If the caller is not authenticated.
+    """
+    from ocabra.core.api_key_scopes import METHODS, PRESETS, catalog
+
+    return {
+        "scopes": catalog(),
+        "presets": {k: list(v) for k, v in PRESETS.items()},
+        "endpoint_rule": (
+            f"'METHOD /path' or 'METHOD /path/*' (path and below); METHOD in "
+            f"{', '.join(METHODS)} or *; path under /v1, /api or /ocabra"
+        ),
     }
 
 
@@ -431,6 +497,7 @@ async def list_api_keys(
             "created_at": k.created_at.isoformat(),
             "request_class": k.request_class,
             "max_role": k.max_role,
+            "scopes": k.scopes,
         }
         for k in keys
     ]
@@ -456,21 +523,27 @@ async def create_api_key(
     returned.  It is not stored and cannot be recovered.
 
     Args:
-        body: ``{ name, expires_in_days, request_class, max_role }`` —
+        body: ``{ name, expires_in_days, request_class, max_role, scopes }`` —
             ``expires_in_days=null`` means no expiry; ``request_class`` is
             ``interactive`` (default) or ``background`` (yields to interactive
             traffic, never evicts models; 503 ``background_waiting`` +
             ``Retry-After`` when it has to wait); ``max_role`` caps the key's
             permissions (``user`` / ``model_manager`` / ``system_admin``; null =
-            the owner's role). A key created with another key never gets more
-            than the creating key's own role.
+            the owner's role); ``scopes`` limits what the key may call (named
+            scopes such as ``read`` or ``chat``, or ``"METHOD /path"`` rules;
+            see ``GET /ocabra/auth/scopes``) — null means everything the role
+            allows. A key created with another key never gets more than the
+            creating key: neither a higher role nor wider scopes.
 
     Returns:
-        ``{ id, name, key_prefix, expires_at, key, group_id, request_class, max_role }``
+        ``{ id, name, key_prefix, expires_at, key, group_id, request_class,
+        max_role, scopes }``
 
     Raises:
-        HTTP 400: If ``max_role`` is above the caller's role.
+        HTTP 400: If ``max_role`` is above the caller's role, or ``scopes`` has
+            an unknown scope or a malformed rule.
         HTTP 401: If the caller is not authenticated.
+        HTTP 403: If a key tries to create a key wider than itself.
     """
     from ocabra.core.auth_manager import generate_api_key
     from ocabra.database import AsyncSessionLocal
@@ -497,6 +570,7 @@ async def create_api_key(
         # user.role ya es el rol efectivo de la clave que crea: la nueva no
         # puede saltarse su tope.
         max_role = user.role
+    scopes = resolve_new_key_scopes(body.scopes, user)
 
     now = datetime.now(UTC)
     expires_at = None
@@ -517,6 +591,7 @@ async def create_api_key(
             group_id=None,
             request_class=body.request_class,
             max_role=max_role,
+            scopes=scopes,
         )
         session.add(api_key)
         await session.commit()
@@ -533,6 +608,7 @@ async def create_api_key(
         "group_id": str(api_key.group_id) if api_key.group_id else None,
         "request_class": api_key.request_class,
         "max_role": api_key.max_role,
+        "scopes": api_key.scopes,
     }
 
 
@@ -570,8 +646,8 @@ async def purge_own_revoked_api_keys(
     "/auth/keys/{key_id}",
     summary="Update API key",
     description=(
-        "Change the request class of one of the authenticated user's API keys "
-        "(interactive or background). Needs a signed-in session."
+        "Change the request class (interactive or background), the role cap or the scopes of "
+        "one of the authenticated user's API keys. Needs a signed-in session."
     ),
     responses={
         401: {"description": "Not authenticated"},
@@ -584,8 +660,8 @@ async def update_api_key(
     body: UpdateApiKeyRequest,
     user: Annotated[UserContext, Depends(require_role("user"))],
 ) -> dict:
-    """Change the ``request_class`` or the role cap of one of the caller's own
-    API keys.
+    """Change the ``request_class``, the role cap or the ``scopes`` of one of
+    the caller's own API keys.
 
     A ``background`` key's requests yield to interactive traffic and never
     evict loaded models (they get 503 ``background_waiting`` with
@@ -594,15 +670,18 @@ async def update_api_key(
 
     Args:
         key_id: UUID of the API key.
-        body: ``{ request_class?, max_role? }`` — ``request_class`` is
-            ``interactive`` or ``background``; ``max_role`` caps the key's role
-            (``null`` removes the cap). Omitted fields are left unchanged.
+        body: ``{ request_class?, max_role?, scopes? }`` — ``request_class``
+            is ``interactive`` or ``background``; ``max_role`` caps the key's
+            role (``null`` removes the cap); ``scopes`` replaces the key's
+            scopes (``null`` removes the restriction). Omitted fields are left
+            unchanged.
 
     Returns:
-        ``{ id, name, key_prefix, request_class, max_role }``
+        ``{ id, name, key_prefix, request_class, max_role, scopes }``
 
     Raises:
-        HTTP 400: If ``max_role`` is above the caller's role.
+        HTTP 400: If ``max_role`` is above the caller's role or ``scopes`` is
+            invalid.
         HTTP 401: If the caller is not authenticated.
         HTTP 403: If called with an API key.
         HTTP 404: If the key does not exist or does not belong to the caller.
@@ -617,6 +696,8 @@ async def update_api_key(
 
     require_session(user)
     check_key_max_role(body.max_role, user.role)
+    scopes_given = "scopes" in body.model_fields_set
+    scopes = resolve_new_key_scopes(body.scopes, user) if scopes_given else None
     try:
         parsed_key_id = uuid.UUID(key_id)
     except ValueError as exc:
@@ -634,6 +715,8 @@ async def update_api_key(
             api_key.request_class = body.request_class
         if "max_role" in body.model_fields_set:
             api_key.max_role = body.max_role
+        if scopes_given:
+            api_key.scopes = scopes
         await session.commit()
         result = {
             "id": str(api_key.id),
@@ -641,13 +724,15 @@ async def update_api_key(
             "key_prefix": api_key.key_prefix,
             "request_class": api_key.request_class,
             "max_role": api_key.max_role,
+            "scopes": api_key.scopes,
         }
 
     logger.info(
         "auth_api_key_updated",
         username=user.username,
         key_id=key_id,
-        request_class=body.request_class,
+        request_class=api_key.request_class,
+        scopes=api_key.scopes,
     )
     return result
 

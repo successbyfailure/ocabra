@@ -402,7 +402,14 @@ async def resolve_inflight_auth_meta(request: Request) -> dict:
         return {}
     if ctx is None or ctx.is_anonymous:
         return {}
+    from ocabra.core.api_key_scopes import scopes_allow
+
     return {
+        # The key's scopes do not cover this call: the endpoint will answer
+        # 403, so it must not take a slot or wait in a queue first.
+        "scope_denied": not scopes_allow(
+            getattr(ctx, "key_scopes", None), request.method, request.url.path
+        ),
         "user_id": ctx.user_id,
         "username": ctx.username,
         "api_key_name": ctx.api_key_name,
@@ -811,6 +818,11 @@ class AdmissionMiddleware:
                 )  # fmt: skip
                 return
             auth_meta = await resolve_inflight_auth_meta(request)
+            if auth_meta.get("scope_denied"):
+                # Straight to the app, unadmitted: its auth dependency answers
+                # the 403 insufficient_scope without touching any model.
+                await self.app(scope, receive, send)
+                return
             undo_peer_rules = apply_peer_rules(request, auth_meta)
             undo_request_class = apply_request_class(request, auth_meta)
             remote_bound = await request_bound_for_peer(request, mm, model_key)

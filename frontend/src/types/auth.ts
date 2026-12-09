@@ -25,9 +25,27 @@ export interface ApiKey {
   requestClass?: ApiKeyRequestClass;
   /** Tope de rol: la clave actúa con el menor entre este y el de su dueño (null = el del dueño). */
   maxRole?: UserRole | null;
+  /**
+   * Qué puede llamar la clave: scopes con nombre («read», «chat»…) o reglas
+   * «MÉTODO /ruta». null = todo lo que permita el rol.
+   */
+  scopes?: string[] | null;
 }
 
 export type ApiKeyRequestClass = "interactive" | "background";
+
+/** Un scope con nombre del catálogo (GET /ocabra/auth/scopes). */
+export interface ApiKeyScopeInfo {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface ApiKeyScopeCatalog {
+  scopes: ApiKeyScopeInfo[];
+  presets: Record<string, string[]>;
+  endpointRule: string;
+}
 
 // An API key as seen by an admin in the "all keys" view, including its owner.
 export interface AdminApiKey extends ApiKey {

@@ -16,6 +16,34 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.199.0 — 2026-12-09
+
+- **Claves de API limitadas a ciertos endpoints (scopes).** Hasta ahora una
+  clave podía llamar a cualquier endpoint que permitiera el rol de su dueño.
+  Ahora, al crearla (`POST /ocabra/auth/keys` o
+  `POST /ocabra/users/{id}/keys`), puedes pasar `scopes`, una lista que
+  combina scopes con nombre y endpoints concretos. El catálogo, con la
+  descripción de cada uno, está en `GET /ocabra/auth/scopes`.
+  - **Scopes con nombre:** `read` (cualquier GET: solo lectura), `models:read`,
+    `chat`, `embeddings`, `audio` (incluida la WebSocket `/v1/realtime`),
+    `images`, `video`, `files`, `batches`, `models:manage` (`/api/pull` y
+    `/api/delete`) y `admin` (toda `/ocabra/*`).
+  - **Endpoints concretos:** `"POST /v1/chat/completions"` o
+    `"GET /ocabra/stats/*"` (la ruta y todo lo que cuelga de ella). El método
+    puede ser `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `WS` o `*`.
+  - Una llamada que los scopes no cubren recibe **403** con
+    `error.code: "insufficient_scope"` (en la WebSocket de Realtime, cierre
+    1008), sin esperar turno ni cargar ningún modelo.
+  - Los scopes se suman al rol y a `max_role`: nunca dan más de lo que
+    permita el rol. `GET /ocabra/auth/me` siempre está permitido y, llamado
+    con una clave, devuelve también `key_scopes`.
+  - `scopes: null`, o no enviarlo, significa sin límite. Las claves que ya
+    tenías no cambian. Se cambian después con `PATCH` sobre la clave
+    (`scopes: null` quita el límite) y salen en los listados.
+  - Un scope desconocido o una regla mal escrita dan **400**. Una clave creada
+    con otra clave con scopes hereda sus scopes, y pedir unos más amplios da
+    **403**.
+
 ## 0.198.0 — 2026-12-09
 
 - **Los modelos repartidos entre dos GPUs ya no fallan con «GPU N shard: need

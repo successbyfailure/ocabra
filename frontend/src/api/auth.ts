@@ -8,6 +8,7 @@ import type {
   AdminUser,
   ApiKey,
   ApiKeyRequestClass,
+  ApiKeyScopeCatalog,
   AuthUser,
   CreateGroupPayload,
   CreateUserPayload,
@@ -84,7 +85,13 @@ export function toApiKey(raw: unknown): ApiKey {
     createdAt: String(d.created_at ?? d.createdAt ?? ""),
     requestClass: (d.request_class ?? d.requestClass) === "background" ? "background" : "interactive",
     maxRole: toMaxRole(d.max_role ?? d.maxRole),
+    scopes: toScopes(d.scopes),
   };
+}
+
+
+function toScopes(value: unknown): string[] | null {
+  return Array.isArray(value) ? value.map(String) : null;
 }
 
 
@@ -130,6 +137,7 @@ export const authApiModule = {
       expiresInDays?: number | null,
       requestClass: ApiKeyRequestClass = "interactive",
       maxRole: UserRole | null = null,
+      scopes: string[] | null = null,
     ): Promise<ApiKey & { key: string }> => {
       const raw = await request<Record<string, unknown>>(
         "POST",
@@ -139,9 +147,36 @@ export const authApiModule = {
           expires_in_days: expiresInDays ?? null,
           request_class: requestClass,
           max_role: maxRole,
+          scopes,
         },
       );
       return { ...toApiKey(raw), key: String(raw.key ?? "") };
+    },
+
+    /** Cambia los scopes de una clave propia (null = sin límite). */
+    setKeyScopes: async (keyId: string, scopes: string[] | null): Promise<ApiKey> =>
+      toApiKey(
+        await request<unknown>("PATCH", `/ocabra/auth/keys/${encodeURIComponent(keyId)}`, {
+          scopes,
+        }),
+      ),
+
+    /** Catálogo de scopes con nombre, atajos y sintaxis de las reglas. */
+    listScopes: async (): Promise<ApiKeyScopeCatalog> => {
+      const raw = await request<Record<string, unknown>>("GET", "/ocabra/auth/scopes");
+      const scopes = Array.isArray(raw.scopes) ? raw.scopes : [];
+      const presets = isRecord(raw.presets) ? raw.presets : {};
+      return {
+        scopes: scopes.filter(isRecord).map((s) => ({
+          id: String(s.id ?? ""),
+          label: String(s.label ?? s.id ?? ""),
+          description: String(s.description ?? ""),
+        })),
+        presets: Object.fromEntries(
+          Object.entries(presets).map(([k, v]) => [k, Array.isArray(v) ? v.map(String) : []]),
+        ),
+        endpointRule: String(raw.endpoint_rule ?? ""),
+      };
     },
 
     revokeKey: (keyId: string): Promise<void> =>
@@ -205,6 +240,7 @@ export const authApiModule = {
         groupId?: string | null;
         requestClass?: ApiKeyRequestClass;
         maxRole?: UserRole | null;
+        scopes?: string[] | null;
       },
     ) =>
       request<{
@@ -221,7 +257,16 @@ export const authApiModule = {
         group_id: payload.groupId ?? null,
         request_class: payload.requestClass ?? "interactive",
         max_role: payload.maxRole ?? null,
+        scopes: payload.scopes ?? null,
       }),
+    /** Cambia los scopes de una clave de otro usuario (null = sin límite). */
+    setKeyScopes: async (userId: string, keyId: string, scopes: string[] | null): Promise<void> => {
+      await request<unknown>(
+        "PATCH",
+        `/ocabra/users/${encodeURIComponent(userId)}/keys/${encodeURIComponent(keyId)}`,
+        { scopes },
+      );
+    },
     /** Cambia el tope de rol de una clave de otro usuario (null = quitarlo). */
     setKeyMaxRole: async (userId: string, keyId: string, maxRole: UserRole | null): Promise<void> => {
       await request<unknown>(

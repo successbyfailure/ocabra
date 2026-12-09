@@ -481,6 +481,14 @@ vacían.
 - Autorizar un perfil `router` autoriza su uso indirecto de targets, pero no
   concede acceso directo a esos targets ni los añade por separado a `/v1/models`
   o `/api/tags`.
+- Una API key puede tener menos permisos que su dueño de dos formas, que se
+  suman: `api_keys.max_role` (tope de rol) y `api_keys.scopes` (qué endpoints
+  puede llamar; `NULL` = todos los que permita el rol). Los scopes los define
+  y comprueba `core/api_key_scopes.py`; se aplican en `get_current_user`
+  (403 `insufficient_scope`), en la WebSocket de Realtime y en la admisión
+  (una clave sin el scope no ocupa hueco). Un endpoint nuevo queda cubierto
+  sin hacer nada; si es de inferencia, añádelo al scope con nombre que le
+  toque para que las claves «solo inferencia» lo vean.
 
 ### 5.6 Servicios interactivos
 

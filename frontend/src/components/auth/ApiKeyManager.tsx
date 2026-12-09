@@ -5,6 +5,7 @@ import { formatDate } from "@/lib/format"
 import { useAuthStore } from "@/stores/authStore"
 import type { ApiKey, ApiKeyRequestClass, UserRole } from "@/types"
 import { MaxRoleBadge, MaxRolePicker } from "./MaxRolePicker"
+import { ScopesBadge, ScopesEditor, ScopesPicker } from "./ScopesPicker"
 import { RequestClassPicker, requestClassLabel } from "./RequestClassPicker"
 
 function keyStatus(key: ApiKey): "active" | "revoked" | "expired" {
@@ -53,6 +54,7 @@ function NewKeyDialog({ onClose, onCreated }: NewKeyDialogProps) {
   const [expiryDays, setExpiryDays] = useState<number | null>(180)
   const [requestClass, setRequestClass] = useState<ApiKeyRequestClass>("interactive")
   const [maxRole, setMaxRole] = useState<UserRole | null>(null)
+  const [scopes, setScopes] = useState<string[] | null>(null)
   const ownRole = useAuthStore((s) => s.user?.role) ?? "user"
   const [saving, setSaving] = useState(false)
 
@@ -64,7 +66,7 @@ function NewKeyDialog({ onClose, onCreated }: NewKeyDialogProps) {
     }
     setSaving(true)
     try {
-      const result = await api.auth.createKey(trimmed, expiryDays, requestClass, maxRole)
+      const result = await api.auth.createKey(trimmed, expiryDays, requestClass, maxRole, scopes)
       onCreated(result)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "No se pudo crear la API key")
@@ -75,7 +77,7 @@ function NewKeyDialog({ onClose, onCreated }: NewKeyDialogProps) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-      <div className="w-full max-w-md rounded-lg border border-border bg-card p-5 shadow-lg">
+      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border border-border bg-card p-5 shadow-lg">
         <h2 className="mb-4 text-base font-semibold">Crear nueva API Key</h2>
 
         <div className="space-y-4">
@@ -111,6 +113,7 @@ function NewKeyDialog({ onClose, onCreated }: NewKeyDialogProps) {
 
           <RequestClassPicker value={requestClass} onChange={setRequestClass} />
           <MaxRolePicker owner={ownRole} value={maxRole} onChange={setMaxRole} />
+          <ScopesPicker value={scopes} onChange={setScopes} />
         </div>
 
         <div className="mt-5 flex justify-end gap-2">
@@ -234,6 +237,7 @@ export function ApiKeyManager() {
   const [createdKey, setCreatedKey] = useState<string | null>(null)
   const [revokingId, setRevokingId] = useState<string | null>(null)
   const [confirmRevokeKey, setConfirmRevokeKey] = useState<ApiKey | null>(null)
+  const [editingScopesKey, setEditingScopesKey] = useState<ApiKey | null>(null)
   const [showPurge, setShowPurge] = useState(false)
   const [purging, setPurging] = useState(false)
 
@@ -344,6 +348,7 @@ export function ApiKeyManager() {
                     <td className="px-3 py-2 font-medium">
                       {key.name}
                       <MaxRoleBadge value={key.maxRole} />
+                      <ScopesBadge value={key.scopes} />
                       {key.requestClass === "background" && (
                         <span className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-normal text-amber-300" title="Cede el turno a los usuarios y no expulsa modelos">
                           {requestClassLabel(key.requestClass)}
@@ -360,6 +365,15 @@ export function ApiKeyManager() {
                     </td>
                     <td className="px-3 py-2">
                       {status === "active" ? (
+                        <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingScopesKey(key)}
+                          className="rounded-md border border-border px-2 py-0.5 text-xs hover:bg-muted"
+                          title="Cambiar a qué endpoints puede llamar la clave"
+                        >
+                          Alcance
+                        </button>
                         <button
                           type="button"
                           onClick={() => setConfirmRevokeKey(key)}
@@ -368,6 +382,7 @@ export function ApiKeyManager() {
                         >
                           Revocar
                         </button>
+                        </div>
                       ) : (
                         <span className="text-xs text-muted-foreground">—</span>
                       )}
@@ -392,6 +407,28 @@ export function ApiKeyManager() {
           keyValue={createdKey}
           onClose={() => setCreatedKey(null)}
         />
+      )}
+
+      {editingScopesKey !== null && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border border-border bg-card p-5 shadow-lg">
+            <h2 className="mb-3 text-base font-semibold">Alcance de «{editingScopesKey.name}»</h2>
+            <ScopesEditor
+              initial={editingScopesKey.scopes ?? null}
+              onCancel={() => setEditingScopesKey(null)}
+              onSave={async (scopes) => {
+                try {
+                  const updated = await api.auth.setKeyScopes(editingScopesKey.id, scopes)
+                  setKeys((prev) => prev.map((k) => (k.id === editingScopesKey.id ? { ...k, scopes: updated.scopes } : k)))
+                  toast.success("Alcance de la key actualizado")
+                  setEditingScopesKey(null)
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "No se pudo cambiar el alcance")
+                }
+              }}
+            />
+          </div>
+        </div>
       )}
 
       {confirmRevokeKey !== null && (

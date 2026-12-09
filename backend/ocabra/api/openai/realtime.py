@@ -86,10 +86,15 @@ async def _authenticate_ws(websocket: WebSocket) -> UserContext | None:
 
     if bearer_token:
         from ocabra.api._deps_auth import _resolve_api_key
+        from ocabra.core.api_key_scopes import scopes_allow
         from ocabra.database import AsyncSessionLocal
 
         async with AsyncSessionLocal() as session:
-            return await _resolve_api_key(bearer_token, session)
+            ctx = await _resolve_api_key(bearer_token, session)
+        if ctx is not None and not scopes_allow(ctx.key_scopes, "WS", "/v1/realtime"):
+            logger.info("realtime_api_key_scope_denied", api_key_name=ctx.api_key_name)
+            return None
+        return ctx
 
     # 2. JWT cookie
     cookie_token = websocket.cookies.get("ocabra_session")

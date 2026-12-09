@@ -71,6 +71,9 @@ class UserContext:
     # «interactive» or «background», from the API key (sessions are always
     # interactive). See core/background_requests.py.
     request_class: str = "interactive"
+    # Scopes of the API key used (core/api_key_scopes.py); ``None`` = no
+    # restriction beyond the role (sessions, anonymous, unscoped keys).
+    key_scopes: list[str] | None = None
 
     @property
     def is_admin(self) -> bool:
@@ -274,6 +277,40 @@ async def _resolve_api_key(raw_key: str, session) -> UserContext | None:
         api_key_name=api_key.name,
         via_api_key=True,
         request_class=getattr(api_key, "request_class", None) or "interactive",
+        key_scopes=getattr(api_key, "scopes", None),
+    )
+
+
+def enforce_key_scopes(ctx: UserContext, method: str, path: str) -> None:
+    """403 ``insufficient_scope`` if the caller's API key does not cover the call.
+
+    Sessions and unscoped keys pass. Runs before any role check, so a scoped
+    admin key is limited to its scopes too.
+    """
+    from ocabra.core.api_key_scopes import scopes_allow
+
+    if ctx.key_scopes is None or scopes_allow(ctx.key_scopes, method, path):
+        return
+    logger.info(
+        "auth_api_key_scope_denied",
+        api_key_name=ctx.api_key_name,
+        username=ctx.username,
+        method=method,
+        path=path,
+    )
+    raise HTTPException(
+        status_code=403,
+        detail={
+            "error": {
+                "message": (
+                    f"This API key's scopes do not allow {method.upper()} {path}. "
+                    f"Key scopes: {', '.join(ctx.key_scopes) or '(none)'}."
+                ),
+                "type": "permission_error",
+                "param": None,
+                "code": "insufficient_scope",
+            }
+        },
     )
 
 
@@ -509,6 +546,7 @@ async def get_current_user(request: Request) -> UserContext:
             raw_key = auth_header[len("Bearer ") :]
             ctx = await _resolve_api_key(raw_key, session)
             if ctx is not None:
+                enforce_key_scopes(ctx, request.method, request.url.path)
                 request.state.auth_user = ctx
                 return ctx
             # Header present but key invalid → 401.

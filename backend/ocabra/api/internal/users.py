@@ -431,6 +431,7 @@ async def list_user_api_keys(
             "created_at": k.created_at.isoformat(),
             "request_class": k.request_class,
             "max_role": k.max_role,
+            "scopes": k.scopes,
         }
         for k in keys
     ]
@@ -475,6 +476,7 @@ async def list_all_api_keys(
             "username": username,
             "request_class": k.request_class,
             "max_role": k.max_role,
+            "scopes": k.scopes,
         }
         for k, username in rows
     ]
@@ -580,7 +582,7 @@ async def update_user_api_key(
     body: UpdateUserApiKeyRequest,
     caller: Annotated[UserContext, Depends(require_role("system_admin"))],
 ) -> dict:
-    """Change the request class or the role cap of a user's API key.
+    """Change the request class, the role cap or the scopes of a user's API key.
 
     Requires: system_admin (with a session). A ``background`` key's requests
     yield to interactive traffic and never evict loaded models (503
@@ -589,16 +591,18 @@ async def update_user_api_key(
     Args:
         user_id: UUID of the key's owner.
         key_id: UUID of the API key.
-        body: ``{ request_class?, max_role? }`` — ``request_class`` is
-            ``interactive`` or ``background``; ``max_role`` caps the key's role
-            below its owner's (``null`` removes the cap). Omitted fields are
-            left unchanged.
+        body: ``{ request_class?, max_role?, scopes? }`` — ``request_class``
+            is ``interactive`` or ``background``; ``max_role`` caps the key's
+            role below its owner's (``null`` removes the cap); ``scopes``
+            replaces the key's scopes (``null`` removes the restriction, see
+            ``GET /ocabra/auth/scopes``). Omitted fields are left unchanged.
 
     Returns:
-        ``{ id, name, key_prefix, request_class, max_role }``
+        ``{ id, name, key_prefix, request_class, max_role, scopes }``
 
     Raises:
-        HTTP 400: If ``max_role`` is above the owner's role.
+        HTTP 400: If ``max_role`` is above the owner's role or ``scopes`` is
+            invalid.
         HTTP 403: If called with an API key.
         HTTP 404: If the key does not exist or does not belong to the user.
     """
@@ -609,6 +613,8 @@ async def update_user_api_key(
     from ocabra.db.auth import ApiKey, User
 
     require_session(caller)
+    scopes_given = "scopes" in body.model_fields_set
+    scopes = _validated_scopes(body.scopes) if scopes_given else None
     try:
         parsed_user_id = uuid.UUID(user_id)
         parsed_key_id = uuid.UUID(key_id)
@@ -629,6 +635,8 @@ async def update_user_api_key(
             api_key.max_role = body.max_role
         if body.request_class is not None:
             api_key.request_class = body.request_class
+        if scopes_given:
+            api_key.scopes = scopes
         await session.commit()
         result = {
             "id": str(api_key.id),
@@ -636,14 +644,16 @@ async def update_user_api_key(
             "key_prefix": api_key.key_prefix,
             "request_class": api_key.request_class,
             "max_role": api_key.max_role,
+            "scopes": api_key.scopes,
         }
 
     logger.info(
         "user_api_key_updated_by_admin",
         target_user_id=user_id,
         key_id=key_id,
-        request_class=body.request_class,
+        request_class=api_key.request_class,
         max_role=result["max_role"],
+        scopes=api_key.scopes,
         by=caller.username,
     )
     return result
@@ -711,12 +721,27 @@ class CreateUserApiKeyRequest(BaseModel):
     request_class: Literal["interactive", "background"] = "interactive"
     # Tope de rol de la clave (null = el del usuario); nunca por encima de él.
     max_role: Literal["user", "model_manager", "system_admin"] | None = None
+    # What the key may call (core/api_key_scopes.py); null = everything the
+    # owner's role allows.
+    scopes: list[str] | None = None
 
 
 class UpdateUserApiKeyRequest(BaseModel):
+    # Omitted fields are left unchanged; ``max_role``/``scopes`` present and
+    # null remove the cap / the restriction.
     request_class: Literal["interactive", "background"] | None = None
-    # Presente y null = quitar el tope.
     max_role: Literal["user", "model_manager", "system_admin"] | None = None
+    scopes: list[str] | None = None
+
+
+def _validated_scopes(scopes: list[str] | None) -> list[str] | None:
+    """Normalised scopes, or 400 for an unknown scope / malformed rule."""
+    from ocabra.core.api_key_scopes import ScopeError, normalize_scopes
+
+    try:
+        return normalize_scopes(scopes)
+    except ScopeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/users/{user_id}/keys", status_code=201)
@@ -731,18 +756,20 @@ async def create_user_api_key(
 
     Args:
         user_id: UUID of the target user.
-        body: { name, expires_in_days?, request_class?, max_role? } —
+        body: { name, expires_in_days?, request_class?, max_role?, scopes? } —
             ``request_class`` is ``interactive`` (default) or ``background``;
             ``max_role`` caps the key's role below the user's (null = the
-            user's role).
+            user's role); ``scopes`` limits what the key may call (null =
+            everything the role allows; see ``GET /ocabra/auth/scopes``).
 
     Returns:
         { id, name, keyPrefix, key, expiresAt, createdAt, groupId, requestClass,
-        maxRole }
+        maxRole, scopes }
         The raw key is shown only once.
 
     Raises:
-        HTTP 400: If ``max_role`` is above the user's role.
+        HTTP 400: If ``max_role`` is above the user's role or ``scopes`` is
+            invalid.
         HTTP 404: If the user does not exist.
     """
     import secrets
@@ -755,6 +782,7 @@ async def create_user_api_key(
     from ocabra.db.auth import ApiKey, User
 
     require_session(caller)  # a leaked admin key must not mint keys (SEG-19)
+    scopes = _validated_scopes(body.scopes)
 
     try:
         parsed_id = uuid.UUID(user_id)
@@ -788,6 +816,7 @@ async def create_user_api_key(
             group_id=None,
             request_class=body.request_class,
             max_role=body.max_role,
+            scopes=scopes,
         )
         session.add(api_key)
         await session.commit()
@@ -809,4 +838,5 @@ async def create_user_api_key(
         "groupId": str(api_key.group_id) if api_key.group_id else None,
         "requestClass": api_key.request_class,
         "maxRole": api_key.max_role,
+        "scopes": api_key.scopes,
     }

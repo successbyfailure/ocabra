@@ -8,6 +8,7 @@ import { formatDate } from "@/lib/format"
 import type { AdminUser, ApiKey, ApiKeyRequestClass, UserRole } from "@/types"
 import { RequestClassPicker } from "@/components/auth/RequestClassPicker"
 import { MaxRoleBadge, MaxRolePicker, lowerRoles, maxRoleLabel } from "@/components/auth/MaxRolePicker"
+import { ScopesBadge, ScopesEditor, ScopesPicker } from "@/components/auth/ScopesPicker"
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -432,9 +433,11 @@ function ApiKeysModal({ user, onClose }: ApiKeysModalProps) {
   const [keys, setKeys] = useState<ApiKey[]>([])
   const [loading, setLoading] = useState(false)
   const [revoking, setRevoking] = useState<string | null>(null)
+  const [editingScopes, setEditingScopes] = useState<string | null>(null)
 
   useEffect(() => {
     if (!user) return
+    setEditingScopes(null)
     setLoading(true)
     api.users.listKeys(user.id)
       .then(setKeys)
@@ -450,6 +453,18 @@ function ApiKeysModal({ user, onClose }: ApiKeysModalProps) {
       toast.success(value ? `La key queda con permisos de ${maxRoleLabel(value)}.` : "La key vuelve a tener los permisos del usuario.")
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "No se pudo cambiar el tope.")
+    }
+  }
+
+  async function handleScopes(keyId: string, scopes: string[] | null) {
+    if (!user) return
+    try {
+      await api.users.setKeyScopes(user.id, keyId, scopes)
+      setKeys((prev) => prev.map((k) => (k.id === keyId ? { ...k, scopes } : k)))
+      setEditingScopes(null)
+      toast.success(scopes === null ? "La key vuelve a poder llamar a todo lo que permita su rol." : "Alcance de la key actualizado.")
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "No se pudo cambiar el alcance.")
     }
   }
 
@@ -490,13 +505,14 @@ function ApiKeysModal({ user, onClose }: ApiKeysModalProps) {
           ) : keys.length === 0 ? (
             <p className="text-sm text-muted-foreground text-center py-6">No hay API keys.</p>
           ) : (
-            <div className="space-y-2 max-h-80 overflow-y-auto">
+            <div className="space-y-2 max-h-[60vh] overflow-y-auto">
               {keys.map((k) => (
                 <div key={k.id} className={`flex items-start justify-between rounded-md border border-border p-3 text-sm gap-3 ${k.isRevoked ? "opacity-50" : ""}`}>
                   <div className="min-w-0">
                     <p className="font-medium truncate">
                       {k.name || "(sin nombre)"}
                       <MaxRoleBadge value={k.maxRole} />
+                      <ScopesBadge value={k.scopes} />
                     </p>
                     <p className="text-xs text-muted-foreground font-mono">{k.keyPrefix}…</p>
                     <p className="text-xs text-muted-foreground">
@@ -519,6 +535,25 @@ function ApiKeysModal({ user, onClose }: ApiKeysModalProps) {
                           ))}
                         </select>
                       </label>
+                    )}
+                    {!k.isRevoked && editingScopes !== k.id && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingScopes(k.id)}
+                        className="mt-1 text-xs text-primary hover:underline"
+                      >
+                        Cambiar alcance
+                      </button>
+                    )}
+                    {!k.isRevoked && editingScopes === k.id && (
+                      <div className="mt-2">
+                        <ScopesEditor
+                          initial={k.scopes ?? null}
+                          name={`scopes-${k.id}`}
+                          onCancel={() => setEditingScopes(null)}
+                          onSave={(scopes) => handleScopes(k.id, scopes)}
+                        />
+                      </div>
                     )}
                   </div>
                   {!k.isRevoked && (
@@ -556,13 +591,14 @@ function CreateKeyForUserModal({ user, onClose }: CreateKeyForUserModalProps) {
   const [expiresInDays, setExpiresInDays] = useState("")
   const [requestClass, setRequestClass] = useState<ApiKeyRequestClass>("interactive")
   const [maxRole, setMaxRole] = useState<UserRole | null>(null)
+  const [scopes, setScopes] = useState<string[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [createdKey, setCreatedKey] = useState<string | null>(null)
 
   useEffect(() => {
     if (!user) return
-    setName(""); setExpiresInDays(""); setRequestClass("interactive"); setMaxRole(null); setErr(null); setCreatedKey(null)
+    setName(""); setExpiresInDays(""); setRequestClass("interactive"); setMaxRole(null); setScopes(null); setErr(null); setCreatedKey(null)
   }, [user])
 
   async function handleSubmit(e: FormEvent) {
@@ -578,6 +614,7 @@ function CreateKeyForUserModal({ user, onClose }: CreateKeyForUserModalProps) {
         groupId: null,
         requestClass,
         maxRole,
+        scopes,
       })
       setCreatedKey(result.key)
     } catch (e) {
@@ -603,7 +640,7 @@ function CreateKeyForUserModal({ user, onClose }: CreateKeyForUserModalProps) {
     <Dialog.Root open={!!user} onOpenChange={(v) => { if (!v) handleClose() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card p-6 shadow-xl">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[90vh] w-full max-w-md overflow-y-auto -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card p-6 shadow-xl">
           <div className="mb-4 flex items-center justify-between">
             <Dialog.Title className="text-lg font-semibold">
               Crear API Key — <span className="font-mono">{user?.username}</span>
@@ -668,6 +705,7 @@ function CreateKeyForUserModal({ user, onClose }: CreateKeyForUserModalProps) {
               </div>
               <RequestClassPicker value={requestClass} onChange={setRequestClass} name="ck-request-class" />
               {user && <MaxRolePicker owner={user.role} value={maxRole} onChange={setMaxRole} name="ck-max-role" />}
+              <ScopesPicker value={scopes} onChange={setScopes} name="ck-scopes" />
               <p className="text-xs text-muted-foreground">
                 La key heredará los grupos del usuario y, como mucho, sus permisos.
               </p>
