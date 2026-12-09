@@ -175,3 +175,53 @@ async def test_waiting_phrases_are_shared_between_sessions(monkeypatch, tmp_path
     second._tts_ready.set()  # noqa: SLF001
     assert await second._filler_audio("Déjame pensar…")  # noqa: SLF001
     assert _FakeClient.calls == ["Déjame pensar…"]  # the second session reused it
+
+
+class _SpeedClient(_FakeClient):
+    speeds: list[float | None] = []
+
+    async def post(self, url, json=None, **kwargs):
+        _SpeedClient.speeds.append(json.get("speed"))
+        return await super().post(url, json=json, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_realtime_speed_session_then_profile_then_setting(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    session = _session(monkeypatch, tmp_path)
+    monkeypatch.setattr(settings, "realtime_default_tts_speed", 1.1)
+    assert await session._effective_speed() == 1.1  # noqa: SLF001
+
+    registry = MagicMock()
+    registry.list_by_model = AsyncMock(
+        return_value=[SimpleNamespace(is_default=True, request_defaults={"speed": 0.9})]
+    )
+    session._profile_registry = registry  # noqa: SLF001
+    session._profile_speed.clear()  # noqa: SLF001
+    assert await session._effective_speed() == 0.9  # noqa: SLF001
+    session.speed = 1.3
+    assert await session._effective_speed() == 1.3  # noqa: SLF001
+    assert await session._effective_speed(1.5) == 1.5  # noqa: SLF001  (response.create)
+
+    _SpeedClient.speeds = []
+    monkeypatch.setattr("ocabra.core.realtime_session.httpx.AsyncClient", _SpeedClient)
+    await session._synthesize_and_send("Hola.", "r1", "i1")  # noqa: SLF001
+    await session._filler_audio("Un momento…")  # noqa: SLF001
+    assert _SpeedClient.speeds == [1.3, 1.3]
+
+
+@pytest.mark.asyncio
+async def test_cached_audio_is_not_reused_at_another_speed(monkeypatch, tmp_path):
+    session = _session(monkeypatch, tmp_path)
+    session.tts_cache = True
+    _FakeClient.calls = []
+    monkeypatch.setattr("ocabra.core.realtime_session.httpx.AsyncClient", _FakeClient)
+    await session._synthesize_and_send("Hecho.", "r1", "i1", speed=1.0)  # noqa: SLF001
+    await session._synthesize_and_send("Hecho.", "r2", "i2", speed=1.0)  # noqa: SLF001
+    await session._synthesize_and_send("Hecho.", "r3", "i3", speed=1.4)  # noqa: SLF001
+    assert _FakeClient.calls == ["Hecho.", "Hecho."]
+    assert await session._filler_audio("Ya va.", 1.0)  # noqa: SLF001
+    assert await session._filler_audio("Ya va.", 1.2)  # noqa: SLF001
+    assert _FakeClient.calls.count("Ya va.") == 2

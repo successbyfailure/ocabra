@@ -16,6 +16,19 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.190.5 — 2026-12-09
+
+- **Realtime: velocidad de la voz configurable.** Antes la voz de Realtime
+  salía siempre a velocidad 1.0, ignorando lo que pidiera el cliente y el
+  `speed` por defecto del perfil de voz. Ahora acepta `speed` (0.25–4.0, el
+  campo de OpenAI): en `session.update` (GA: `audio.output.speed`; beta: en
+  la raíz) y en `response.create` para una sola respuesta. Sin él, usa el
+  `speed` del perfil de voz (`request_defaults`, igual que
+  `/v1/audio/speech`) y, si no lo tiene, el valor por defecto del servidor
+  (`REALTIME_DEFAULT_TTS_SPEED`, 1.0). Las frases de espera también van a esa
+  velocidad, y la caché de frases ya no reutiliza audio de otra velocidad.
+  `session.updated` devuelve la velocidad en vigor.
+
 ## 0.190.4 — 2026-12-09
 
 - **Realtime: los sonidos de espera también suenan mientras carga el LLM.**

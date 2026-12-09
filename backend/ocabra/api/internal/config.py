@@ -213,6 +213,11 @@ class ServerConfigPatch(BaseModel):
         alias="realtimeTtsCache",
         description="Realtime sessions cache and reuse the audio of short sentences.",
     )
+    realtime_default_tts_speed: float | None = Field(
+        default=None,
+        alias="realtimeTtsSpeed",
+        description="Realtime voice speed by default (0.25-4.0, 1.0 = normal).",
+    )
     realtime_answer_cue: str | None = Field(
         default=None,
         alias="realtimeAnswerCue",
@@ -443,6 +448,7 @@ def _build_config_response(request: Request) -> dict[str, Any]:
         "realtimeThinkingPhraseIntervalS": settings.realtime_thinking_phrase_interval_s,
         "realtimeAnswerCue": settings.realtime_answer_cue,
         "realtimeTtsCache": settings.realtime_default_tts_cache,
+        "realtimeTtsSpeed": settings.realtime_default_tts_speed,
         "realtimeThinkingSound": settings.realtime_thinking_sound,
         "federationEnabled": settings.federation_enabled,
         "federationNodeName": settings.federation_node_name,
@@ -832,6 +838,14 @@ async def patch_config(
     if "realtime_default_tts_cache" in payload:
         settings.realtime_default_tts_cache = bool(payload["realtime_default_tts_cache"])
         await _persist("realtime_default_tts_cache", settings.realtime_default_tts_cache)
+    if payload.get("realtime_default_tts_speed") is not None:
+        speed = float(payload["realtime_default_tts_speed"])
+        if not 0.25 <= speed <= 4.0:
+            raise HTTPException(
+                status_code=422, detail="realtimeTtsSpeed must be between 0.25 and 4.0"
+            )
+        settings.realtime_default_tts_speed = speed
+        await _persist("realtime_default_tts_speed", speed)
     if "realtime_answer_cue" in payload:
         value = str(payload["realtime_answer_cue"] or "none").strip().lower()
         if value not in ("chime", "none"):

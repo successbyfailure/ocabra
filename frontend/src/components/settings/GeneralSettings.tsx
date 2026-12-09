@@ -30,6 +30,7 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
   const [rtAnswerCue, setRtAnswerCue] = useState(config.realtimeAnswerCue ?? "chime")
   const [rtTtsCache, setRtTtsCache] = useState(config.realtimeTtsCache ? "on" : "off")
   const [rtThinkingSound, setRtThinkingSound] = useState(config.realtimeThinkingSound ?? "music")
+  const [rtTtsSpeed, setRtTtsSpeed] = useState(config.realtimeTtsSpeed ?? 1)
 
   const [sttModels, setSttModels] = useState<ModelOption[]>([])
   const [ttsModels, setTtsModels] = useState<ModelOption[]>([])
@@ -48,6 +49,7 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     setRtAnswerCue(config.realtimeAnswerCue ?? "chime")
     setRtTtsCache(config.realtimeTtsCache ? "on" : "off")
     setRtThinkingSound(config.realtimeThinkingSound ?? "music")
+    setRtTtsSpeed(config.realtimeTtsSpeed ?? 1)
   }, [
     config.energyCostEurKwh,
     config.idleTimeoutSeconds,
@@ -62,6 +64,7 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     config.realtimeAnswerCue,
     config.realtimeTtsCache,
     config.realtimeThinkingSound,
+    config.realtimeTtsSpeed,
   ])
 
   useEffect(() => {
@@ -129,6 +132,7 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
         realtimeAnswerCue: rtAnswerCue,
         realtimeTtsCache: rtTtsCache === "on",
         realtimeThinkingSound: rtThinkingSound,
+        realtimeTtsSpeed: rtTtsSpeed,
       })
       toast.success("General settings guardadas")
     } catch {
@@ -319,12 +323,27 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
             ]}
           />
         </div>
+        <div className="space-y-1">
+          <span className="text-sm text-muted-foreground">
+            Velocidad de la voz (si el perfil de voz no fija una)
+          </span>
+          <input
+            type="number"
+            min={0.25}
+            max={4}
+            step={0.05}
+            value={rtTtsSpeed}
+            onChange={(e) => setRtTtsSpeed(Number(e.target.value))}
+            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+          />
+        </div>
       </div>
       <p className="text-xs text-muted-foreground -mt-1">
         Cada sesión puede cambiarlos con <code>session.update</code> (o para una sola respuesta en{" "}
         <code>response.create</code>): <code>reasoning_effort</code>, <code>thinking_audio</code>,{" "}
         <code>thinking_phrases</code>, <code>thinking_phrase_interval_s</code>,{" "}
-        <code>thinking_sound</code>, <code>answer_cue</code>, <code>tts_cache</code>.
+        <code>thinking_sound</code>, <code>answer_cue</code>, <code>tts_cache</code>,{" "}
+        <code>speed</code>.
       </p>
 
       <button

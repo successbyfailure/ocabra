@@ -399,7 +399,9 @@ para una respuesta, en `response.create`): `tts_model`, `reasoning_effort`
 (`low` por defecto), `reasoning_budget`, `input_audio_routing`,
 `transcribe_user_audio`, `thinking_audio` (`on`/`off`), `thinking_phrases`,
 `thinking_phrase_interval_s`, `thinking_sound` (`music`/`tone`/`none`),
-`answer_cue` (`chime`/`none`) y `tts_cache`; y emite `session.model_status`,
+`answer_cue` (`chime`/`none`), `tts_cache` y `speed` (campo de OpenAI; por
+defecto el `request_defaults.speed` del perfil de voz y si no
+`realtime_default_tts_speed`); y emite `session.model_status`,
 `session.loading`, `response.thinking`, `response.audio.delta` con
 `filler`/`answer_cue` y el cierre de turnos vacíos
 (`…transcription.completed` con `ignored_reason`, o `…transcription.failed`).

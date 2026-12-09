@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.190.4"
+APP_VERSION = "0.190.5"
 
 
 class Settings(BaseSettings):
@@ -576,6 +576,13 @@ class Settings(BaseSettings):
         "(realtime_tts_cache_max_words) and reuse it. Per session: tts_cache.",
     )
     realtime_tts_cache_max_words: int = Field(default=6, ge=1)
+    realtime_default_tts_speed: float = Field(
+        default=1.0,
+        ge=0.25,
+        le=4.0,
+        description="Realtime voice speed when neither the session (speed) nor "
+        "the TTS profile (request_defaults.speed) sets one; 1.0 = normal.",
+    )
     realtime_default_reasoning_effort: str = Field(
         default="low",
         description="reasoning_effort of every Realtime session unless the client "

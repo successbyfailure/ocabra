@@ -244,7 +244,7 @@ def _thinking_session(thinking_audio: str):
     session.thinking_sound = "none"
     session._filler_audio = AsyncMock(return_value=b"\x00\x00" * 4800)  # noqa: SLF001
 
-    async def synth(text, response_id, item_id):
+    async def synth(text, response_id, item_id, speed=None):
         await session._send_audio(b"\x01\x00" * 4800, response_id, item_id)  # noqa: SLF001
 
     session._synthesize_and_send = synth  # noqa: SLF001
@@ -431,7 +431,7 @@ async def test_first_audio_starts_at_the_first_clause_and_order_is_kept():
     session = _thinking_session("off")
     spoken: list[str] = []
 
-    async def synth(text, response_id, item_id):
+    async def synth(text, response_id, item_id, speed=None):
         spoken.append(text)
         await session._send_audio(b"\x01\x00" * 480, response_id, item_id)  # noqa: SLF001
 
@@ -458,7 +458,7 @@ async def test_slow_tts_does_not_hold_the_transcript_of_the_answer():
     session = _thinking_session("off")
     release = asyncio.Event()
 
-    async def slow_synth(text, response_id, item_id):
+    async def slow_synth(text, response_id, item_id, speed=None):
         await release.wait()
 
     session._synthesize_and_send = slow_synth  # noqa: SLF001
@@ -505,7 +505,7 @@ async def test_phrases_in_order_with_the_interval_and_music_in_between(monkeypat
     session = _thinking_session("on")
     said: list[str] = []
 
-    async def phrase_audio(text):
+    async def phrase_audio(text, speed=None):
         said.append(text)
         return b"\x00\x00" * 2400  # 0.1 s
 
@@ -542,7 +542,7 @@ async def test_phrases_without_sound_leave_silence_between_them():
     session = _thinking_session("on")
     said: list[str] = []
 
-    async def phrase_audio(text):
+    async def phrase_audio(text, speed=None):
         said.append(text)
         return b"\x00\x00" * 2400
 
@@ -646,7 +646,7 @@ async def test_music_plays_during_an_agent_tool_after_it_already_spoke():
     session.thinking_sound = "tone"
     spoken = []
 
-    async def synth(text, response_id, item_id):
+    async def synth(text, response_id, item_id, speed=None):
         spoken.append(text)
         await session._send_audio(b"\x01\x00" * 480, response_id, item_id)  # noqa: SLF001
 

@@ -85,6 +85,17 @@ def _thinking_mode(value: Any) -> str:
 _CUE = object()
 
 
+def _tts_speed(value: Any) -> float | None:
+    """A voice speed (``speed``, OpenAI's 0.25-4.0; 1.0 = normal) or None."""
+    try:
+        speed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if speed <= 0:
+        return None
+    return min(4.0, max(0.25, speed))
+
+
 def _thinking_phrases(value: Any) -> list[str]:
     """``thinking_phrases``: a list, or one phrase as a string ("" = none)."""
     items = value if isinstance(value, list) else [value]
@@ -571,6 +582,10 @@ class RealtimeSession:
         # Reuse cached audio of sentences already said and keep the short
         # ones (oCabra extension ``tts_cache``; core/tts_cache.py).
         self.tts_cache: bool = bool(settings.realtime_default_tts_cache)
+        # Voice speed the client asked for (``speed``; None = the TTS
+        # profile's ``request_defaults.speed``, else realtime_default_tts_speed).
+        self.speed: float | None = None
+        self._profile_speed: dict[str, float | None] = {}
         self._tts_cache_max_words = int(settings.realtime_tts_cache_max_words)
         # Synthesized filler phrases, keyed by what changes their sound.
         self._filler_cache: dict[tuple, bytes] = {}
@@ -1307,6 +1322,8 @@ class RealtimeSession:
                 cfg["output_audio_format"] = out["format"]
             if "voice" in out:
                 cfg["voice"] = out["voice"]
+            if "speed" in out:
+                cfg["speed"] = out["speed"]
         if "output_modalities" in cfg and isinstance(cfg["output_modalities"], list):
             # GA "audio" means audio plus its transcript; beta spells it out.
             om = [str(m) for m in cfg["output_modalities"]]
@@ -1455,6 +1472,8 @@ class RealtimeSession:
             self.answer_cue = _answer_cue(session_cfg["answer_cue"])
         if "tts_cache" in session_cfg:
             self.tts_cache = bool(session_cfg["tts_cache"])
+        if "speed" in session_cfg:
+            self.speed = _tts_speed(session_cfg["speed"])
         if self._tts_ready.is_set() and any(
             key in session_cfg
             for key in (
@@ -1465,6 +1484,7 @@ class RealtimeSession:
                 "answer_cue",
                 "voice",
                 "tts_model",
+                "speed",
             )
         ):
             spawn(self._prepare_waiting_sounds(), name="realtime-waiting-sounds")
@@ -1712,6 +1732,7 @@ class RealtimeSession:
                 "thinking_phrase_interval_s",
                 "thinking_sound",
                 "answer_cue",
+                "speed",
             )
             if key in create_cfg
         }
@@ -2183,6 +2204,7 @@ class RealtimeSession:
             queued_any = False
 
             cue = _answer_cue((response_overrides or {}).get("answer_cue", self.answer_cue))
+            speak_speed = await self._effective_speed((response_overrides or {}).get("speed"))
 
             async def _speak_queue() -> None:
                 while True:
@@ -2198,7 +2220,9 @@ class RealtimeSession:
                         # Waiting sounds went out: mark where the answer
                         # starts so the listener can tell them apart.
                         await self._send_answer_cue(cue, response_id, output_item_id)
-                    await self._synthesize_and_send(sentence, response_id, output_item_id)
+                    await self._synthesize_and_send(
+                        sentence, response_id, output_item_id, speed=speak_speed
+                    )
                     tts_spoken.append(True)
 
             tts_task = asyncio.create_task(_speak_queue(), name="realtime-tts-queue")
@@ -2235,6 +2259,7 @@ class RealtimeSession:
                     phrases=wait_phrases,
                     interval_s=wait_interval,
                     sound=wait_sound,
+                    speed=speak_speed,
                 ),
                 name="realtime-thinking-filler",
             )
@@ -2604,7 +2629,12 @@ class RealtimeSession:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 await client.post(
                     f"http://127.0.0.1:{worker.port}/synthesize",
-                    json={"input": "Hola.", "voice": self.voice, "response_format": "wav"},
+                    json={
+                        "input": "Hola.",
+                        "voice": self.voice,
+                        "response_format": "wav",
+                        "speed": await self._effective_speed(),
+                    },
                 )
             await self._prepare_waiting_sounds()
 
@@ -3253,6 +3283,7 @@ class RealtimeSession:
         text: str,
         response_id: str,
         item_id: str,
+        speed: float | None = None,
     ) -> None:
         """Synthesize text to audio and send as response.audio.delta events."""
         if not self.tts_model_id:
@@ -3296,11 +3327,13 @@ class RealtimeSession:
             # WAV, not raw PCM: the header carries the TTS's real rate. Raw
             # "pcm" from piper is 22.05 kHz and was sent as if it were 24 kHz,
             # so every answer played ~9 % fast and high (2026-11-16).
+            if speed is None:
+                speed = await self._effective_speed()
             payload = {
                 "input": text,
                 "voice": self.voice,
                 "response_format": "wav",
-                "speed": 1.0,
+                "speed": speed,
             }
 
             # Shared TTS cache (core/tts_cache.py): with ``tts_cache`` the
@@ -3308,7 +3341,7 @@ class RealtimeSession:
             from ocabra.core.tts_cache import get_tts_cache
 
             tts_cache = get_tts_cache()
-            key = self._tts_cache_key(text)
+            key = self._tts_cache_key(text, speed)
             cached = await tts_cache.get(key) if self.tts_cache else None
             if cached is not None:
                 audio_bytes = cached[0]
@@ -3363,13 +3396,63 @@ class RealtimeSession:
 
     # ── Message helpers ─────────────────────────────────────────────────
 
-    def _tts_cache_key(self, text: str) -> str:
+    def _tts_cache_key(self, text: str, speed: float = 1.0) -> str:
         """Shared TTS cache key of a sentence in this session's voice (WAV)."""
         from ocabra.core.tts_cache import cache_key
 
         return cache_key(
-            kind="realtime-wav", model=self.tts_model_id, voice=self.voice, text=text.strip()
+            kind="realtime-wav",
+            model=self.tts_model_id,
+            voice=self.voice,
+            text=text.strip(),
+            speed=round(float(speed), 3),
         )
+
+    def _known_speed(self) -> float:
+        """The session's speed without waiting on the profile registry (for
+        the snapshot): the client's, the TTS profile's once looked up, or
+        the realtime default."""
+        from ocabra.config import settings
+
+        if self.speed is not None:
+            return self.speed
+        profile_speed = self._profile_speed.get(self.tts_model_id or "")
+        if profile_speed is not None:
+            return profile_speed
+        return _tts_speed(settings.realtime_default_tts_speed) or 1.0
+
+    async def _effective_speed(self, override: Any = None) -> float:
+        """Voice speed of a synthesis: the response's ``speed``, else the
+        session's, else the TTS profile's ``request_defaults.speed`` (what
+        ``/v1/audio/speech`` uses for that voice), else
+        ``realtime_default_tts_speed``. Until 0.190.5 it was always 1.0."""
+        from ocabra.config import settings
+
+        for value in (override, self.speed):
+            speed = _tts_speed(value)
+            if speed is not None:
+                return speed
+        model = self.tts_model_id or ""
+        if model not in self._profile_speed:
+            found: float | None = None
+            registry = self._profile_registry
+            lister = getattr(registry, "list_by_model", None) if registry is not None else None
+            if model and callable(lister):
+                try:
+                    profiles = await lister(model)
+                    profile = next(
+                        (p for p in profiles if getattr(p, "is_default", False)), None
+                    ) or (profiles[0] if profiles else None)
+                    defaults = getattr(profile, "request_defaults", None) or {}
+                    found = (
+                        _tts_speed(defaults.get("speed")) if isinstance(defaults, dict) else None
+                    )
+                except Exception:  # noqa: BLE001 - the setting below is the fallback
+                    found = None
+            self._profile_speed[model] = found
+        if self._profile_speed[model] is not None:
+            return self._profile_speed[model]
+        return _tts_speed(settings.realtime_default_tts_speed) or 1.0
 
     def _encode_tts_audio(self, audio_bytes: bytes) -> tuple[bytes, float | None]:
         """TTS output (WAV, or raw PCM at the default rate) in the session's
@@ -3416,11 +3499,14 @@ class RealtimeSession:
                     **({"answer_cue": True} if cue else {}),
                 )
 
-    async def _filler_audio(self, phrase: str) -> bytes | None:
+    async def _filler_audio(self, phrase: str, speed: float | None = None) -> bytes | None:
         """The thinking phrase in the session's voice and output format, cached."""
+        if speed is None:
+            speed = await self._effective_speed()
         key = (
             self.tts_model_id,
             self.voice,
+            speed,
             phrase,
             self.output_audio_format,
             self.output_audio_rate,
@@ -3432,7 +3518,7 @@ class RealtimeSession:
         # Waiting phrases are configuration, not conversation: kept in the
         # shared TTS cache so every session (and a restart) has them ready.
         shared = get_tts_cache()
-        shared_key = self._tts_cache_key(phrase)
+        shared_key = self._tts_cache_key(phrase, speed)
         cached = await shared.get(shared_key)
         if cached is not None:
             wav = cached[0]
@@ -3446,7 +3532,12 @@ class RealtimeSession:
                 async with httpx.AsyncClient(timeout=20.0) as client:
                     resp = await client.post(
                         f"http://127.0.0.1:{worker.port}/synthesize",
-                        json={"input": phrase, "voice": self.voice, "response_format": "wav"},
+                        json={
+                            "input": phrase,
+                            "voice": self.voice,
+                            "response_format": "wav",
+                            "speed": speed,
+                        },
                     )
                     resp.raise_for_status()
             except Exception as exc:  # noqa: BLE001 - a missing phrase is only silence
@@ -3507,6 +3598,7 @@ class RealtimeSession:
         sound: str = "none",
         source: str = "waiting",
         played: list[bool] | None = None,
+        speed: float | None = None,
     ) -> None:
         """Waiting sounds while no answer text has come out (``thinking_audio=on``).
 
@@ -3558,7 +3650,7 @@ class RealtimeSession:
                     pass
                 continue
             if pending and max(sent_s, now) >= next_phrase_at:
-                clip = await self._filler_audio(pending.pop(0))
+                clip = await self._filler_audio(pending.pop(0), speed)
                 if clip and not stopped():
                     self._filler_played_for = response_id
                     if played is not None:
@@ -3679,6 +3771,7 @@ class RealtimeSession:
                 "output": {
                     "format": ga_format(self.output_audio_format, self.output_audio_rate),
                     "voice": self.voice,
+                    "speed": snapshot["speed"],
                 },
             }
         return snapshot
@@ -3697,6 +3790,7 @@ class RealtimeSession:
             "modalities": self.modalities,
             "instructions": self.instructions,
             "voice": self.voice,
+            "speed": self._known_speed(),
             "input_audio_format": self.input_audio_format,
             "output_audio_format": self.output_audio_format,
             # oCabra extensions: the real rates in force.

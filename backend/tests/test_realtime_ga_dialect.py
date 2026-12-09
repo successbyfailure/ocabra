@@ -396,3 +396,18 @@ async def test_session_update_applies_a_granted_tts(monkeypatch):
     )
 
     assert s.tts_model_id == "piper/es_ES-davefx-medium"
+
+
+@pytest.mark.asyncio
+async def test_speed_se_lee_en_los_dos_dialectos_y_se_refleja(monkeypatch):
+    s = _session(monkeypatch)
+    ga = json.loads(json.dumps(GA_UPDATE))
+    ga["session"]["audio"]["output"]["speed"] = 1.25
+    await s._handle_session_update(ga)
+    assert s.speed == 1.25
+    updated = [e for e in _events(s) if e["type"] == "session.updated"][-1]["session"]
+    assert updated["audio"]["output"]["speed"] == 1.25
+    assert updated["speed"] == 1.25
+
+    await s._handle_session_update({"session": {"speed": 9}})
+    assert s.speed == 4.0  # recortado al rango de OpenAI

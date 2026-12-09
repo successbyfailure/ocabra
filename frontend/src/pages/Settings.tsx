@@ -111,6 +111,7 @@ const EMPTY_CONFIG: ServerConfig = {
   realtimeThinkingPhraseIntervalS: 8,
   realtimeAnswerCue: "chime",
   realtimeTtsCache: false,
+  realtimeTtsSpeed: 1,
   realtimeThinkingSound: "music",
   federationEnabled: false,
   federationNodeName: "",

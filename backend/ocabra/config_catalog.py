@@ -78,6 +78,7 @@ PANEL_LOCATIONS: dict[str, str] = {
     "realtime_thinking_phrase_interval_s": _GENERAL,
     "realtime_answer_cue": _GENERAL,
     "realtime_default_tts_cache": _GENERAL,
+    "realtime_default_tts_speed": _GENERAL,
     "realtime_thinking_sound": _GENERAL,
     "require_api_key_openai": _GENERAL,
     "require_api_key_ollama": _GENERAL,

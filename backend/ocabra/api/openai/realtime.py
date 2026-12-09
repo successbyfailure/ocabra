@@ -369,8 +369,10 @@ async def realtime_ws(
         starts, as ``response.audio.delta`` with ``filler: true`` (never in the
         transcript); then ``answer_cue`` (``chime``/``none``, ``answer_cue:
         true``) marks where the answer begins. ``reasoning_effort`` defaults
-        to ``low`` in Realtime. Server defaults: Settings → General →
-        Realtime API.
+        to ``low`` in Realtime. ``speed`` (0.25-4.0; GA: ``audio.output.speed``)
+        sets the voice speed, also per response; by default the TTS profile's
+        ``request_defaults.speed``, else ``realtime_default_tts_speed``.
+        Server defaults: Settings → General → Realtime API.
         Audio is accepted from the first message: ``session.created`` does
         not wait for any model, appends are buffered and run through the
         VAD, and a commit waits for the STT. A committed turn always gets a

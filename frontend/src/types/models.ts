@@ -571,6 +571,7 @@ export interface ServerConfig {
   realtimeThinkingPhraseIntervalS?: number;
   realtimeAnswerCue?: string;
   realtimeTtsCache?: boolean;
+  realtimeTtsSpeed?: number;
   realtimeThinkingSound?: string;
   federationEnabled: boolean;
   federationNodeName: string;

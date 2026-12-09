@@ -162,7 +162,7 @@ Asíncrona, como la de OpenAI: `POST` encola y devuelve el objeto `video` en `qu
 
 ## OpenAI — Realtime (`/v1/realtime`)
 
-WebSocket con el protocolo de eventos de OpenAI Realtime. La clave va en `Authorization: Bearer` o en el subprotocolo que usa OpenAI. `model` acepta un perfil, un router o un agente (`agent/<slug>`). Los eventos y extensiones de oCabra (`session.model_status`, `response.thinking`, sonidos de espera, `answer_cue`, `tts_model`, cierre de turnos vacíos) están en la sección «Realtime (voz)» de `/docs` y en la ficha de `/v1/realtime` del Swagger.
+WebSocket con el protocolo de eventos de OpenAI Realtime. La clave va en `Authorization: Bearer` o en el subprotocolo que usa OpenAI. `model` acepta un perfil, un router o un agente (`agent/<slug>`). Los eventos y extensiones de oCabra (`session.model_status`, `response.thinking`, sonidos de espera, `answer_cue`, `tts_model`, `speed`, cierre de turnos vacíos) están en la sección «Realtime (voz)» de `/docs` y en la ficha de `/v1/realtime` del Swagger.
 
 | Método | Ruta | Qué hace | Acceso |
 |---|---|---|---|
