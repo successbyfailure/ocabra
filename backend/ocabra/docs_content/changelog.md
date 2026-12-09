@@ -16,6 +16,20 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.191.0 — 2026-12-09
+
+- **Palabras de activación: reentrenar con vuestras grabaciones es mucho más
+  rápido.** Vuestras tomas y frases parecidas se procesan aparte y al final del
+  entrenamiento: al añadir más («Mejorar»), las características de las miles de
+  voces sintéticas se reutilizan y solo se rehacen las vuestras y el
+  entrenamiento. Además pesan más frente a las sintéticas (antes iban mezcladas
+  y pesaban una de cada varios cientos). Los modelos anteriores avisan de que
+  conviene reentrenar (entrenador versión 3).
+- **Espacio en disco de Entrenamiento:** `GET /ocabra/training/storage` (y una
+  tarjeta en la página) con el disco libre y lo que ocupa cada cosa: trabajos y
+  datasets de LoRA, trabajos de palabras de activación, grabaciones, modelos
+  servidos, firmware y los recursos (su tamaño lo mide el entrenador).
+
 ## 0.190.5 — 2026-12-09
 
 - **Realtime: velocidad de la voz configurable.** Antes la voz de Realtime
