@@ -957,6 +957,13 @@ def main() -> int:
         user = place_user_samples(work, job["user_holdout_share"])
         if user["train"] or user["holdout"]:
             emit("metric", user_samples=user)
+    # Frases parecidas grabadas por el usuario: siempre se vuelven a repartir
+    # (idempotente; un «Mejorar» puede cambiar los conjuntos elegidos).
+    from wakeword_voices import place_user_near_misses
+
+    near = place_user_near_misses(work)
+    if near["train"] or near["holdout"]:
+        emit("metric", user_near_misses=near)
     (samples / REPLACE_USER).unlink(missing_ok=True)
     if args.stop_after == "generating":
         return 0

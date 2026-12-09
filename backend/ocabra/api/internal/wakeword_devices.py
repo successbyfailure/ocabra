@@ -46,9 +46,21 @@ class DeviceRename(BaseModel):
     name: _NAME
 
 
+class DevicePins(BaseModel):
+    """Montajes con INMP441: pines del micrófono y LED de estado."""
+
+    ws: int = Field(ge=0, le=48)
+    sck: int = Field(ge=0, le=48)
+    sd: int = Field(ge=0, le=48)
+    channel: str = Field(default="left", pattern="^(left|right)$")
+    led_type: str = Field(default="none", pattern="^(none|rgb|gpio)$")
+    led_pin: int | None = Field(default=None, ge=0, le=48)
+
+
 class DeviceInstall(BaseModel):
     ssid: str = Field(min_length=1, max_length=32)
     password: str = Field(default="", max_length=64)
+    pins: DevicePins | None = None
 
 
 class MonitorBody(BaseModel):
@@ -76,6 +88,8 @@ class AdviceBody(BaseModel):
 
 class CaptureBody(BaseModel):
     ms: int = Field(default=2500, ge=200, le=wd.MAX_RECORD_MS)
+    #: Destellos de la placa antes de grabar (0–5, uno cada 0,7 s).
+    countdown: int = Field(default=0, ge=0, le=wd.MAX_COUNTDOWN)
 
 
 def _hub(request: Request) -> wd.DeviceHub:
@@ -152,6 +166,9 @@ async def list_boards(
                 "pins": board["pins"],
                 "available": meta is not None,
                 "version": (meta or {}).get("version"),
+                "tested": board.get("tested", False),
+                "signals": board.get("signals"),
+                "defaults": board.get("defaults"),
             }
         )
     return out
@@ -263,11 +280,24 @@ async def install_device(
         if base.startswith("https://")
         else ("ws://" + base.removeprefix("http://"))
     )
+    entries = {"url": url + WS_PATH, "token": token, "ssid": body.ssid, "pass": body.password}
+    if body.pins is not None:
+        if not wd.BOARDS.get(row.board, {}).get("pins"):
+            raise HTTPException(400, "Esta placa no lleva pines configurables")
+        pins = body.pins
+        if len({pins.ws, pins.sck, pins.sd}) != 3:
+            raise HTTPException(400, "Los tres pines del micrófono tienen que ser distintos")
+        entries |= {
+            "pin_ws": str(pins.ws),
+            "pin_sck": str(pins.sck),
+            "pin_sd": str(pins.sd),
+            "mic_ch": pins.channel,
+            "led_type": pins.led_type,
+        }
+        if pins.led_pin is not None:
+            entries["led_pin"] = str(pins.led_pin)
     try:
-        image = wd.nvs_image(
-            {"url": url + WS_PATH, "token": token, "ssid": body.ssid, "pass": body.password},
-            int(meta["nvs_size"]),
-        )
+        image = wd.nvs_image(entries, int(meta["nvs_size"]))
     except Exception as exc:  # noqa: BLE001
         raise _err(exc) from exc
     async with AsyncSessionLocal() as session:
@@ -368,7 +398,7 @@ async def capture_on_device(
     """
     await _own_device(device_id, user)
     try:
-        pcm = await _hub(request).record(device_id, body.ms)
+        pcm = await _hub(request).record(device_id, body.ms, body.countdown)
     except Exception as exc:  # noqa: BLE001
         raise _err(exc) from exc
     return Response(
@@ -503,6 +533,7 @@ async def listen_on_device(
             async for chunk in hub.stream(device_id, seconds * 1000):
                 out = await asyncio.to_thread(detector.feed, chunk)
                 for t, p in out["detections"]:
+                    await hub.signal(device_id, "detection")
                     yield event("detection", {"t": t, "p": p})
                 if out["scores"]:
                     t, p = max(out["scores"], key=lambda item: item[1])

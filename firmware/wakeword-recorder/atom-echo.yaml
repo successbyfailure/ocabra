@@ -1,0 +1,78 @@
+# Grabadora de oCabra para el M5Stack Atom Echo (ESP32-PICO, 4 MB, sin PSRAM).
+#
+# Micrófono PDM SPM1423 y LED SK6812 (GPIO27) como en la configuración oficial
+# de ESPHome (esphome/wake-word-voice-assistants). Botón (GPIO39): graba una toma.
+substitutions:
+  url: ""
+  token: ""
+
+esphome:
+  name: ocabra-rec-atom
+  friendly_name: oCabra grabadora
+  name_add_mac_suffix: true
+  project:
+    name: ocabra.wakeword-recorder
+    version: "0.3.0"
+
+esp32:
+  board: m5stack-atom
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+
+logger:
+
+# Sin PSRAM: búfer TCP de 16 KB (el de 5,7 KB atascaba el envío por TLS; el de
+# alto rendimiento, 64 KB, no cabe junto a TLS en la RAM interna).
+network:
+  enable_high_performance: true
+  tcp_send_buffer: 16384
+
+wifi:
+  ap:
+    ssid: "oCabra grabadora"
+
+captive_portal:
+
+improv_serial:
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+i2s_audio:
+  - id: i2s_audio_bus
+    i2s_lrclk_pin: GPIO33
+    i2s_bclk_pin: GPIO19
+
+microphone:
+  - platform: i2s_audio
+    id: echo_mic
+    i2s_audio_id: i2s_audio_bus
+    i2s_din_pin: GPIO23
+    adc_type: external
+    pdm: true
+    sample_rate: 16000
+    correct_dc_offset: true
+
+binary_sensor:
+  - platform: gpio
+    id: echo_button
+    pin:
+      number: GPIO39
+      inverted: true
+
+ocabra_recorder:
+  id: recorder
+  board: atom-echo
+  microphone:
+    microphone: echo_mic
+  status_led:
+    type: rgb
+    pin: 27
+    count: 1
+    order: grb
+  button: echo_button
+  url: ${url}
+  token: ${token}

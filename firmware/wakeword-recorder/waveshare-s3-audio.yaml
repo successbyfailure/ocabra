@@ -1,0 +1,105 @@
+# Grabadora de oCabra para la Waveshare ESP32-S3-AUDIO-Board (16 MB, PSRAM octal).
+#
+# Pines de la configuración de la comunidad (sw3Dan/waveshare-s3-audio): ES7210
+# por I2C (SDA 11, SCL 10) e I2S (LRCK 14, SCLK 13, MCLK 12, datos 15); anillo de
+# 7 WS2812 en el GPIO38; botones por el expansor TCA9555 (Key2 = el del centro).
+# Sin altavoz: la placa es la única que genera el reloj del bus, como en la BOX-3.
+substitutions:
+  url: ""
+  token: ""
+
+esphome:
+  name: ocabra-rec-waveshare
+  friendly_name: oCabra grabadora
+  name_add_mac_suffix: true
+  project:
+    name: ocabra.wakeword-recorder
+    version: "0.3.0"
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+
+network:
+  enable_high_performance: true
+
+wifi:
+  ap:
+    ssid: "oCabra grabadora"
+
+captive_portal:
+
+improv_serial:
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+i2c:
+  - id: internal_i2c
+    sda: GPIO11
+    scl: GPIO10
+    frequency: 100kHz
+
+tca9555:
+  id: ioexp
+  i2c_id: internal_i2c
+  address: 0x20
+
+i2s_audio:
+  - id: i2s_audio_bus
+    i2s_lrclk_pin: GPIO14
+    i2s_bclk_pin: GPIO13
+    i2s_mclk_pin: GPIO12
+
+audio_adc:
+  - platform: es7210
+    id: es7210_adc
+    i2c_id: internal_i2c
+    bits_per_sample: 16bit
+    sample_rate: 16000
+
+microphone:
+  - platform: i2s_audio
+    id: board_mic
+    i2s_audio_id: i2s_audio_bus
+    i2s_din_pin: GPIO15
+    adc_type: external
+    pdm: false
+    sample_rate: 16000
+    bits_per_sample: 16bit
+
+binary_sensor:
+  - platform: gpio
+    id: key2_button
+    pin:
+      tca9555: ioexp
+      number: 10
+      inverted: true
+
+ocabra_recorder:
+  id: recorder
+  board: waveshare-s3-audio
+  microphone:
+    microphone: board_mic
+  audio_adc: es7210_adc
+  status_led:
+    type: rgb
+    pin: 38
+    count: 7
+    order: rgb
+  button: key2_button
+  url: ${url}
+  token: ${token}

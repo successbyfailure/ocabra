@@ -359,3 +359,36 @@ def test_recorte_con_voz_muy_baja_de_una_placa():
     start, end = wv.trim_span(np.concatenate([floor, voice, floor]), rate)
     assert start < rate and abs(start - (rate - 0.2 * rate)) < 400
     assert end <= rate * 2.5 and end > rate * 1.5
+
+
+def test_frases_parecidas_del_usuario_a_casi_palabras_y_aparte(tmp_path):
+    folder = tmp_path / "samples" / "near" / "abcdef1234567890"
+    folder.mkdir(parents=True)
+    for i in range(10):
+        (folder / f"frase{i}.wav").write_bytes(b"RIFF" + bytes(2000))
+    stale = tmp_path / "samples" / "adversarial" / "usr-adv-viejo_0000.wav"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"RIFF")
+    counts = wv.place_user_near_misses(tmp_path)
+    assert counts == {"train": 7, "holdout": 3}
+    assert not stale.exists()  # lo de un trabajo anterior se sustituye
+    assert len(list((tmp_path / "samples" / "adversarial").glob("usr-adv-*.wav"))) == 7
+    assert len(list((tmp_path / "samples" / "near_holdout").glob("usr-*.wav"))) == 3
+    # Otra vez (idempotente)
+    assert wv.place_user_near_misses(tmp_path) == counts
+
+
+def test_la_evaluacion_mide_aparte_las_frases_parecidas_del_usuario(tmp_path, monkeypatch):
+    import wakeword_eval as we
+
+    holdout = tmp_path / "near_holdout"
+    holdout.mkdir()
+    for i in range(3):
+        (holdout / f"usr-x-frase{i}.wav").write_bytes(b"")
+    scores = {f"usr-x-frase{i}.wav": s for i, s in enumerate([0.1, 0.99, 0.2])}
+    monkeypatch.setattr(we, "_fresh_model", lambda tflite: None)
+    monkeypatch.setattr(we, "_score", lambda model, path, window: scores[path.name])
+    report = we.evaluate(tmp_path / "m.tflite", tmp_path, cutoff=0.9)
+    mine = report["user_near_misses"]
+    assert mine["count"] == 3 and mine["false_accept"] == round(1 / 3, 4)
+    assert mine["examples"][0]["file"] == "near_holdout/usr-x-frase1.wav"

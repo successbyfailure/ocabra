@@ -16,6 +16,27 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.190.0 — 2026-12-09
+
+- **Palabras de activación: tus grabaciones se recortan antes de entrenar.**
+  microWakeWord aprende con la palabra al final del clip y una toma con uno o
+  dos segundos de silencio detrás dejaba la palabra medio fuera. Ahora el
+  entrenador recorta el silencio de las tomas propias: los modelos que usen
+  grabaciones de la familia aprenden mejor de ellas (conviene volver a
+  entrenar con «Mejorar»).
+- **Frases parecidas grabadas por ti.** Conjuntos de tipo `near_miss` («Oye,
+  Pepa», «Hoy viene Pepe»): en `negatives.near_miss_sets` entran como casi
+  palabras de entrenamiento y una parte se reserva y se mide aparte (fuente
+  `user_near_misses` del informe).
+- **Calibrar el micrófono de una placa.** `POST /devices/{id}/gain` (ganancia
+  analógica en dB o digital ×; la placa la guarda), `/measure` (niveles sin
+  guardar el audio) y `/advice` (consejo a partir de silencio, la palabra a
+  1 m y a 3 m). `/capture` admite `countdown` (destellos de la placa antes de
+  grabar) y el estado de la placa trae `button_at` (su botón pide una toma).
+- Firmware grabadora para la Waveshare ESP32-S3-AUDIO, el M5Stack Atom Echo y
+  montajes ESP32 / ESP32-S3 con INMP441 (pines y LED en la instalación), con
+  el mismo código de luces en todas; aún sin probar en placa.
+
 ## 0.189.0 — 2026-12-09
 
 - **Caché de audio TTS para frases que se repiten.**

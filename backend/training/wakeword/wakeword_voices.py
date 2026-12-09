@@ -534,6 +534,39 @@ def trim_take_file(src: Path, dest: Path) -> None:
         out.writeframes(pcm[start:end].tobytes())
 
 
+#: Frases parecidas del usuario que se reservan para medirlas (no se entrenan).
+NEAR_HOLDOUT_SHARE = 0.3
+
+
+def place_user_near_misses(
+    work: Path, holdout_share: float = NEAR_HOLDOUT_SHARE, seed: int = 13
+) -> dict[str, int]:
+    """Las frases parecidas que grabó el usuario (``samples/near/<set>/``,
+    «Oye, Pepa», «Hoy viene Pepe»): casi palabras de entrenamiento
+    (``samples/adversarial/usr-adv-*``) y una parte aparte para medir con
+    cuántas se activa (``samples/near_holdout/usr-*``). Recortadas como las
+    tomas de la palabra. Lo que dejó un trabajo anterior se sustituye."""
+    rng = random.Random(seed)
+    adversarial = work / "samples" / "adversarial"
+    holdout = work / "samples" / "near_holdout"
+    for old in [*adversarial.glob("usr-adv-*.wav"), *holdout.glob("usr-*.wav")]:
+        old.unlink()
+    files = sorted(Path(p) for p in glob.glob(str(work / "samples" / "near" / "*" / "*.wav")))
+    rng.shuffle(files)
+    cut = round(len(files) * holdout_share) if len(files) >= 5 else 0
+    counts = {"train": 0, "holdout": 0}
+    for i, src in enumerate(files):
+        if i < cut:
+            dest = holdout / f"usr-{src.parent.name[:8]}-{src.stem}_{i:04d}.wav"
+            counts["holdout"] += 1
+        else:
+            dest = adversarial / f"usr-adv-{src.parent.name[:8]}-{src.stem}_{i:04d}.wav"
+            counts["train"] += 1
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        trim_take_file(src, dest)
+    return counts
+
+
 def place_user_samples(work: Path, holdout_share: float, seed: int = 11) -> dict[str, int]:
     """Las tomas del usuario (``samples/user/<set>/``) van a entrenamiento y
     una parte a la prueba: es la medida que de verdad importa (su voz, su

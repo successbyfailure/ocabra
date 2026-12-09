@@ -9,6 +9,7 @@ import { isRecord, type AnyRecord } from "@/api/_helpers"
 import { remotePath } from "@/lib/remoteNode"
 import type {
   WakewordBoard,
+  WakewordBoardPins,
   WakewordDevice,
   WakewordDeviceGain,
   WakewordGainAdvice,
@@ -328,6 +329,18 @@ export function normalizeBoard(raw: unknown): WakewordBoard {
     pins: r.pins === true,
     available: r.available === true,
     version: str(r, "version"),
+    tested: r.tested === true,
+    signals: str(r, "signals"),
+    defaults: isRecord(r.defaults)
+      ? {
+          ws: numOrNull(r.defaults, "ws") ?? 0,
+          sck: numOrNull(r.defaults, "sck") ?? 0,
+          sd: numOrNull(r.defaults, "sd") ?? 0,
+          channel: str(r.defaults, "channel") === "right" ? "right" : "left",
+          ledType: (["none", "rgb", "gpio"].includes(str(r.defaults, "led_type") ?? "") ? str(r.defaults, "led_type") : "none") as WakewordBoardPins["ledType"],
+          ledPin: numOrNull(r.defaults, "led_pin"),
+        }
+      : null,
   }
 }
 
@@ -345,6 +358,7 @@ export function normalizeDevice(raw: unknown): WakewordDevice {
     monitor: r.monitor === true,
     recording: r.recording === true,
     levelDbfs: numOrNull(r, "level_dbfs"),
+    buttonAt: numOrNull(r, "button_at"),
     gain: isRecord(r.gain) ? normalizeGain(r.gain) : null,
   }
 }
@@ -442,11 +456,11 @@ export const wakewordApi = {
     remove: (id: string) => request<void>("DELETE", `${BASE_PATH}/devices/${enc(id)}`),
     monitor: (id: string, on: boolean) => request<unknown>("POST", `${BASE_PATH}/devices/${enc(id)}/monitor`, { on }).then(normalizeDevice),
     /** Graba ``ms`` con el micrófono de la placa y devuelve el WAV (no se guarda). */
-    capture: async (id: string, ms: number): Promise<Blob> => {
+    capture: async (id: string, ms: number, countdown = 0): Promise<Blob> => {
       const res = await httpFetch(`${BASE_PATH}/devices/${enc(id)}/capture`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ms }),
+        body: JSON.stringify({ ms, countdown }),
       })
       if (!res.ok) await raiseForStatus(res)
       return res.blob()
@@ -485,11 +499,17 @@ export const wakewordApi = {
       }
     },
     /** Partición NVS con el WiFi y un token nuevo (el anterior deja de valer). */
-    install: async (id: string, data: { ssid: string; password: string }): Promise<{ image: Uint8Array; nvsOffset: number }> => {
+    install: async (
+      id: string,
+      data: { ssid: string; password: string; pins?: WakewordBoardPins | null },
+    ): Promise<{ image: Uint8Array; nvsOffset: number }> => {
+      const pins = data.pins
+        ? { ws: data.pins.ws, sck: data.pins.sck, sd: data.pins.sd, channel: data.pins.channel, led_type: data.pins.ledType, led_pin: data.pins.ledPin }
+        : null
       const res = await httpFetch(`${BASE_PATH}/devices/${enc(id)}/install`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        body: JSON.stringify({ ssid: data.ssid, password: data.password, pins }),
       })
       if (!res.ok) await raiseForStatus(res)
       return { image: new Uint8Array(await res.arrayBuffer()), nvsOffset: Number(res.headers.get("X-Nvs-Offset") ?? 0) }

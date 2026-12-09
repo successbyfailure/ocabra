@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import * as Dialog from "@radix-ui/react-dialog"
 import { CheckCircle2, Loader2, Usb, X } from "lucide-react"
 import { api } from "@/api/client"
-import type { WakewordBoard, WakewordDevice } from "@/types/wakeword"
+import type { WakewordBoard, WakewordBoardPins, WakewordDevice } from "@/types/wakeword"
 import { flashRecorder, webSerialAvailable, type FlashProgress } from "./flashBoard"
 
 const input = "w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm"
@@ -36,6 +36,7 @@ export function InstallBoardDialog({
   const [step, setStep] = useState<Step>("form")
   const [progress, setProgress] = useState<FlashProgress | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [pins, setPins] = useState<WakewordBoardPins | null>(null)
 
   useEffect(() => {
     if (!open) return
@@ -51,7 +52,11 @@ export function InstallBoardDialog({
   }, [open, device])
 
   const chosen = boards.find((b) => b.id === board)
-  const canInstall = !!chosen?.available && !!name.trim() && !!ssid.trim() && webSerialAvailable()
+  useEffect(() => {
+    setPins(chosen?.pins && chosen.defaults ? { ...chosen.defaults } : null)
+  }, [chosen])
+  const pinsOk = !chosen?.pins || (pins != null && new Set([pins.ws, pins.sck, pins.sd]).size === 3)
+  const canInstall = !!chosen?.available && pinsOk && (!!device || !!name.trim()) && !!ssid.trim() && webSerialAvailable()
 
   const install = async () => {
     if (!chosen) return
@@ -61,7 +66,7 @@ export function InstallBoardDialog({
       const target = device ?? (await api.training.wakeword.devices.create({ name: name.trim(), board: chosen.id }))
       const [firmware, nvs] = await Promise.all([
         api.training.wakeword.devices.firmware(chosen.id),
-        api.training.wakeword.devices.install(target.id, { ssid: ssid.trim(), password }),
+        api.training.wakeword.devices.install(target.id, { ssid: ssid.trim(), password, pins: chosen.pins ? pins : null }),
       ])
       await flashRecorder({
         factory: firmware.image,
@@ -112,8 +117,12 @@ export function InstallBoardDialog({
           </div>
           <Dialog.Description className="mt-1 text-sm text-muted-foreground">
             Conecta la placa por USB a este ordenador. oCabra le instala un firmware que graba con su micrófono, el mismo que luego escuchará la
-            palabra. Al terminar, vuelve a instalar su firmware de siempre (ESPHome o Home Assistant).
+            palabra.
           </Dialog.Description>
+          <p className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-200" data-testid="ww-install-warning">
+            Esto <strong>borra el firmware que tenga ahora la placa</strong> y oCabra no guarda una copia. Cuando termines de grabar, tendrás que
+            volver a instalarle tú su firmware de siempre desde ESPHome o Home Assistant (con el modelo de la palabra ya entrenado).
+          </p>
 
           {!webSerialAvailable() && (
             <p className="mt-3 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-200">
@@ -134,6 +143,14 @@ export function InstallBoardDialog({
                   ))}
                 </select>
               </div>
+              {chosen && (
+                <p className="rounded-md bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+                  {!chosen.tested && <span className="mr-1.5 rounded bg-amber-500/20 px-1.5 py-0.5 font-medium text-amber-200">en pruebas</span>}
+                  {chosen.signals ? `Avisa con: ${chosen.signals}.` : null}
+                  {!chosen.tested && " Aún no se ha probado con una placa de verdad: si algo no va, dínoslo."}
+                </p>
+              )}
+              {chosen?.pins && pins && <PinsFields pins={pins} onChange={setPins} />}
               {!device && (
                 <div>
                   <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor="ww-board-name">Nombre</label>
@@ -196,5 +213,61 @@ export function InstallBoardDialog({
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  )
+}
+
+/** Pines del INMP441 y LED de estado (montajes propios). */
+function PinsFields({ pins, onChange }: { pins: WakewordBoardPins; onChange: (p: WakewordBoardPins) => void }) {
+  const num = (key: "ws" | "sck" | "sd") => (
+    <div>
+      <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor={`ww-pin-${key}`}>
+        {key === "ws" ? "WS (L/R clock)" : key === "sck" ? "SCK (bit clock)" : "SD (datos)"}
+      </label>
+      <input
+        id={`ww-pin-${key}`}
+        type="number"
+        min={0}
+        max={48}
+        className={input}
+        value={pins[key]}
+        onChange={(e) => onChange({ ...pins, [key]: Number(e.target.value) })}
+      />
+    </div>
+  )
+  const dup = new Set([pins.ws, pins.sck, pins.sd]).size !== 3
+  return (
+    <fieldset className="space-y-2 rounded-md border border-border p-3">
+      <legend className="px-1 text-xs font-medium">Micrófono INMP441 (GPIO)</legend>
+      <div className="grid grid-cols-3 gap-2">
+        {num("ws")}
+        {num("sck")}
+        {num("sd")}
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        <div>
+          <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor="ww-pin-ch">L/R del micro</label>
+          <select id="ww-pin-ch" className={input} value={pins.channel} onChange={(e) => onChange({ ...pins, channel: e.target.value as "left" | "right" })}>
+            <option value="left">A GND (izquierdo)</option>
+            <option value="right">A 3V3 (derecho)</option>
+          </select>
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor="ww-led-type">LED de estado</label>
+          <select id="ww-led-type" className={input} value={pins.ledType} onChange={(e) => onChange({ ...pins, ledType: e.target.value as WakewordBoardPins["ledType"] })}>
+            <option value="none">Ninguno</option>
+            <option value="rgb">RGB (WS2812)</option>
+            <option value="gpio">LED simple</option>
+          </select>
+        </div>
+        {pins.ledType !== "none" && (
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor="ww-led-pin">GPIO del LED</label>
+            <input id="ww-led-pin" type="number" min={0} max={48} className={input} value={pins.ledPin ?? ""} onChange={(e) => onChange({ ...pins, ledPin: e.target.value === "" ? null : Number(e.target.value) })} />
+          </div>
+        )}
+      </div>
+      {dup && <p className="text-xs text-red-300">Los tres pines del micrófono tienen que ser distintos.</p>}
+      <p className="text-xs text-muted-foreground">VDD a 3V3 y GND a GND. Si se te olvidan los pines, vuelve a instalar: no hace falta compilar nada.</p>
+    </fieldset>
   )
 }

@@ -325,3 +325,33 @@ caché ni lo generado. Nada lo llama todavía. Falta:
 - Tiempos por etapa en `report.stage_seconds` (sin la espera de GPU entre
   preparar y entrenar; incluyen las esperas `background_waiting` de los
   clones). La estimación aprende un factor medido/previsto por etapa.
+
+## Placas grabadoras (09/12)
+
+Firmware ESPHome `firmware/wakeword-recorder` (componente `ocabra_recorder`), un YAML por
+placa, publicado con `backend/scripts/build-wakeword-firmware.sh <placa>` en
+`<datos>/training/wakeword/firmware/<placa>/`. La interfaz lo instala por WebSerial con una
+partición NVS propia (WiFi, URL, token y, en montajes con INMP441, pines y LED).
+
+| Placa | Avisos | Estado |
+|---|---|---|
+| ESP32-S3-BOX-3 | pantalla: logo, estado y vúmetro | probada |
+| Waveshare ESP32-S3-AUDIO | anillo de 7 LEDs; botón del centro | compila, sin probar |
+| M5Stack Atom Echo | LED RGB; botón | compila, sin probar |
+| ESP32 / ESP32-S3 + INMP441 | LED elegido (simple o RGB); BOOT | compila, sin probar |
+
+Código de luces (igual en todas): sin configurar morado parpadeando · sin WiFi rojo lento ·
+conectando ámbar respirando (parpadeo rápido en LED simple) · conectada verde tenue, o
+vúmetro con el medidor activo · cuenta atrás de una toma 3 destellos blancos · grabando rojo
+fijo · activación en la prueba en directo destello azul. El botón pide una toma.
+
+Ganancia: `POST /devices/{id}/gain` cambia la analógica del ES7210 (o la digital ×) y la
+placa la guarda; `/measure` + `/advice` aconsejan con silencio, palabra a 1 m y a 3 m. La
+ganancia con la que se graba es la que hay que poner en el YAML del dispositivo.
+
+Guion de grabación (sugerido por un usuario, «Oye Pepe»): A cerca ×10 variando el tono, B
+lejos ×10, D frases parecidas (conjuntos `near_miss`: 70 % a casi palabras de entrenamiento,
+30 % aparte → fuente `user_near_misses` de la evaluación), E ruido de la casa 15–30 min,
+F susurrando ×5 opcional. «Palabra + orden» no se entrena (microWakeWord aprende con la
+palabra al final del clip): se prueba en directo. Las tomas propias se recortan al entrar
+al entrenador (`trim_take_file`).

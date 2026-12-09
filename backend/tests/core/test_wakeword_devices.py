@@ -201,3 +201,30 @@ async def test_la_placa_confirma_la_ganancia():
     assert gain["db"] == 30.0 and hub.status(device_id)["gain"]["db"] == 30.0
     await sock.close()
     await task
+
+
+@pytest.mark.asyncio
+async def test_boton_cuenta_atras_y_aviso_de_deteccion():
+    hub = wd.DeviceHub()
+    device_id = uuid.uuid4()
+    sock, task = await _connected(hub, device_id)
+    sock.push_text({"type": "button"})
+    await asyncio.sleep(0.05)
+    assert hub.status(device_id)["button_at"] is not None
+
+    async def device():
+        for _ in range(100):
+            if sock.sent and sock.sent[-1]["type"] == "record":
+                break
+            await asyncio.sleep(0.01)
+        cmd = sock.sent[-1]
+        assert cmd["countdown"] == 3
+        sock.push_bytes(b"\x00\x00" * (cmd["ms"] * 16))
+        sock.push_text({"type": "recorded", "id": cmd["id"]})
+
+    pcm, _ = await asyncio.gather(hub.record(device_id, 300, countdown=3), device())
+    assert len(pcm) == 300 * wd.BYTES_PER_MS
+    await hub.signal(device_id, "detection")
+    assert sock.sent[-1] == {"type": "signal", "what": "detection"}
+    await sock.close()
+    await task

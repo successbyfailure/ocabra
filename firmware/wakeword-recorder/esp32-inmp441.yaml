@@ -1,0 +1,83 @@
+# Grabadora de oCabra para un ESP32 (4 MB) con un micrófono I2S INMP441.
+#
+# Los pines del micrófono, el canal (L/R a GND = izquierdo) y el LED de estado
+# salen de la NVS que graba oCabra al instalar (pin_ws, pin_sck, pin_sd,
+# mic_ch, led_type, led_pin): un solo firmware para cualquier montaje. Los de
+# aquí son solo los de partida. El botón BOOT (GPIO0) graba una toma.
+substitutions:
+  url: ""
+  token: ""
+
+esphome:
+  name: ocabra-rec-esp32
+  friendly_name: oCabra grabadora
+  name_add_mac_suffix: true
+  project:
+    name: ocabra.wakeword-recorder
+    version: "0.3.0"
+
+esp32:
+  board: esp32dev
+  flash_size: 4MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+
+logger:
+
+network:
+  enable_high_performance: true
+  tcp_send_buffer: 16384
+
+wifi:
+  ap:
+    ssid: "oCabra grabadora"
+
+captive_portal:
+
+improv_serial:
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+i2s_audio:
+  - id: i2s_audio_bus
+    i2s_lrclk_pin: GPIO25
+    i2s_bclk_pin: GPIO26
+
+microphone:
+  - platform: i2s_audio
+    id: inmp441
+    i2s_audio_id: i2s_audio_bus
+    i2s_din_pin: GPIO33
+    adc_type: external
+    pdm: false
+    channel: left
+    sample_rate: 16000
+    bits_per_sample: 32bit
+
+binary_sensor:
+  - platform: gpio
+    id: boot_button
+    pin:
+      number: GPIO0
+      inverted: true
+      mode: INPUT_PULLUP
+      ignore_strapping_warning: true
+
+ocabra_recorder:
+  id: recorder
+  board: esp32-inmp441
+  microphone:
+    microphone: inmp441
+  status_led:
+    type: gpio
+    pin: 2
+  button: boot_button
+  nvs_pins:
+    i2s_bus: i2s_audio_bus
+    i2s_microphone: inmp441
+  url: ${url}
+  token: ${token}

@@ -69,7 +69,9 @@ FINISHED = ("completed", "failed", "cancelled")
 CURVE_KEYS = ("loss", "eval_loss", "recall", "ambient_faph")
 CURVE_MAX_POINTS = 2000
 PROGRESS_SAVE_EVERY_S = 10.0
-SAMPLE_KINDS = ("positive", "ambient")
+#: positive: la palabra dicha por el usuario; ambient: el ruido de la casa;
+#: near_miss: frases parecidas que NO deben activarla, dichas por el usuario.
+SAMPLE_KINDS = ("positive", "ambient", "near_miss")
 AUDIO_EXTENSIONS = (".wav", ".mp3", ".ogg", ".oga", ".opus", ".webm", ".m4a", ".flac", ".aac")
 # Una toma con la palabra no dura más que esto: lo largo es un error (o audio
 # de la casa subido al conjunto equivocado).
@@ -593,9 +595,7 @@ class WakewordManager:
                     job.progress = progress
                 else:
                     job.status = "failed"
-                    job.error = (
-                        "La API se reinició durante el entrenamiento; vuelve a lanzarlo"
-                    )
+                    job.error = "La API se reinició durante el entrenamiento; vuelve a lanzarlo"
                     job.finished_at = datetime.now(UTC)
                     job.phase = None
             await session.commit()
@@ -856,7 +856,7 @@ class WakewordManager:
         puede leer o es demasiado largo se devuelve en ``rejected``.
         """
         row = await self.get_sample_set(set_id)
-        limit = MAX_POSITIVE_SECONDS if row.kind == "positive" else MAX_AMBIENT_SECONDS
+        limit = MAX_AMBIENT_SECONDS if row.kind == "ambient" else MAX_POSITIVE_SECONDS
         folder = self.sample_dir(set_id)
         folder.mkdir(parents=True, exist_ok=True)
         speaker = (speaker or "").strip()[:80] or None
@@ -946,9 +946,11 @@ class WakewordManager:
     async def _check_sets(self, config: dict[str, Any]) -> None:
         sources = config.get("sources") or {}
         negatives = config.get("negatives") or {}
-        wanted = [("positive", s) for s in sources.get("user_sets") or []] + [
-            ("ambient", s) for s in negatives.get("ambient_sets") or []
-        ]
+        wanted = (
+            [("positive", s) for s in sources.get("user_sets") or []]
+            + [("ambient", s) for s in negatives.get("ambient_sets") or []]
+            + [("near_miss", s) for s in negatives.get("near_miss_sets") or []]
+        )
         async with AsyncSessionLocal() as session:
             for kind, raw in wanted:
                 try:
@@ -1211,6 +1213,7 @@ class WakewordManager:
         groups = {
             "user": (config.get("sources") or {}).get("user_sets") or [],
             "ambient": (config.get("negatives") or {}).get("ambient_sets") or [],
+            "near": (config.get("negatives") or {}).get("near_miss_sets") or [],
         }
         for group, ids in groups.items():
             for raw in ids:
@@ -1832,10 +1835,14 @@ class WakewordManager:
         same_ambient = self._listing(source / "ambient") == self._current_listing(
             (config.get("negatives") or {}).get("ambient_sets") or []
         )
+        # Las frases parecidas del usuario entran en las casi palabras.
+        same_near = self._listing(source / "near") == self._current_listing(
+            (config.get("negatives") or {}).get("near_miss_sets") or []
+        )
         language = child[2].split("-")[0].lower()
         candidates = {
             "positive": same_user,
-            "adversarial": True,
+            "adversarial": same_near,
             f"speech_{language}": bool(
                 (config.get("negatives") or {}).get("speech_language", True)
             ),
@@ -1877,7 +1884,7 @@ class WakewordManager:
 
     def _copy_reused(self, parent_id: uuid.UUID, folder: Path, plan: dict[str, Any]) -> None:
         source = self.job_dir(parent_id)
-        skip = {"user", "ambient", "_ambient_train", "_ambient_test"}
+        skip = {"user", "ambient", "near", "_ambient_train", "_ambient_test"}
         samples = folder / "samples"
         samples.mkdir(parents=True, exist_ok=True)
         for item in sorted((source / "samples").iterdir()):
@@ -1917,6 +1924,7 @@ def _set_ids(config: dict[str, Any] | None) -> set[str]:
         for s in [
             *((config.get("sources") or {}).get("user_sets") or []),
             *((config.get("negatives") or {}).get("ambient_sets") or []),
+            *((config.get("negatives") or {}).get("near_miss_sets") or []),
         ]
     }
 

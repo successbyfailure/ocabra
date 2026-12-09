@@ -3,7 +3,7 @@ import type { WakewordSourceResult } from "@/types/wakeword"
 
 /** Positivas (recall) o casi palabras (false_accept) de una fila de «Acierto por tipo de voz». */
 export function isNearMissSource(r: WakewordSourceResult): boolean {
-  return r.source === "near_misses" || (r.recall == null && r.false_accept != null)
+  return r.source === "near_misses" || r.source === "user_near_misses" || (r.recall == null && r.false_accept != null)
 }
 
 /**

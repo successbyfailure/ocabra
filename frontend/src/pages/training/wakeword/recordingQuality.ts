@@ -98,8 +98,93 @@ export function guidedFilename(promptId: string, ext: string, now = Date.now()):
   return `toma-${promptId}-${now}.${ext}`
 }
 
-/** Indicación de una toma a partir de su nombre (``toma-lejos-123.webm`` → «lejos»), o null. */
+/** Indicación de una toma a partir de su nombre (``toma-lejos-123.webm`` → «lejos»,
+ *  ``toma-a_pregunta-123.wav`` → «a_pregunta» del guion), o null. */
 export function promptFromFilename(name: string): string | null {
-  const m = name.match(/^toma-([a-z]+)-\d+/)
-  return m && GUIDED_PROMPTS.some((p) => p.id === m[1]) ? m[1] : null
+  const m = name.match(/^toma-([a-z0-9_]+)-\d+/)
+  if (!m) return null
+  return GUIDED_PROMPTS.some((p) => p.id === m[1]) || /^[a-z]_[a-z0-9_]+$/.test(m[1]) ? m[1] : null
+}
+
+// ── Guion de grabación por bloques ────────────────────────────────────────────
+
+/** Una línea del guion: cuántas tomas de qué, en qué bloque. */
+export interface ScriptItem {
+  /** «a_pregunta»: la letra del bloque, «_» y la indicación (va en el nombre del fichero). */
+  id: string
+  block: string
+  blockTitle: string
+  /** Lo que se le pide a quien graba. */
+  text: string
+  target: number
+  optional?: boolean
+}
+
+/** Guion de la palabra: A de cerca variando el tono, B de lejos, F susurrando (opcional). */
+export function positiveScript(word: string): ScriptItem[] {
+  const w = word.trim() || "la palabra"
+  const a = "A · De cerca (1 metro)"
+  const b = "B · De lejos (unos 3 metros)"
+  const f = "F · Susurrando (opcional)"
+  return [
+    { id: "a_normal", block: "A", blockTitle: a, text: `«${w}» con voz normal`, target: 3 },
+    { id: "a_pregunta", block: "A", blockTitle: a, text: `Como pregunta: «¿${w}?»`, target: 2 },
+    { id: "a_rapido", block: "A", blockTitle: a, text: `«${w}» deprisa`, target: 2 },
+    { id: "a_bajo", block: "A", blockTitle: a, text: `«${w}» cansado o en voz baja`, target: 2 },
+    { id: "a_llamar", block: "A", blockTitle: a, text: `«${w}» como llamando a alguien`, target: 1 },
+    { id: "b_normal", block: "B", blockTitle: b, text: `«${w}» con voz normal, desde lejos`, target: 7 },
+    { id: "b_alto", block: "B", blockTitle: b, text: `«${w}» un poco más alto, como desde otra parte de la habitación`, target: 3 },
+    { id: "f_susurro", block: "F", blockTitle: f, text: `«${w}» susurrando, a un metro`, target: 5, optional: true },
+  ]
+}
+
+/** «Oye, Pepa» → «oye_pepa» (para el id: solo minúsculas sin tildes, números y «_»). */
+export function phraseSlug(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 30)
+}
+
+/** Guion de frases parecidas: cada frase una vez por persona (bloque D). */
+export function nearMissScript(phrases: string[]): ScriptItem[] {
+  const title = "D · Frases que NO deben activarla (1 metro)"
+  const seen = new Set<string>()
+  const out: ScriptItem[] = []
+  for (const phrase of phrases) {
+    const slug = phraseSlug(phrase)
+    if (!slug || seen.has(slug)) continue
+    seen.add(slug)
+    out.push({ id: `d_${slug}`, block: "D", blockTitle: title, text: phrase, target: 1 })
+  }
+  return out
+}
+
+/** La siguiente línea pendiente del guion para una persona (``skip`` salta pendientes);
+ *  null si ya hizo todas las obligatorias y las opcionales. */
+export function nextScriptItem(script: ScriptItem[], done: Record<string, number>, skip = 0): ScriptItem | null {
+  const pending = script.filter((item) => (done[item.id] ?? 0) < item.target)
+  if (pending.length === 0) return null
+  const required = pending.filter((item) => !item.optional)
+  const order = required.length ? [...required, ...pending.filter((item) => item.optional)] : pending
+  return order[((skip % order.length) + order.length) % order.length]
+}
+
+/** Progreso por bloque: ``[{block, title, done, target, optional}]`` (lo hecho no pasa del objetivo). */
+export function scriptProgress(script: ScriptItem[], done: Record<string, number>) {
+  const blocks: { block: string; title: string; done: number; target: number; optional: boolean }[] = []
+  for (const item of script) {
+    let row = blocks.find((b) => b.block === item.block)
+    if (!row) {
+      row = { block: item.block, title: item.blockTitle, done: 0, target: 0, optional: !!item.optional }
+      blocks.push(row)
+    }
+    row.done += Math.min(done[item.id] ?? 0, item.target)
+    row.target += item.target
+    row.optional = row.optional && !!item.optional
+  }
+  return blocks
 }

@@ -41,6 +41,8 @@ export interface WakewordConfig {
     official: boolean
     speech_language: boolean
     ambient_sets: string[]
+    /** Frases parecidas grabadas por el usuario (conjuntos ``near_miss``). */
+    near_miss_sets?: string[]
     adversarial_per_speaker?: number
   }
   stt_filter: boolean
@@ -230,7 +232,7 @@ export interface WakewordUploadResult {
   rejected: { name: string; reason: string }[]
 }
 
-export type WakewordSampleKind = "positive" | "ambient"
+export type WakewordSampleKind = "positive" | "ambient" | "near_miss"
 
 export interface WakewordSampleSet {
   id: string
@@ -270,6 +272,21 @@ export interface WakewordBoard {
   /** Hay firmware compilado en este servidor. */
   available: boolean
   version: string | null
+  /** Probada con una placa de verdad; si no, «en pruebas». */
+  tested: boolean
+  /** Cómo avisa la placa (pantalla, LEDs, botón). */
+  signals: string | null
+  /** Pines de partida (solo las que llevan pines configurables). */
+  defaults: WakewordBoardPins | null
+}
+
+export interface WakewordBoardPins {
+  ws: number
+  sck: number
+  sd: number
+  channel: "left" | "right"
+  ledType: "none" | "rgb" | "gpio"
+  ledPin: number | null
 }
 
 /** Una placa grabadora del usuario. */
@@ -285,6 +302,8 @@ export interface WakewordDevice {
   monitor: boolean
   recording: boolean
   levelDbfs: number | null
+  /** Última pulsación del botón de la placa (segundos epoch). */
+  buttonAt: number | null
   /** Ganancia que dice la placa (null hasta que conecta con firmware ≥ 0.2). */
   gain: WakewordDeviceGain | null
 }

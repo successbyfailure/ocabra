@@ -36,6 +36,7 @@ const box: WakewordDevice = {
   monitor: true,
   recording: false,
   levelDbfs: -30,
+  buttonAt: null,
   gain: { db: 24, dbMin: 0, dbMax: 37.5, factor: 1 },
 }
 
@@ -52,6 +53,11 @@ describe("placas grabadoras", () => {
     expect(levelPercent(3)).toBe(100)
     expect(chipMatches("ESP32-S3 (QFN56) (revision v0.2)", "ESP32-S3")).toBe(true)
     expect(chipMatches("ESP32-D0WD-V3 (revision v3.1)", "ESP32-S3")).toBe(false)
+    // «ESP32» a secas: la familia clásica (Atom Echo = PICO-D4), no las S3/C3
+    expect(chipMatches("ESP32-PICO-D4 (revision v1.1)", "ESP32")).toBe(true)
+    expect(chipMatches("ESP32-D0WD-V3 (revision v3.1)", "ESP32")).toBe(true)
+    expect(chipMatches("ESP32-S3 (QFN56) (revision v0.2)", "ESP32")).toBe(false)
+    expect(chipMatches("ESP32-C3 (QFN32) (revision v0.4)", "ESP32")).toBe(false)
   })
 
   it("una placa desconectada lo dice y no deja grabar", () => {
@@ -77,7 +83,7 @@ describe("placas grabadoras", () => {
     })
     vi.useRealTimers()
     await waitFor(() => expect(onRecorded).toHaveBeenCalledTimes(1))
-    expect(capture).toHaveBeenCalledWith("d1", TAKE_MS)
+    expect(capture).toHaveBeenCalledWith("d1", TAKE_MS, 3)
     expect(onRecorded.mock.calls[0][0]).toBe(wav)
     expect(onRecorded.mock.calls[0][1]).toMatch(/^placa-\d+\.wav$/)
     unmount()

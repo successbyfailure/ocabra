@@ -21,7 +21,9 @@ import wakeword_voices as wv  # noqa: E402
 def _http_error(status: int, body: dict | None, retry_after: str | None = None):
     headers = {"Retry-After": retry_after} if retry_after else {}
     data = json.dumps(body).encode() if body is not None else b""
-    return urllib.error.HTTPError("http://api/v1/audio/speech", status, "x", headers, io.BytesIO(data))
+    return urllib.error.HTTPError(
+        "http://api/v1/audio/speech", status, "x", headers, io.BytesIO(data)
+    )
 
 
 class _Resp(io.BytesIO):
@@ -32,7 +34,13 @@ class _Resp(io.BytesIO):
         return False
 
 
-WAITING = {"error": {"code": "background_waiting", "message": "Interactive traffic", "type": "server_error"}}
+WAITING = {
+    "error": {
+        "code": "background_waiting",
+        "message": "Interactive traffic",
+        "type": "server_error",
+    }
+}
 
 
 def test_reconoce_background_waiting_arriba_o_en_detail():
@@ -49,9 +57,7 @@ def test_reconoce_un_worker_cuda_envenenado():
     detail = {"detail": "GPU en mal estado, hay que reiniciar el worker: CUDA error"}
     assert "GPU en mal estado" in wv.cuda_worker_restart_reason(503, json.dumps(detail).encode())
     nested = {"detail": {"error": {"message": "CUDA device-side assert triggered"}}}
-    assert "device-side assert" in wv.cuda_worker_restart_reason(
-        503, json.dumps(nested).encode()
-    )
+    assert "device-side assert" in wv.cuda_worker_restart_reason(503, json.dumps(nested).encode())
     assert wv.cuda_worker_restart_reason(500, json.dumps(detail).encode()) is None
 
 
@@ -114,8 +120,13 @@ def test_la_cola_propia_se_reintenta_sin_avisar(monkeypatch):
     """«Todos los slots ocupados por peticiones de fondo» es la propia cola del
     trabajo: no debe salir en la UI como tráfico de usuarios (07/12)."""
     events: list[tuple[str, dict]] = []
-    busy = {"error": {"code": "background_waiting", "type": "server_error",
-                      "message": "Every slot of 'm' is busy with background requests."}}
+    busy = {
+        "error": {
+            "code": "background_waiting",
+            "type": "server_error",
+            "message": "Every slot of 'm' is busy with background requests.",
+        }
+    }
     answers = [_http_error(503, busy, "10"), _http_error(503, busy, "10"), b"RIFFok"]
 
     def urlopen(req, timeout):

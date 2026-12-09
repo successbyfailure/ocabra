@@ -21,6 +21,8 @@ SOURCES = (
     ("holdout", "usr-", "user_recordings", True),
     ("adversarial", "adv_", "near_misses", False),
     ("adversarial", "adv-", "near_misses", False),
+    # Frases parecidas grabadas por el usuario y reservadas (no se entrenan).
+    ("near_holdout", "usr-", "user_near_misses", False),
 )
 MAX_PER_SOURCE = 400
 # Peores casos que se guardan por fuente para escucharlos desde la UI

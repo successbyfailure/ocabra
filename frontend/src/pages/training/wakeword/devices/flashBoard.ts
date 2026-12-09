@@ -18,11 +18,15 @@ export function webSerialAvailable(): boolean {
   return typeof navigator !== "undefined" && "serial" in navigator
 }
 
-/** Chip que dice esptool («ESP32-S3 (QFN56) (revision v0.2)») frente al de la placa («ESP32-S3»). */
+/** Chip que dice esptool («ESP32-S3 (QFN56) (revision v0.2)», «ESP32-PICO-D4
+ *  (revision v1.1)») frente al de la placa («ESP32-S3», «ESP32»). «ESP32» a
+ *  secas es la familia clásica (D0WD, PICO…), no las S2/S3/C3/H2/P4. */
 export function chipMatches(detected: string, expected: string): boolean {
   const norm = (s: string) => s.toUpperCase().replace(/\s+/g, "")
   const chip = norm(detected.split("(")[0])
-  return chip === norm(expected)
+  const want = norm(expected)
+  if (want === "ESP32") return chip.startsWith("ESP32") && !/^ESP32-[SCHP]\d/.test(chip)
+  return chip === want
 }
 
 export async function flashRecorder({

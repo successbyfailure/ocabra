@@ -34,6 +34,22 @@ export function StepSamples({ state, setSources, setConfig, sets, loadSets }: St
             />
           </div>
           <div className={card}>
+            <h3 className="font-medium">Frases parecidas que NO deben activarla</h3>
+            <p className="text-xs text-muted-foreground">
+              «Oye, Pepa», «Hoy viene Pepe», «Oye, pepino»… dichas por vosotros. Se entrenan como casi palabras (con más peso que las
+              sintéticas: son vuestra voz) y una parte se reserva para medir con cuántas se activaría.
+            </p>
+            <SampleSetPanel
+              kind="near_miss"
+              language={state.language}
+              phrase={state.wakeWord.trim()}
+              sets={sets}
+              selected={cfg.negatives.near_miss_sets ?? []}
+              onSelectedChange={(near_miss_sets) => setConfig((c) => ({ ...c, negatives: { ...c.negatives, near_miss_sets } }))}
+              onSetsChanged={loadSets}
+            />
+          </div>
+          <div className={card}>
             <h3 className="font-medium">Audio de la casa (sin la palabra)</h3>
             <p className="text-xs text-muted-foreground">
               Para medir falsas activaciones: minutos de conversación, tele o cocina grabados donde va a estar el aparato. Se

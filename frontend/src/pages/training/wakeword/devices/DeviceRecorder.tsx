@@ -1,4 +1,4 @@
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Circle, Loader2, Square, WifiOff } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
@@ -11,6 +11,8 @@ export { levelPercent } from "./useDeviceLive"
 export const TAKE_MS = 2500
 /** El ambiente se graba en tramos de un minuto (cada uno se sube al acabar). */
 export const AMBIENT_CHUNK_MS = 60_000
+/** Destellos de la placa (y números en pantalla) antes de una toma. */
+export const COUNTDOWN = 3
 
 /**
  * Graba con el micrófono de una placa en vez del navegador. Mientras está
@@ -35,6 +37,15 @@ export function DeviceRecorder({
   const [chunk, setChunk] = useState<{ done: number; total: number } | null>(null)
   const stop = useRef(false)
 
+  // El botón de la placa graba una toma (solo las pulsaciones de ahora en adelante).
+  const seenButton = useRef<number | null>(device.buttonAt)
+  useEffect(() => {
+    if (mode !== "take" || state.buttonAt == null || state.buttonAt === seenButton.current) return
+    seenButton.current = state.buttonAt
+    if (!disabled && !capturing) void recordTake()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.buttonAt])
+
   const capture = async (ms: number, name: string) => {
     const blob = await api.training.wakeword.devices.capture(device.id, ms)
     await onRecorded(blob, name)
@@ -42,13 +53,16 @@ export function DeviceRecorder({
 
   const recordTake = async () => {
     try {
-      for (const n of [3, 2, 1]) {
+      // La placa da sus destellos a la vez que la cuenta atrás de la pantalla
+      // y empieza a grabar cuando acaban (``countdown`` en la orden).
+      setCapturing(true)
+      const blob = api.training.wakeword.devices.capture(device.id, TAKE_MS, COUNTDOWN)
+      for (let n = COUNTDOWN; n > 0; n--) {
         setCountdown(n)
         await new Promise((r) => setTimeout(r, 700))
       }
       setCountdown(0)
-      setCapturing(true)
-      await capture(TAKE_MS, `placa-${Date.now()}.wav`)
+      await onRecorded(await blob, `placa-${Date.now()}.wav`)
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "La placa no pudo grabar")
     } finally {
@@ -105,7 +119,10 @@ export function DeviceRecorder({
               <Circle size={14} className="fill-current" /> Grabar en la placa
             </button>
           )}
-          <p className="mt-1 text-xs text-muted-foreground">Tras la cuenta atrás, di la palabra hacia la placa. Graba {TAKE_MS / 1000} s.</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Tras la cuenta atrás (la placa parpadea tres veces), di la palabra hacia ella. Graba {TAKE_MS / 1000} s. Si la placa tiene botón,
+            también puedes pulsarlo.
+          </p>
         </div>
       ) : (
         <div className="flex flex-wrap items-center justify-center gap-2">

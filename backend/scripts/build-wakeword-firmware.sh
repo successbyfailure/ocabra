@@ -38,7 +38,8 @@ for i in range(0, len(data), 32):
         break
 PY
 )
-CHIP="$(sed -n 's/^  board: *esp32s3.*/ESP32-S3/p; s/^  board: *esp32dev.*/ESP32/p' "$SRC/$BOARD.yaml" | head -1)"
+# ESP32-S3 si la placa o la variante lo dicen; si no, la familia ESP32 clásica.
+if grep -q -E '^  (board: *esp32-?s3|variant: *esp32s3)' "$SRC/$BOARD.yaml"; then CHIP="ESP32-S3"; else CHIP="ESP32"; fi
 OUT="$DEST_ROOT/wakeword/firmware/$BOARD"
 mkdir -p "$OUT"
 cp "$BUILD/firmware.factory.bin" "$OUT/firmware.factory.bin.tmp"

@@ -6,6 +6,8 @@ import { ConfirmDialog } from "@/components/common/ConfirmDialog"
 import type { WakewordDevice, WakewordSampleFile, WakewordSampleKind, WakewordSampleSet } from "@/types/wakeword"
 import { ConfirmAction } from "../common/ConfirmAction"
 import { GuidedRecorder } from "./GuidedRecorder"
+import { NearMissPhrases } from "./NearMissPhrases"
+import { nearMissScript, positiveScript } from "./recordingQuality"
 import { DeviceRecorder } from "./devices/DeviceRecorder"
 import { MicSourcePicker } from "./devices/MicSourcePicker"
 import { InlineName } from "./InlineName"
@@ -48,6 +50,7 @@ export function SampleSetEditor({
   const [uploading, setUploading] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [device, setDevice] = useState<WakewordDevice | null>(null)
+  const [nearPhrases, setNearPhrases] = useState<string[]>([])
 
   const loadFiles = useCallback(async () => {
     try {
@@ -96,10 +99,10 @@ export function SampleSetEditor({
     <div className="space-y-3 rounded-lg border border-border p-3">
       <div className="flex flex-wrap items-end gap-3">
         <div>
-          <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor={`spk-${idPrefix}-${set.id}`}>{kind === "positive" ? "Quién graba" : "Dónde o quién (opcional)"}</label>
+          <label className="mb-1 block text-xs font-medium text-muted-foreground" htmlFor={`spk-${idPrefix}-${set.id}`}>{kind === "ambient" ? "Dónde o quién (opcional)" : "Quién graba"}</label>
           <input id={`spk-${idPrefix}-${set.id}`} className={input} value={speaker} onChange={(e) => setSpeaker(e.target.value)} placeholder="Nombre (opcional)" />
         </div>
-        {kind === "positive" && (
+        {kind !== "ambient" && (
           <p className="text-xs text-muted-foreground">
             {speaker.trim() ? `${speaker.trim()}: ${speakerTakes} tomas` : `${files.length} tomas en «${set.name}»`}
           </p>
@@ -109,7 +112,26 @@ export function SampleSetEditor({
       <MicSourcePicker value={device} onChange={setDevice} />
 
       {kind === "positive" ? (
-        <GuidedRecorder speaker={speaker} files={files} disabled={uploading} device={device} upload={(blob, filename) => upload([blob], filename)} />
+        <GuidedRecorder
+          speaker={speaker}
+          files={files}
+          disabled={uploading}
+          device={device}
+          script={positiveScript(set.phrase ?? "")}
+          upload={(blob, filename) => upload([blob], filename)}
+        />
+      ) : kind === "near_miss" ? (
+        <>
+          <NearMissPhrases setId={set.id} word={set.phrase ?? ""} language={set.language ?? "es"} onChange={setNearPhrases} />
+          <GuidedRecorder
+            speaker={speaker}
+            files={files}
+            disabled={uploading}
+            device={device}
+            script={nearMissScript(nearPhrases)}
+            upload={(blob, filename) => upload([blob], filename)}
+          />
+        </>
       ) : device ? (
         <DeviceRecorder key={device.id} device={device} mode="long" disabled={uploading} onRecorded={(blob, filename) => upload([blob], filename)} />
       ) : (
@@ -216,9 +238,11 @@ export function SampleSetPanel({
     onSelectedChange(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id])
 
   const create = async () => {
-    const name = newName.trim() || (kind === "positive" ? `${phrase || "palabra"} · grabaciones` : "audio de la casa")
+    const name =
+      newName.trim() ||
+      (kind === "positive" ? `${phrase || "palabra"} · grabaciones` : kind === "near_miss" ? `${phrase || "palabra"} · frases parecidas` : "audio de la casa")
     try {
-      const set = await api.training.wakeword.sampleSets.create({ name, kind, language, phrase: kind === "positive" ? phrase : null })
+      const set = await api.training.wakeword.sampleSets.create({ name, kind, language, phrase: kind === "ambient" ? null : phrase })
       setNewName("")
       setOpenId(set.id)
       if (!selected.includes(set.id)) onSelectedChange([...selected, set.id])
@@ -260,7 +284,7 @@ export function SampleSetPanel({
               </button>
             </InlineName>
             <span className="text-xs text-muted-foreground">
-              {s.sampleCount} {kind === "positive" ? "tomas" : "clips"} · {Math.round(s.totalSeconds / 60)} min
+              {s.sampleCount} {kind === "positive" ? "tomas" : kind === "near_miss" ? "frases" : "clips"} · {Math.round(s.totalSeconds / 60)} min
               {s.speakers.length ? ` · ${s.speakers.length} persona${s.speakers.length === 1 ? "" : "s"}` : ""}
               {s.phrase && kind === "positive" && s.phrase !== phrase ? ` · «${s.phrase}»` : ""}
             </span>

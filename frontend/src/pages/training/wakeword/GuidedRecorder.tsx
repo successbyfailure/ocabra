@@ -3,7 +3,20 @@ import { AlertTriangle, CheckCircle2, Lightbulb, SkipForward } from "lucide-reac
 import type { WakewordDevice, WakewordSampleFile } from "@/types/wakeword"
 import { DeviceRecorder } from "./devices/DeviceRecorder"
 import { SampleRecorder } from "./SampleRecorder"
-import { DEVICE_MIN_RMS, GUIDED_PROMPTS, assessTake, countTakes, decodeTake, guidedFilename, promptFor, promptFromFilename, type TakeQuality } from "./recordingQuality"
+import {
+  DEVICE_MIN_RMS,
+  GUIDED_PROMPTS,
+  assessTake,
+  countTakes,
+  decodeTake,
+  guidedFilename,
+  nextScriptItem,
+  promptFor,
+  promptFromFilename,
+  scriptProgress,
+  type ScriptItem,
+  type TakeQuality,
+} from "./recordingQuality"
 
 /** Comprueba una toma; si el navegador no puede decodificarla, se da por buena. */
 export async function checkTake(blob: Blob, minRms?: number): Promise<TakeQuality | null> {
@@ -23,12 +36,16 @@ export function GuidedRecorder({
   upload,
   check = checkTake,
   device = null,
+  script = null,
 }: {
   speaker: string
   files: WakewordSampleFile[]
   disabled?: boolean
   /** Grabar con el micrófono de esta placa en vez del navegador. */
   device?: WakewordDevice | null
+  /** Guion por bloques (A cerca, B lejos… o las frases parecidas): la siguiente
+   *  línea pendiente de cada persona. Sin guion, indicaciones que rotan. */
+  script?: ScriptItem[] | null
   upload: (blob: Blob, filename: string) => Promise<void>
   check?: (blob: Blob) => Promise<TakeQuality | null>
 }) {
@@ -43,7 +60,10 @@ export function GuidedRecorder({
   )
   const mine = counts[who || "sin nombre"] ?? {}
   const done = Object.values(mine).reduce((a, n) => a + n, 0)
-  const prompt = promptFor(done + skip)
+  const scripted = script ? nextScriptItem(script, mine, skip) : null
+  const prompt: { id: string; text: string } = scripted ?? promptFor(done + skip)
+  const progress = script ? scriptProgress(script, mine) : []
+  const scriptDone = !!script && scripted == null
 
   const onRecorded = async (blob: Blob, filename: string) => {
     const ext = filename.split(".").pop() ?? "webm"
@@ -63,11 +83,33 @@ export function GuidedRecorder({
       {!who && (
         <p className="text-center text-xs text-amber-300">Escribe quién graba: así se cuentan las tomas por persona y se reserva gente entera para la prueba.</p>
       )}
+      {progress.length > 0 && (
+        <div className="grid gap-2 sm:grid-cols-3" data-testid="ww-script-progress">
+          {progress.map((b) => (
+            <div key={b.block} className={`rounded-md border px-2.5 py-1.5 ${scripted?.block === b.block ? "border-primary bg-primary/5" : "border-border"}`}>
+              <p className="flex justify-between text-xs">
+                <span className="font-medium">{b.title}</span>
+                <span className="tabular-nums text-muted-foreground">{b.done}/{b.target}</span>
+              </p>
+              <div className="mt-1 h-1.5 overflow-hidden rounded bg-muted">
+                <div className={`h-full ${b.done >= b.target ? "bg-emerald-500" : "bg-primary"}`} style={{ width: `${(b.done / Math.max(1, b.target)) * 100}%` }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {scriptDone && (
+        <p className="flex items-center justify-center gap-1.5 rounded-md bg-emerald-500/10 px-3 py-2 text-sm text-emerald-200">
+          <CheckCircle2 size={14} /> Guion completo{who ? ` para ${who}` : ""}. Que lo haga otra persona de la casa, o sigue con tomas libres.
+        </p>
+      )}
       <div className="rounded-md bg-primary/10 px-3 py-2 text-center">
-        <p className="text-xs text-muted-foreground">Toma {done + 1}{who ? ` de ${who}` : ""} · indicación</p>
-        <p className="text-base font-medium" data-testid="ww-prompt">{prompt.text}</p>
+        <p className="text-xs text-muted-foreground">
+          {scripted ? `${scripted.blockTitle} · ${(mine[scripted.id] ?? 0) + 1} de ${scripted.target}` : `Toma ${done + 1}${who ? ` de ${who}` : ""} · indicación`}
+        </p>
+        <p className="text-base font-medium" data-testid="ww-prompt">{scripted?.block === "D" ? `Di: «${prompt.text}»` : prompt.text}</p>
         <button type="button" onClick={() => setSkip((n) => n + 1)} className="mt-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline">
-          <SkipForward size={11} /> Otra indicación
+          <SkipForward size={11} /> {script ? "Saltar esta línea" : "Otra indicación"}
         </button>
       </div>
       {device ? (

@@ -222,14 +222,14 @@ async def preview(
 
 class SampleSetCreate(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=120)]
-    kind: Literal["positive", "ambient"]
+    kind: Literal["positive", "ambient", "near_miss"]
     language: _LANGUAGE | None = None
     phrase: str | None = Field(default=None, max_length=120)
 
 
 @router.get("/training/wakeword/sample-sets", summary="List wake-word sample sets")
 async def list_sample_sets(
-    kind: Literal["positive", "ambient"] | None = None,
+    kind: Literal["positive", "ambient", "near_miss"] | None = None,
     _user: UserContext = Depends(require_role("model_manager")),
 ) -> list[dict[str, Any]]:
     """List the user's reusable recording sets.

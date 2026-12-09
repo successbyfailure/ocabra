@@ -38,6 +38,9 @@ MAX_RECORD_MS = 120_000
 TOKEN_PREFIX = "owd_"
 #: Margen sobre la duración pedida para recibir el audio (red, arranque del micro).
 RECORD_SLACK_S = 8.0
+#: Cuenta atrás de la placa antes de grabar: destellos, uno cada 0,7 s.
+MAX_COUNTDOWN = 5
+COUNTDOWN_STEP_S = 0.7
 #: Un nivel más viejo que esto ya no se muestra.
 LEVEL_FRESH_S = 2.0
 
@@ -49,25 +52,56 @@ BOARDS: dict[str, dict[str, Any]] = {
         "chip": "ESP32-S3",
         "pins": False,
         "ready": True,
+        "tested": True,
+        "signals": "pantalla: logo, estado y vúmetro",
     },
     "waveshare-s3-audio": {
         "label": "Waveshare ESP32-S3-AUDIO-Board",
         "chip": "ESP32-S3",
         "pins": False,
-        "ready": False,
+        "ready": True,
+        "tested": False,
+        "signals": "anillo de 7 LEDs (estado y vúmetro); botón del centro: grabar una toma",
     },
-    "atom-echo": {"label": "M5Stack Atom Echo", "chip": "ESP32", "pins": False, "ready": False},
+    "atom-echo": {
+        "label": "M5Stack Atom Echo",
+        "chip": "ESP32",
+        "pins": False,
+        "ready": True,
+        "tested": False,
+        "signals": "LED RGB (estado y nivel); botón: grabar una toma",
+    },
     "esp32-inmp441": {
         "label": "ESP32 con micrófono INMP441",
         "chip": "ESP32",
         "pins": True,
-        "ready": False,
+        "ready": True,
+        "tested": False,
+        "signals": "LED que elijas (el de la placa suele ser el GPIO2); BOOT: grabar una toma",
+        "defaults": {
+            "ws": 25,
+            "sck": 26,
+            "sd": 33,
+            "channel": "left",
+            "led_type": "gpio",
+            "led_pin": 2,
+        },
     },
     "esp32s3-inmp441": {
         "label": "ESP32-S3 con micrófono INMP441",
         "chip": "ESP32-S3",
         "pins": True,
-        "ready": False,
+        "ready": True,
+        "tested": False,
+        "signals": "LED RGB de la placa (GPIO48 en la DevKitC v1.0, 38 en la v1.1); BOOT: grabar una toma",
+        "defaults": {
+            "ws": 5,
+            "sck": 6,
+            "sd": 4,
+            "channel": "left",
+            "led_type": "rgb",
+            "led_pin": 48,
+        },
     },
 }
 
@@ -142,6 +176,8 @@ class DeviceConnection:
     #: Ganancia que dice la placa: ``{db, db_min, db_max, factor}`` (``db`` es
     #: None sin conversor con ganancia analógica).
     gain: dict[str, Any] = field(default_factory=dict)
+    #: Última pulsación del botón de la placa (time.time()); la interfaz graba una toma.
+    button_at: float | None = None
     gain_event: asyncio.Event = field(default_factory=asyncio.Event)
     monitor: bool = False
     recording: _Recording | None = None
@@ -174,6 +210,7 @@ class DeviceHub:
             "recording": conn.recording is not None,
             "level_dbfs": conn.level_dbfs if fresh else None,
             "gain": conn.gain or None,
+            "button_at": conn.button_at,
             "info": conn.info,
         }
 
@@ -214,6 +251,8 @@ class DeviceHub:
             conn.info = {
                 k: data.get(k) for k in ("board", "fw", "mac", "sample_rate", "bits", "channels")
             }
+        elif kind == "button":
+            conn.button_at = time.time()
         elif kind == "gain":
             conn.gain = {k: data.get(k) for k in ("db", "db_min", "db_max", "factor")}
             conn.gain_event.set()
@@ -248,7 +287,9 @@ class DeviceHub:
         if conn.recording is not None:
             self._end_recording(conn.recording, DeviceError(reason, 409))
 
-    async def stream(self, device_id: uuid.UUID, ms: int) -> AsyncIterator[bytes]:
+    async def stream(
+        self, device_id: uuid.UUID, ms: int, countdown: int = 0
+    ) -> AsyncIterator[bytes]:
         """Pide ``ms`` de audio a la placa y lo devuelve en trozos según llega
         (PCM 16 bits, 16 kHz). Si quien lo consume para antes, la placa deja
         de grabar."""
@@ -262,9 +303,13 @@ class DeviceHub:
             rec = _Recording(id=uuid.uuid4().hex[:12], expected=ms * BYTES_PER_MS)
             conn.recording = rec
             loop = asyncio.get_running_loop()
-            deadline = loop.time() + ms / 1000 + RECORD_SLACK_S
+            countdown = max(0, min(int(countdown), MAX_COUNTDOWN))
+            deadline = loop.time() + ms / 1000 + RECORD_SLACK_S + countdown * COUNTDOWN_STEP_S
             try:
-                await conn.send({"type": "record", "id": rec.id, "ms": ms})
+                message: dict[str, Any] = {"type": "record", "id": rec.id, "ms": ms}
+                if countdown:
+                    message["countdown"] = countdown
+                await conn.send(message)
                 while True:
                     try:
                         item = await asyncio.wait_for(rec.queue.get(), deadline - loop.time())
@@ -282,9 +327,17 @@ class DeviceHub:
                     with _suppress():
                         await conn.send({"type": "stop"})
 
-    async def record(self, device_id: uuid.UUID, ms: int) -> bytes:
-        """Pide ``ms`` de audio a la placa y devuelve el PCM completo."""
-        return b"".join([chunk async for chunk in self.stream(device_id, ms)])
+    async def record(self, device_id: uuid.UUID, ms: int, countdown: int = 0) -> bytes:
+        """Pide ``ms`` de audio a la placa y devuelve el PCM completo. Con
+        ``countdown`` la placa da antes esos destellos (uno cada 0,7 s)."""
+        return b"".join([chunk async for chunk in self.stream(device_id, ms, countdown)])
+
+    async def signal(self, device_id: uuid.UUID, what: str) -> None:
+        """Aviso visual en la placa (``detection``: destello azul); sin placa, nada."""
+        conn = self._connections.get(device_id)
+        if conn is not None:
+            with _suppress():
+                await conn.send({"type": "signal", "what": what})
 
     async def set_gain(
         self, device_id: uuid.UUID, db: float | None = None, factor: int | None = None

@@ -397,6 +397,7 @@ const SOURCE_LABELS: Record<string, string> = {
   user_recordings: "Tus grabaciones",
   near_misses: "Casi palabras",
   adversarial: "Casi palabras",
+  user_near_misses: "Tus frases parecidas",
 }
 
 export function sourceLabel(source: string): string {
@@ -943,6 +944,14 @@ export function resultSummary(report: WakewordJob["report"], cutoff: number | nu
       nearRate > 0
         ? `Frases parecidas («casi palabras»): se cuelan ${outOf100(nearRate) || "<1"} de cada 100.`
         : "Frases parecidas («casi palabras»): no se cuela ninguna.",
+    )
+  }
+  const mine = bySource(report, "user_near_misses")
+  if (mine?.false_accept != null) {
+    out.push(
+      mine.false_accept > 0
+        ? `Con vuestras frases parecidas reservadas para la prueba se activa en ${outOf100(mine.false_accept) || "<1"} de cada 100.`
+        : "Con vuestras frases parecidas reservadas para la prueba no se activa ninguna vez.",
     )
   }
   return out
