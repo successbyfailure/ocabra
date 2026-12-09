@@ -114,8 +114,10 @@ def test_user_samples_go_to_train_and_holdout(tmp_path):
         (folder / f"toma{i}.wav").write_bytes(b"RIFF" + bytes(2000))
     counts = wv.place_user_samples(tmp_path, 0.3)
     assert counts == {"train": 7, "holdout": 3}
-    assert len(list((tmp_path / "samples" / "holdout").glob("usr-*.wav"))) == 3
-    assert len(list((tmp_path / "samples" / "seen").glob("usr-*.wav"))) == 7
+    # Carpetas propias: sus características van aparte de las sintéticas
+    assert len(list((tmp_path / "samples" / "user_holdout").glob("usr-*.wav"))) == 3
+    assert len(list((tmp_path / "samples" / "user_seen").glob("usr-*.wav"))) == 7
+    assert not (tmp_path / "samples" / "seen").exists()
 
 
 def test_key_words_accept_regional_spellings():
@@ -188,13 +190,13 @@ def test_clone_generation_is_single_flight_for_chatterbox(tmp_path, monkeypatch)
 
 def test_reusing_samples_replaces_old_user_takes(tmp_path):
     samples = tmp_path / "samples"
-    for split in ("seen", "holdout"):
+    for split in ("user_seen", "seen", "holdout"):
         (samples / split).mkdir(parents=True)
         (samples / split / "usr-old-t1_0000.wav").write_bytes(b"RIFF")
         (samples / split / "piper_00000.wav").write_bytes(b"RIFF")
-    assert wt.reset_user_samples(samples) == 2
+    assert wt.reset_user_samples(samples) == 3
     assert not list(samples.glob("*/usr-*.wav"))
-    assert len(list(samples.glob("*/piper_*.wav"))) == 2
+    assert len(list(samples.glob("*/piper_*.wav"))) == 3
 
 
 def test_stt_filter_skips_what_already_passed(tmp_path):
@@ -301,6 +303,11 @@ def test_stage_subtasks_follow_the_config():
         "Clones de prueba",
     ]
     assert wt.feature_tasks(False, True, True, False) == ["Casi palabras", "Habla real"]
+    # «Mejorar» con tomas nuevas: solo lo vuestro, y al final
+    assert wt.feature_tasks(False, False, False, False, True, True) == [
+        "Vuestras tomas",
+        "Vuestras frases parecidas",
+    ]
 
 
 def test_stt_filter_reanudado_suma_las_cifras_de_antes(tmp_path):
@@ -343,7 +350,7 @@ def test_las_tomas_propias_se_recortan_al_final_de_la_voz(tmp_path):
         handle.setframerate(rate)
         handle.writeframes(take.tobytes())
     wv.place_user_samples(tmp_path, 0.0)
-    (out,) = (tmp_path / "samples" / "seen").glob("usr-*.wav")
+    (out,) = (tmp_path / "samples" / "user_seen").glob("usr-*.wav")
     with wave.open(str(out)) as handle:
         seconds = handle.getnframes() / rate
     # voz (0,8 s) + márgenes (0,2 + 0,15), no los 2,5 s originales
@@ -366,13 +373,13 @@ def test_frases_parecidas_del_usuario_a_casi_palabras_y_aparte(tmp_path):
     folder.mkdir(parents=True)
     for i in range(10):
         (folder / f"frase{i}.wav").write_bytes(b"RIFF" + bytes(2000))
-    stale = tmp_path / "samples" / "adversarial" / "usr-adv-viejo_0000.wav"
+    stale = tmp_path / "samples" / "adversarial" / "usr-adv-viejo_0000.wav"  # de antes de la 0.191
     stale.parent.mkdir(parents=True)
     stale.write_bytes(b"RIFF")
     counts = wv.place_user_near_misses(tmp_path)
     assert counts == {"train": 7, "holdout": 3}
     assert not stale.exists()  # lo de un trabajo anterior se sustituye
-    assert len(list((tmp_path / "samples" / "adversarial").glob("usr-adv-*.wav"))) == 7
+    assert len(list((tmp_path / "samples" / "user_adversarial").glob("usr-adv-*.wav"))) == 7
     assert len(list((tmp_path / "samples" / "near_holdout").glob("usr-*.wav"))) == 3
     # Otra vez (idempotente)
     assert wv.place_user_near_misses(tmp_path) == counts

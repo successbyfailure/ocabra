@@ -182,7 +182,10 @@ describe("asistente", () => {
     fireEvent.click(next)
     expect(screen.getByText(/Voces Piper/)).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: /Siguiente/ }))
+    // Negativos y ruido; vuestras muestras van justo antes de entrenar
+    fireEvent.click(screen.getByRole("button", { name: /Siguiente/ }))
     expect(screen.getByText(/Recomendado: entre 50 y 200 tomas/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /Atrás/ }))
     fireEvent.click(screen.getByRole("button", { name: /Atrás/ }))
     fireEvent.click(screen.getByRole("button", { name: /Atrás/ }))
     expect((screen.getByLabelText("Palabra o frase de activación") as HTMLInputElement).value).toBe("oye cabra")

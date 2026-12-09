@@ -65,12 +65,17 @@ RUNNING = ("preparing", "training")
 #: anteriores a esto no la llevan y cuentan como 1). Súbela cuando un cambio del
 #: entrenador haga que merezca la pena reentrenar, y explica por qué en
 #: ``TRAINER_CHANGES``: la ficha de cada palabra avisa de lo que le afecta.
-TRAINER_VERSION = 2
+TRAINER_VERSION = 3
 #: version → (qué mejoró, solo afecta a los trabajos con tomas propias)
 TRAINER_CHANGES: dict[int, tuple[str, bool]] = {
     2: (
         "El entrenamiento recorta ahora el silencio de vuestras tomas: con él, la palabra "
         "quedaba medio fuera de lo que mira el modelo y aprendía peor de vuestra voz.",
+        True,
+    ),
+    3: (
+        "Vuestras tomas y frases parecidas se procesan aparte y al final: al añadir más se "
+        "reentrena en mucho menos tiempo, y pesan más frente a las miles de voces sintéticas.",
         True,
     ),
 }
@@ -1868,9 +1873,14 @@ class WakewordManager:
             (config.get("negatives") or {}).get("near_miss_sets") or []
         )
         language = child[2].split("-")[0].lower()
+        # Desde el entrenador 3 vuestras grabaciones van en características
+        # propias: las sintéticas valen aunque cambien vuestras tomas.
+        separate = int(old_cfg.get("_trainer") or 1) >= 3
         candidates = {
-            "positive": same_user,
-            "adversarial": same_near,
+            "positive": separate or same_user,
+            "adversarial": separate or same_near,
+            "user_positive": same_user,
+            "user_adversarial": same_near,
             f"speech_{language}": bool(
                 (config.get("negatives") or {}).get("speech_language", True)
             ),
@@ -1912,7 +1922,18 @@ class WakewordManager:
 
     def _copy_reused(self, parent_id: uuid.UUID, folder: Path, plan: dict[str, Any]) -> None:
         source = self.job_dir(parent_id)
-        skip = {"user", "ambient", "near", "_ambient_train", "_ambient_test"}
+        skip = {
+            "user",
+            "ambient",
+            "near",
+            "_ambient_train",
+            "_ambient_test",
+            # Vuestras grabaciones repartidas: el entrenador las vuelve a poner.
+            "user_seen",
+            "user_holdout",
+            "user_adversarial",
+            "near_holdout",
+        }
         samples = folder / "samples"
         samples.mkdir(parents=True, exist_ok=True)
         for item in sorted((source / "samples").iterdir()):

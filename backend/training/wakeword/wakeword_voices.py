@@ -543,13 +543,18 @@ def place_user_near_misses(
 ) -> dict[str, int]:
     """Las frases parecidas que grabó el usuario (``samples/near/<set>/``,
     «Oye, Pepa», «Hoy viene Pepe»): casi palabras de entrenamiento
-    (``samples/adversarial/usr-adv-*``) y una parte aparte para medir con
+    (``samples/user_adversarial/usr-adv-*``) y una parte aparte para medir con
     cuántas se activa (``samples/near_holdout/usr-*``). Recortadas como las
     tomas de la palabra. Lo que dejó un trabajo anterior se sustituye."""
     rng = random.Random(seed)
-    adversarial = work / "samples" / "adversarial"
+    adversarial = work / "samples" / "user_adversarial"
     holdout = work / "samples" / "near_holdout"
-    for old in [*adversarial.glob("usr-adv-*.wav"), *holdout.glob("usr-*.wav")]:
+    legacy = work / "samples" / "adversarial"  # trabajos de antes de la 0.191
+    for old in [
+        *adversarial.glob("usr-adv-*.wav"),
+        *holdout.glob("usr-*.wav"),
+        *legacy.glob("usr-adv-*.wav"),
+    ]:
         old.unlink()
     files = sorted(Path(p) for p in glob.glob(str(work / "samples" / "near" / "*" / "*.wav")))
     rng.shuffle(files)
@@ -577,12 +582,14 @@ def place_user_samples(work: Path, holdout_share: float, seed: int = 11) -> dict
     cut = round(len(files) * holdout_share) if len(files) >= 5 else 0
     counts = {"train": 0, "holdout": 0}
     for i, src in enumerate(files):
-        split = "holdout" if i < cut else "seen"
+        # Carpetas propias (no ``seen``/``holdout``): sus características van
+        # aparte y «Mejorar» con tomas nuevas no rehace las de las sintéticas.
+        split = "user_holdout" if i < cut else "user_seen"
         dest = work / "samples" / split / f"usr-{src.parent.name[:8]}-{src.stem}_{i:04d}.wav"
         dest.parent.mkdir(parents=True, exist_ok=True)
         if not dest.exists():
             trim_take_file(src, dest)
-        counts["holdout" if split == "holdout" else "train"] += 1
+        counts["holdout" if split == "user_holdout" else "train"] += 1
     return counts
 
 

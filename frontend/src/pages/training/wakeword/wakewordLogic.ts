@@ -18,8 +18,10 @@ import type {
 export const WIZARD_STEPS = [
   "Palabra",
   "Voces sintéticas",
-  "Tus muestras",
+  // Vuestras grabaciones al final (antes de entrenar), como en el entrenador:
+  // es lo que se va añadiendo después, y lo único que hay que rehacer.
   "Negativos y ruido",
+  "Tus muestras",
   "Entrenar",
   "Resultado",
 ] as const

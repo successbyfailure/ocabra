@@ -123,6 +123,13 @@ TASK_FEATURES_POSITIVE = "Positivas"
 TASK_FEATURES_ADVERSARIAL = "Casi palabras"
 TASK_FEATURES_SPEECH = "Habla real"
 TASK_FEATURES_AMBIENT = "Audio de tu casa"
+TASK_FEATURES_USER = "Vuestras tomas"
+TASK_FEATURES_USER_NEAR = "Vuestras frases parecidas"
+#: Peso de vuestras tomas frente a las positivas sintéticas (2.0, miles de clips):
+#: como conjunto aparte salen en ~1 de cada 8 positivas de cada lote. Mezcladas
+#: entre las sintéticas pesaban una de cada varios cientos.
+USER_POSITIVE_WEIGHT = 0.3
+USER_NEAR_WEIGHT = 3.0
 
 
 def emit(event: str, **fields: Any) -> None:
@@ -173,13 +180,23 @@ def clone_tasks(job: dict, adversarial: list[str]) -> list[str]:
     return tasks
 
 
-def feature_tasks(positive: bool, adversarial: bool, speech: bool, ambient: bool) -> list[str]:
-    """Subtareas de ``features`` que faltan por hacer (lo ya hecho no cuenta)."""
+def feature_tasks(
+    positive: bool,
+    adversarial: bool,
+    speech: bool,
+    ambient: bool,
+    user: bool = False,
+    user_near: bool = False,
+) -> list[str]:
+    """Subtareas de ``features`` que faltan por hacer (lo ya hecho no cuenta).
+    Las de vuestras grabaciones, al final: son lo único que cambia al «Mejorar»."""
     pairs = (
         (positive, TASK_FEATURES_POSITIVE),
         (adversarial, TASK_FEATURES_ADVERSARIAL),
         (speech, TASK_FEATURES_SPEECH),
         (ambient, TASK_FEATURES_AMBIENT),
+        (user, TASK_FEATURES_USER),
+        (user_near, TASK_FEATURES_USER_NEAR),
     )
     return [label for wanted, label in pairs if wanted]
 
@@ -198,13 +215,26 @@ REPLACE_USER = ".replace_user"
 
 
 def reset_user_samples(samples: Path) -> int:
-    """Quita las grabaciones del usuario ya repartidas (``usr-*``)."""
+    """Quita las grabaciones del usuario ya repartidas (``usr-*``); también las
+    que un trabajo de antes de la 0.191 dejó mezcladas en ``seen``/``holdout``."""
     removed = 0
-    for split in ("seen", "holdout"):
+    for split in ("user_seen", "user_holdout", "seen", "holdout"):
         for path in (samples / split).glob("usr-*.wav") if (samples / split).is_dir() else []:
             path.unlink()
             removed += 1
     return removed
+
+
+def folder_bytes(path: Path) -> int:
+    """Lo que ocupan los ficheros de una carpeta (sin seguir enlaces)."""
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
 
 
 def done_marker(path: Path) -> Path:
@@ -635,6 +665,47 @@ def positive_features(
     return counts
 
 
+def user_positive_features(
+    train_dir: Path, holdout_dir: Path, aug: Any, features: Path
+) -> dict[str, int]:
+    """Como :func:`positive_features` pero para las tomas del usuario, que
+    pueden ser pocas: sin validación si no da para separarla y sin prueba si
+    no hay reservadas."""
+    from microwakeword.audio.clips import Clips
+    from microwakeword.audio.spectrograms import SpectrogramGeneration
+
+    files = list(train_dir.glob("*.wav"))
+    split = 0.1 if len(files) >= 10 else 0
+    seen = Clips(
+        input_directory=str(train_dir),
+        file_pattern="*.wav",
+        random_split_seed=10 if split else None,
+        split_count=split if split else 0.1,
+    )
+    counts: dict[str, int] = {}
+    passes = (
+        (("train", "training", 2), ("validation", "validation", 1))
+        if split
+        else (("train", "training", 2),)
+    )
+    for split_name, name, repeat in passes:
+        spec = SpectrogramGeneration(clips=seen, augmenter=aug, slide_frames=10, step_ms=10)
+        generator = (
+            spec.spectrogram_generator(split=split_name, repeat=repeat)
+            if split
+            else spec.spectrogram_generator(repeat=repeat)
+        )
+        counts[name] = write_mmap(features / name / "wakeword_mmap", generator)
+    if any(holdout_dir.glob("*.wav")):
+        unseen = Clips(input_directory=str(holdout_dir), file_pattern="*.wav")
+        spec = SpectrogramGeneration(clips=unseen, augmenter=aug, slide_frames=1, step_ms=10)
+        counts["testing"] = write_mmap(
+            features / "testing" / "wakeword_mmap", spec.spectrogram_generator()
+        )
+    emit("progress", stage="features", set="user", count=sum(counts.values()), done=1, total=1)
+    return counts
+
+
 def negative_features_from_audio(folder: Path, aug: Any | None, out: Path) -> int:
     from microwakeword.audio.clips import Clips
     from microwakeword.audio.spectrograms import SpectrogramGeneration
@@ -839,6 +910,9 @@ def main() -> int:
     voices = ensure_voices(language, job["voices"])
     if not voices:
         raise ValueError(f"No hay voces de Piper para el idioma '{language}'")
+    # El api no ve esta caché (la monta solo el entrenador): se le cuenta cuánto
+    # ocupa para la tarjeta «Espacio en disco» de Entrenamiento.
+    emit("metric", cache_bytes=folder_bytes(CACHE))
     holdout = set(HOLDOUT_SPEAKERS.get(language, []))
 
     def speaker(path: Path) -> str:
@@ -977,6 +1051,11 @@ def main() -> int:
     home = features / "ambient_user"
     ambient_files = sorted((samples / "ambient").glob("*/*.wav"))
     ambient_cut = len(ambient_files) * 7 // 10 if len(ambient_files) > 1 else 0
+    user_pos = features / "user_positive"
+    user_adv = features / "user_adversarial"
+    user_seen = sorted((samples / "user_seen").glob("usr-*.wav"))
+    user_holdout = sorted((samples / "user_holdout").glob("usr-*.wav"))
+    user_near = sorted((samples / "user_adversarial").glob("usr-adv-*.wav"))
     begin = stage_tasks(
         "features",
         feature_tasks(
@@ -984,6 +1063,8 @@ def main() -> int:
             use_adversarial and not is_done(features / "adversarial"),
             bool(speech) and not is_done(real),
             bool(ambient_files) and not is_done(home),
+            bool(user_seen) and not is_done(user_pos),
+            bool(user_near) and not is_done(user_adv),
         ),
     )
     if not is_done(features / "positive"):
@@ -1087,6 +1168,44 @@ def main() -> int:
                 "penalty_weight": 1.0,
                 "truth": False,
                 "truncation_strategy": "random",
+                "type": "mmap",
+            }
+        )
+    # Vuestras grabaciones, lo último: con tomas nuevas («Mejorar») es lo único
+    # que se recalcula; lo sintético viene del trabajo anterior.
+    if user_seen:
+        if not is_done(user_pos):
+            begin(TASK_FEATURES_USER, 3 if user_holdout else 2)
+            counts = user_positive_features(
+                samples / "user_seen", samples / "user_holdout", aug, user_pos
+            )
+            emit("metric", user_positive_features=counts)
+            mark_done(user_pos)
+        feature_list.append(
+            {
+                "features_dir": str(user_pos),
+                "sampling_weight": USER_POSITIVE_WEIGHT,
+                "penalty_weight": 1.0,
+                "truth": True,
+                "truncation_strategy": "truncate_start",
+                "type": "mmap",
+            }
+        )
+    if user_near:
+        if not is_done(user_adv):
+            begin(TASK_FEATURES_USER_NEAR, 1)
+            n = negative_features_from_audio(
+                samples / "user_adversarial", aug, user_adv / "training" / "user_adv_mmap"
+            )
+            emit("metric", user_adversarial_features=n)
+            mark_done(user_adv)
+        feature_list.append(
+            {
+                "features_dir": str(user_adv),
+                "sampling_weight": USER_NEAR_WEIGHT,
+                "penalty_weight": 1.0,
+                "truth": False,
+                "truncation_strategy": "truncate_start",
                 "type": "mmap",
             }
         )

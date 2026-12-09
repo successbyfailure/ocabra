@@ -670,3 +670,46 @@ def test_mejoras_del_entrenador_desde_un_trabajo():
     assert wm.trainer_updates({}) == wm.trainer_updates({"_trainer": 1})
     assert wm.trainer_updates({"_trainer": wm.TRAINER_VERSION}) == []
     assert all("text" in u and "needs_user_takes" in u for u in wm.trainer_updates(None))
+
+
+def _parent_with_features(manager, trainer: int, user_files: dict[str, bytes]):
+    parent = WakewordJob(
+        id=uuid.uuid4(),
+        wake_word="oye cabra",
+        language="es",
+        config={"phrases": ["oye cabra"], "_trainer": trainer, "sources": {"user_sets": []}},
+        status="completed",
+    )
+    root = manager.job_dir(parent.id)
+    samples = root / "samples"
+    samples.mkdir(parents=True)
+    (samples / ".ok").write_text("")
+    for name, data in user_files.items():
+        path = samples / "user" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    for feat in ("positive", "adversarial", "user_positive", "speech_es"):
+        (root / "features" / feat).mkdir(parents=True)
+        (root / "features" / feat / ".ok").write_text("")
+    return parent
+
+
+def test_mejorar_con_tomas_nuevas_reutiliza_lo_sintetico_desde_el_entrenador_3(manager):
+    """Vuestras tomas van en características propias: al añadir más solo se
+    rehacen esas (antes se rehacían todas las positivas, miles de sintéticas)."""
+    set_id = uuid.uuid4()
+    child_cfg = {"phrases": ["oye cabra"], "sources": {"user_sets": [str(set_id)]}}
+    # El conjunto del usuario ahora tiene una toma más que lo que usó el anterior.
+    folder = manager.sample_dir(set_id)
+    folder.mkdir(parents=True)
+    (folder / "a.wav").write_bytes(b"x" * 10)
+    (folder / "b.wav").write_bytes(b"y" * 10)
+
+    new = _parent_with_features(manager, 3, {f"{set_id}/a.wav": b"x" * 10})
+    plan = manager._reuse_decision(new, (child_cfg, "oye cabra", "es"), child_cfg)
+    assert "positive" in plan["features"] and "adversarial" in plan["features"]
+    assert "user_positive" not in plan["features"]
+
+    old = _parent_with_features(manager, 1, {f"{set_id}/a.wav": b"x" * 10})
+    plan = manager._reuse_decision(old, (child_cfg, "oye cabra", "es"), child_cfg)
+    assert "positive" not in plan["features"]  # llevaba las tomas mezcladas

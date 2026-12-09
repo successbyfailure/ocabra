@@ -8,6 +8,7 @@ import type {
   TrainingJobCreate,
   TrainingOptions,
   TrainingRecipe,
+  TrainingStorage,
 } from "@/types"
 
 const enc = encodeURIComponent
@@ -17,6 +18,8 @@ export const trainingApiModule = {
     /** Palabras de activación (microWakeWord → ESPHome). */
     wakeword: wakewordApi,
     options: () => request<TrainingOptions>("GET", "/ocabra/training/options"),
+    /** Disco del volumen de entrenamiento y lo que ocupa cada cosa. */
+    storage: (refresh = false) => request<TrainingStorage>("GET", `/ocabra/training/storage${refresh ? "?refresh=true" : ""}`),
     recipes: () => request<TrainingRecipe[]>("GET", "/ocabra/training/recipes"),
     datasets: {
       list: () => request<TrainingDataset[]>("GET", "/ocabra/training/datasets"),

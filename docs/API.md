@@ -420,6 +420,7 @@ hub o en un pod de RunPod (ver `docs/tasks/training-plan.md`). Las rutas
 | GET | `/ocabra/training/datasets/{dataset_id}/log` | Dataset build log | `model_manager` |
 | GET | `/ocabra/training/datasets/{dataset_id}/sample` | Sample dataset examples | `model_manager` |
 | DELETE | `/ocabra/training/datasets/{dataset_id}` | Delete a dataset | `model_manager` |
+| GET | `/ocabra/training/storage` | Disk space of the training volume and what takes it (LoRA, wake words, recordings, firmware, resources); `?refresh=true` measures again | `model_manager` |
 | GET | `/ocabra/training/jobs` | List training jobs | `model_manager` |
 | POST | `/ocabra/training/jobs` | Queue a training job | `model_manager` |
 | GET | `/ocabra/training/jobs/{job_id}` | Get a training job | `model_manager` |

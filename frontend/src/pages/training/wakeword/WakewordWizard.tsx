@@ -238,8 +238,8 @@ export function WakewordWizard({ baseJob, onClose, onCreated }: Props) {
 
       {step === 0 && <StepPhrase {...props} setWakeWord={setWakeWord} onNearTouched={() => setNearTouched(true)} />}
       {step === 1 && <StepVoices {...props} userSamples={userSamples} />}
-      {step === 2 && <StepSamples {...props} />}
-      {step === 3 && <StepNegatives {...props} />}
+      {step === 2 && <StepNegatives {...props} />}
+      {step === 3 && <StepSamples {...props} />}
       {step === 4 && <StepTrain {...props} userSamples={userSamples} baseJob={baseJob ?? null} />}
 
       <div className="flex items-center justify-between gap-2 border-t border-border pt-3">

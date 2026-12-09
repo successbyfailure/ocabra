@@ -10,6 +10,7 @@ import { useTrainingUrlState, type TrainingTab } from "./training/common/urlStat
 import { LoraJobsTab } from "./training/LoraJobsTab"
 import { TrainingDatasets } from "./training/TrainingDatasets"
 import { TrainingJobDialog } from "./training/TrainingJobDialog"
+import { StorageCard } from "./training/StorageCard"
 import { WakewordTab, isZeroDataError } from "./training/wakeword/WakewordTab"
 
 export function Training() {
@@ -112,6 +113,8 @@ export function Training() {
           <RefreshCw size={12} className={refreshing ? "animate-spin" : undefined} /> Actualizar
         </button>
       </div>
+
+      <StorageCard />
 
       {/* Los datasets son solo de los LoRA: van como subpestaña de «LoRA · Unsloth»
           (?tab=datasets sigue funcionando y abre esa subpestaña). */}

@@ -579,3 +579,24 @@ async def pod_finish(job_id: uuid.UUID, body: PodFinish, request: Request) -> di
     job = await _pod_job(request, job_id)
     await _manager(request).pod_finish(job, body.exit_code, body.error)
     return {"status": "ok"}
+
+
+@router.get("/training/storage", summary="Disk space used by training")
+async def training_storage(
+    refresh: bool = False,
+    _user: UserContext = Depends(require_role("model_manager")),
+) -> dict[str, Any]:
+    """Disk space of the training data volume and what takes it: LoRA jobs
+    and datasets, wake-word jobs, recordings, served models, firmware and the
+    resource cache (its last size measured by the trainer).
+
+    Parameters:
+        refresh: Measure again now instead of the result of the last minute.
+
+    Returns:
+        ``{disk: {total, used, free}, groups: [{id, label, bytes, items:
+        [{id, label, bytes, children: [{label, bytes}]}]}], measured_at}``.
+    """
+    from ocabra.core.training_storage import storage_summary
+
+    return await storage_summary(force=refresh)

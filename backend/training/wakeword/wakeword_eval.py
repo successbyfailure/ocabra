@@ -18,7 +18,8 @@ SOURCES = (
     ("holdout", "hold", "synthetic_unseen", True),
     ("holdout", "qw-", "clones_unseen", True),
     ("holdout", "cb-", "clones_unseen", True),
-    ("holdout", "usr-", "user_recordings", True),
+    ("user_holdout", "usr-", "user_recordings", True),
+    ("holdout", "usr-", "user_recordings", True),  # trabajos de antes de la 0.191
     ("adversarial", "adv_", "near_misses", False),
     ("adversarial", "adv-", "near_misses", False),
     # Frases parecidas grabadas por el usuario y reservadas (no se entrenan).

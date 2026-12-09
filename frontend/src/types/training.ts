@@ -147,3 +147,17 @@ export interface TrainingJobCreate {
   target: "local" | "pod"
   target_spec: TrainingTargetSpec
 }
+
+/** GET /ocabra/training/storage: el disco y lo que ocupa el entrenamiento. */
+export interface TrainingStorage {
+  disk: { total: number; used: number; free: number } | null
+  groups: TrainingStorageGroup[]
+  measured_at: number
+}
+
+export interface TrainingStorageGroup {
+  id: string
+  label: string
+  bytes: number
+  items: { id: string; label: string; bytes: number; children: { label: string; bytes: number }[]; measured_at?: string }[]
+}

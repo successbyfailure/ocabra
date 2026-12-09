@@ -482,14 +482,19 @@ def clean_suggestions(items: list[str], phrase: str, variants: list[str]) -> lis
 # - Si el trabajo anterior no terminó la generación (sin ``.ok``) también se
 #   reanuda así, con las mismas reglas.
 # - Las grabaciones del usuario no forman parte de lo copiado: el gestor las
-#   pone de nuevo (``samples/user``) y el marcador ``samples/.replace_user``
-#   hace que el entrenador quite las ``usr-*`` viejas de ``seen``/``holdout``
-#   y vuelva a repartirlas (entran las tomas nuevas).
-# - ``features/positive``: solo si las muestras se reutilizan enteras (sin
-#   rellenar), las grabaciones del usuario son las mismas (mismos ficheros y
-#   tamaños) y el reparto de prueba del usuario no cambia.
-# - ``features/adversarial`` y ``features/speech_<idioma>``: si las muestras
-#   se reutilizan enteras (el habla del idioma, además, si sigue activada).
+#   pone de nuevo (``samples/user``, ``samples/near``) y el marcador
+#   ``samples/.replace_user`` hace que el entrenador quite las ``usr-*`` viejas
+#   y vuelva a repartirlas en ``user_seen``/``user_holdout`` (entran las nuevas).
+# - Desde el entrenador 3 vuestras grabaciones tienen características propias
+#   (``features/user_positive``, ``features/user_adversarial``), calculadas al
+#   final: «Mejorar» con tomas nuevas solo rehace esas y el entrenamiento.
+# - ``features/positive`` y ``features/adversarial``: si las muestras se
+#   reutilizan enteras (sin rellenar); con un trabajo anterior al entrenador 3,
+#   además, si sus grabaciones (que iban mezcladas) son las mismas.
+# - ``features/user_positive``: si las tomas del usuario y su reparto de prueba
+#   no cambian; ``features/user_adversarial``: si sus frases parecidas tampoco.
+# - ``features/speech_<idioma>``: si las muestras se reutilizan enteras y el
+#   habla del idioma sigue activada.
 # - ``features/ambient_user``: si el audio de la casa es el mismo.
 # - Los parámetros de ``train`` y ``target_faph`` no invalidan nada de lo
 #   anterior. ``trained/`` y ``out/`` nunca se copian (el entrenamiento
