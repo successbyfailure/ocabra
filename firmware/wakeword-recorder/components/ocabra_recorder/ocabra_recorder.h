@@ -71,6 +71,10 @@ class OcabraRecorder : public Component {
   std::string partial_;
   std::atomic<bool> connected_{false};
   std::atomic<bool> hello_pending_{false};
+  // El servidor cerró la conexión limpiamente (reinicio de oCabra): el cliente
+  // de ESP-IDF no reintenta solo en ese caso, se rearranca desde loop().
+  std::atomic<bool> closed_by_server_{false};
+  uint32_t closed_at_ms_{0};
 
   // Grabación en curso (solo se tocan desde loop()).
   std::string record_id_;

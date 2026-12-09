@@ -17,7 +17,7 @@
 namespace esphome::ocabra_recorder {
 
 static const char *const TAG = "ocabra_recorder";
-static const char *const FIRMWARE_VERSION = "0.1.0";
+static const char *const FIRMWARE_VERSION = "0.1.1";
 static const char *const NVS_NAMESPACE = "ocabra";
 
 static constexpr uint32_t SAMPLE_RATE = 16000;
@@ -27,6 +27,7 @@ static constexpr size_t SEND_CHUNK_BYTES = 2048;
 static constexpr uint32_t MAX_RECORD_MS = 120000;
 static constexpr uint32_t LEVEL_PERIOD_MS = 250;
 static constexpr uint32_t LEVEL_MEASURE_MS = 100;
+static constexpr uint32_t RESTART_AFTER_CLOSE_MS = 3000;
 
 static std::string nvs_string(nvs_handle_t handle, const char *key) {
   size_t len = 0;
@@ -116,8 +117,11 @@ void OcabraRecorder::event_handler_(void *arg, esp_event_base_t base, int32_t ev
       self->hello_pending_ = true;
       break;
     case WEBSOCKET_EVENT_DISCONNECTED:
+      self->connected_ = false;
+      break;
     case WEBSOCKET_EVENT_CLOSED:
       self->connected_ = false;
+      self->closed_by_server_ = true;
       break;
     case WEBSOCKET_EVENT_DATA:
       if (data->op_code == 0x1 || (data->op_code == 0x0 && !self->partial_.empty())) {
@@ -155,6 +159,15 @@ void OcabraRecorder::loop() {
     if (!this->url_.empty() && !this->token_.empty() && wifi::global_wifi_component->is_connected())
       this->start_client_();
     return;
+  }
+  if (this->closed_by_server_.exchange(false)) {
+    this->closed_at_ms_ = millis();
+    ESP_LOGW(TAG, "oCabra cerró la conexión; se vuelve a conectar en unos segundos");
+  }
+  if (this->closed_at_ms_ != 0 && millis() - this->closed_at_ms_ >= RESTART_AFTER_CLOSE_MS) {
+    this->closed_at_ms_ = 0;
+    esp_websocket_client_stop(this->client_);
+    esp_websocket_client_start(this->client_);
   }
   if (!this->connected_) {
     if (this->record_remaining_ > 0) {
