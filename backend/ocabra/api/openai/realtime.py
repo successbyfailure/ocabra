@@ -306,6 +306,7 @@ async def build_realtime_agent(websocket: WebSocket, model: str, user: UserConte
             per_request_headers=per_request_headers,
             caller_tools=caller_tools,
             emit_ocabra_events=False,
+            progress_events=True,  # tool start/end, for the waiting sounds
         ):
             yield piece
 

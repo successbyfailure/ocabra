@@ -1439,6 +1439,7 @@ class AgentExecutor:
         require_approval_override: str | None = None,
         emit_ocabra_events: bool = True,
         _agent_chain: tuple[uuid.UUID, ...] | None = None,
+        progress_events: bool = False,
     ) -> AsyncIterator[bytes]:
         """Stream the tool-loop as OpenAI SSE chunks.
 
@@ -1573,6 +1574,11 @@ class AgentExecutor:
                     yield chunk(
                         {"tool_calls": [{**tc, "index": i} for i, tc in enumerate(tool_calls)]}
                     )
+                if emit_ocabra_events or progress_events:
+                    # ``progress_events``: only these frames, without the
+                    # tool_calls replay above (Realtime would take those for
+                    # the session's own functions). It plays its waiting
+                    # sounds while the tools run.
                     for tc in tool_calls:
                         fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
                         yield _sse_event(
@@ -1622,7 +1628,7 @@ class AgentExecutor:
                 results = gather_task.result()
                 for tool_msg, record in results:
                     loop_messages.append(tool_msg)
-                    if not emit_ocabra_events:
+                    if not (emit_ocabra_events or progress_events):
                         continue
                     yield _sse_event(
                         "ocabra.tool_result",

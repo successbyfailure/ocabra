@@ -144,7 +144,9 @@ async def test_failed_llm_that_fails_again_ends_the_turn_at_once():
 
     session._load_llm_role = load_llm  # noqa: SLF001
     await asyncio.wait_for(session._run_pipeline(), timeout=2)  # noqa: SLF001
-    assert not any(e["type"] == "response.created" for e in _sent(session))
+    done = [e for e in _sent(session) if e["type"] == "response.done"]
+    assert done and done[-1]["response"]["status"] == "failed"  # closed at once
+    assert not any(e["type"] == "response.audio_transcript.delta" for e in _sent(session))
 
 
 @pytest.mark.asyncio
@@ -606,3 +608,71 @@ def test_session_update_takes_phrases_interval_and_cue():
     assert _thinking_phrases(["A", " ", "B"]) == ["A", "B"]
     assert _thinking_phrases("") == []
     assert _phrase_interval("3") == 3.0 and _phrase_interval(0) == 0.5
+
+
+# ── Espera durante la carga del LLM y durante las herramientas (0.190.4) ─
+
+
+@pytest.mark.asyncio
+async def test_waiting_sounds_play_while_the_llm_loads():
+    session = _thinking_session("on")
+    session._llm_ready.clear()  # noqa: SLF001 - cold LLM
+
+    async def loaded_later():
+        await asyncio.sleep(1.6)
+        session._llm_ready.set()  # noqa: SLF001
+
+    async def answer(messages, **kwargs):
+        yield {"type": "content", "text": "Hola."}
+        yield {"type": "finish", "reason": "stop"}
+
+    session._stream_llm = answer  # noqa: SLF001
+    asyncio.create_task(loaded_later())
+    await asyncio.wait_for(session._run_pipeline(), timeout=6)  # noqa: SLF001
+    events = _sent(session)
+    types = [e["type"] for e in events]
+    assert types.index("response.created") < types.index("session.loading")
+    audio = [e for e in events if e["type"] == "response.audio.delta"]
+    kinds = [
+        "filler" if e.get("filler") else "cue" if e.get("answer_cue") else "answer" for e in audio
+    ]
+    assert kinds[0] == "filler"  # the load was not silence
+    assert kinds[kinds.index("answer") - 1] == "cue"
+
+
+@pytest.mark.asyncio
+async def test_music_plays_during_an_agent_tool_after_it_already_spoke():
+    session = _thinking_session("on")
+    session.thinking_sound = "tone"
+    spoken = []
+
+    async def synth(text, response_id, item_id):
+        spoken.append(text)
+        await session._send_audio(b"\x01\x00" * 480, response_id, item_id)  # noqa: SLF001
+
+    session._synthesize_and_send = synth  # noqa: SLF001
+
+    async def agent(messages, **kwargs):
+        yield {"type": "content", "text": "Voy a mirarlo. "}
+        yield {"type": "tool_running"}
+        await asyncio.sleep(2.0)  # a slow MCP tool
+        yield {"type": "tool_done"}
+        yield {"type": "content", "text": "Hay diez propuestas."}
+        yield {"type": "finish", "reason": "stop"}
+
+    session._stream_llm = agent  # noqa: SLF001
+    await asyncio.wait_for(session._run_pipeline(), timeout=8)  # noqa: SLF001
+    audio = [e for e in _sent(session) if e["type"] == "response.audio.delta"]
+    kinds = [
+        "filler" if e.get("filler") else "cue" if e.get("answer_cue") else "answer" for e in audio
+    ]
+    first_filler = kinds.index("filler")
+    assert "answer" in kinds[:first_filler]  # it spoke first
+    after = kinds[first_filler:]
+    resumed = after.index("answer")
+    assert after[resumed - 1] == "cue"  # cue before it speaks again
+    assert spoken == ["Voy a mirarlo.", "Hay diez propuestas."]
+    statuses = [
+        (e["status"], e.get("source")) for e in _sent(session) if e["type"] == "response.thinking"
+    ]
+    assert ("started", "tool") in statuses

@@ -80,6 +80,11 @@ def _thinking_mode(value: Any) -> str:
     return "on" if text in ("on", "filler", "true", "1", "yes") else "off"
 
 
+# In the TTS queue of a response: play the answer cue here (after waiting
+# sounds during an agent's tools).
+_CUE = object()
+
+
 def _thinking_phrases(value: Any) -> list[str]:
     """``thinking_phrases``: a list, or one phrase as a string ("" = none)."""
     items = value if isinstance(value, list) else [value]
@@ -573,6 +578,7 @@ class RealtimeSession:
         # sentence of the answer must not interleave their chunks.
         self._audio_lock = asyncio.Lock()
         self._filler_played_for: str | None = None
+        self._tool_filler_tasks: list[asyncio.Task[None]] = []
 
         self._worker_pool = worker_pool
         self._model_manager = model_manager
@@ -2138,28 +2144,6 @@ class RealtimeSession:
             session_id=self._session_id,
         )
 
-        # Wait for LLM to be ready (may still be loading from cold start).
-        # A load that already failed is retried once here (the card may have
-        # room now) instead of waiting 300 s for a load nobody is running.
-        if not self._llm_ready.is_set():
-            await self._send_event(
-                "session.loading",
-                model=self.llm_model_id,
-                role="llm",
-                message="Waiting for LLM to finish loading...",
-            )
-            if not self._llm_failed.is_set():
-                await self._wait_first(self._llm_ready, self._llm_failed, max_s=300)
-            if not self._llm_ready.is_set():
-                if not self._llm_failed.is_set():
-                    await self._send_error(
-                        "LLM model failed to load within timeout", "model_load_timeout"
-                    )
-                    return
-                if not await self._load_llm_role():
-                    # _load_model_with_progress already sent the error.
-                    return
-
         await self._send_event(
             "response.created",
             response={
@@ -2194,7 +2178,7 @@ class RealtimeSession:
             # Sentences go to their own task, so reading the LLM never waits
             # for a synthesis and the next sentence is synthesized while the
             # previous one plays.
-            tts_queue: asyncio.Queue[str | None] = asyncio.Queue()
+            tts_queue: asyncio.Queue[Any] = asyncio.Queue()
             tts_spoken: list[bool] = []
             queued_any = False
 
@@ -2206,6 +2190,9 @@ class RealtimeSession:
                     if sentence is None:
                         return
                     if self._cancel_event.is_set():
+                        continue
+                    if sentence is _CUE:
+                        await self._send_answer_cue(cue, response_id, output_item_id)
                         continue
                     if not tts_spoken and self._filler_played_for == response_id:
                         # Waiting sounds went out: mark where the answer
@@ -2226,6 +2213,17 @@ class RealtimeSession:
             # ``thinking_audio=filler``, babble until the first answer text.
             answer_started = asyncio.Event()
             per_response = response_overrides or {}
+            wait_mode = _thinking_mode(per_response.get("thinking_audio", self.thinking_audio))
+            wait_phrases = _thinking_phrases(
+                per_response.get(
+                    "thinking_phrases",
+                    per_response.get("thinking_phrase", self.thinking_phrases),
+                )
+            )
+            wait_interval = _phrase_interval(
+                per_response.get("thinking_phrase_interval_s", self.thinking_phrase_interval_s)
+            )
+            wait_sound = _thinking_sound(per_response.get("thinking_sound", self.thinking_sound))
             filler_task = asyncio.create_task(
                 self._thinking_filler(
                     response_id,
@@ -2233,22 +2231,45 @@ class RealtimeSession:
                     answer_started,
                     thinking,
                     audio=bool(tts_enabled),
-                    mode=_thinking_mode(per_response.get("thinking_audio", self.thinking_audio)),
-                    phrases=_thinking_phrases(
-                        per_response.get(
-                            "thinking_phrases",
-                            per_response.get("thinking_phrase", self.thinking_phrases),
-                        )
-                    ),
-                    interval_s=_phrase_interval(
-                        per_response.get(
-                            "thinking_phrase_interval_s", self.thinking_phrase_interval_s
-                        )
-                    ),
-                    sound=_thinking_sound(per_response.get("thinking_sound", self.thinking_sound)),
+                    mode=wait_mode,
+                    phrases=wait_phrases,
+                    interval_s=wait_interval,
+                    sound=wait_sound,
                 ),
                 name="realtime-thinking-filler",
             )
+            # A tool of an agent running after it already spoke: the same
+            # waiting sound (music only, no phrases) until it speaks again.
+            tool_wait: asyncio.Event | None = None
+            tool_thinking = asyncio.Event()
+            tool_thinking_done: list[bool] = []
+            tool_filler_played: list[bool] = []
+
+            # Wait for the LLM (it may still be loading from a cold start).
+            # Inside the response since 0.190.4, after its waiting sounds have
+            # started: a 20-80 s cold load used to be silence. A load that
+            # already failed is retried once here (the card may have room
+            # now) instead of waiting 300 s for a load nobody is running.
+            if not self._llm_ready.is_set():
+                await self._send_event(
+                    "session.loading",
+                    model=self.llm_model_id,
+                    role="llm",
+                    message="Waiting for LLM to finish loading...",
+                )
+                if not self._llm_failed.is_set():
+                    await self._wait_first(self._llm_ready, self._llm_failed, max_s=300)
+                if not self._llm_ready.is_set():
+                    if not self._llm_failed.is_set():
+                        await self._send_error(
+                            "LLM model failed to load within timeout", "model_load_timeout"
+                        )
+                        await self._end_failed_response(response_id)
+                        return
+                    if not await self._load_llm_role():
+                        # _load_model_with_progress already sent the error.
+                        await self._end_failed_response(response_id)
+                        return
 
             async for event in self._stream_llm(messages, response_overrides=response_overrides):
                 if self._cancel_event.is_set():
@@ -2264,6 +2285,45 @@ class RealtimeSession:
                             source="reasoning",
                         )
                     continue
+                if event["type"] == "tool_running":
+                    # The agent stops talking while its tools run: say what
+                    # it had pending now («Voy a mirarlo.»), not after them.
+                    if tts_enabled and sentence_buffer.strip():
+                        tts_queue.put_nowait(sentence_buffer.strip())
+                        queued_any = True
+                        sentence_buffer = ""
+                    if answer_started.is_set() and tool_wait is None and tts_enabled:
+                        tool_wait = asyncio.Event()
+                        tool_thinking = asyncio.Event()
+                        tool_thinking_done = []
+                        tool_filler_played = []
+                        tool_filler_task = asyncio.create_task(
+                            self._thinking_filler(
+                                response_id,
+                                output_item_id,
+                                tool_wait,
+                                tool_thinking,
+                                audio=True,
+                                mode=wait_mode,
+                                phrases=[],
+                                interval_s=wait_interval,
+                                sound=wait_sound,
+                                source="tool",
+                                played=tool_filler_played,
+                            ),
+                            name="realtime-tool-filler",
+                        )
+                        self._tool_filler_tasks.append(tool_filler_task)
+                    continue
+                if event["type"] == "tool_done":
+                    continue
+                if tool_wait is not None:
+                    # The agent speaks again after its tools.
+                    tool_wait.set()
+                    tool_wait = None
+                    await self._end_thinking(response_id, tool_thinking, tool_thinking_done)
+                    if tool_filler_played:
+                        tts_queue.put_nowait(_CUE)
                 if not answer_started.is_set():
                     answer_started.set()
                     await self._end_thinking(response_id, thinking, thinking_done)
@@ -2475,6 +2535,10 @@ class RealtimeSession:
                 },
             )
         finally:
+            for task in self._tool_filler_tasks:
+                if not task.done():
+                    task.cancel()
+            self._tool_filler_tasks = []
             if tts_task is not None and not tts_task.done():
                 tts_task.cancel()
             if filler_task is not None and not filler_task.done():
@@ -3027,6 +3091,7 @@ class RealtimeSession:
         input_tokens = _message_word_count(messages)
         output_tokens = 0
         line_buf = b""
+        skip_next_data = False
         tool_call_names: dict[int, str] = {}  # index -> name, for stats/logging only
         try:
             worker = self._worker_pool.get_worker(self.llm_worker_key)
@@ -3104,7 +3169,20 @@ class RealtimeSession:
                 while b"\n" in line_buf:
                     raw_line, line_buf = line_buf.split(b"\n", 1)
                     line = raw_line.rstrip(b"\r").decode("utf-8", errors="ignore")
+                    if line.startswith("event: "):
+                        # oCabra agent progress (``progress_events``): its
+                        # tools start / finish. Only the name matters here.
+                        sse_event = line[7:].strip()
+                        if sse_event == "ocabra.tool_started":
+                            yield {"type": "tool_running"}
+                        elif sse_event == "ocabra.tool_result":
+                            yield {"type": "tool_done"}
+                        skip_next_data = sse_event.startswith("ocabra.")
+                        continue
                     if not line.startswith("data: "):
+                        continue
+                    if skip_next_data:
+                        skip_next_data = False  # the payload of that event
                         continue
                     data_str = line[6:].strip()
                     if data_str == "[DONE]":
@@ -3427,6 +3505,8 @@ class RealtimeSession:
         phrases: list[str] | None = None,
         interval_s: float = 8.0,
         sound: str = "none",
+        source: str = "waiting",
+        played: list[bool] | None = None,
     ) -> None:
         """Waiting sounds while no answer text has come out (``thinking_audio=on``).
 
@@ -3450,7 +3530,7 @@ class RealtimeSession:
         if not thinking.is_set():
             thinking.set()
             await self._send_event(
-                "response.thinking", response_id=response_id, status="started", source="waiting"
+                "response.thinking", response_id=response_id, status="started", source=source
             )
         if not audio or mode != "on":
             return
@@ -3481,6 +3561,8 @@ class RealtimeSession:
                 clip = await self._filler_audio(pending.pop(0))
                 if clip and not stopped():
                     self._filler_played_for = response_id
+                    if played is not None:
+                        played.append(True)
                     await self._send_audio(clip, response_id, item_id, filler=True)
                     sent_s = max(sent_s, now) + len(clip) / bps
                 next_phrase_at = sent_s + interval_s
@@ -3491,6 +3573,8 @@ class RealtimeSession:
                     chunk += loop[: step - len(chunk)]
                 position = (position + step) % len(loop)
                 self._filler_played_for = response_id
+                if played is not None:
+                    played.append(True)
                 await self._send_audio(chunk, response_id, item_id, filler=True)
                 sent_s = max(sent_s, now) + len(chunk) / bps
                 continue
@@ -3519,6 +3603,12 @@ class RealtimeSession:
             self._filler_cache[key] = encoder.feed(pcm) if pcm else b""
         if self._filler_cache[key]:
             await self._send_audio(self._filler_cache[key], response_id, item_id, cue=True)
+
+    async def _end_failed_response(self, response_id: str) -> None:
+        await self._send_event(
+            "response.done",
+            response={"id": response_id, "status": "failed", "output": []},
+        )
 
     async def _end_thinking(
         self, response_id: str, thinking: asyncio.Event, done: list[bool]

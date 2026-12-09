@@ -276,7 +276,7 @@ Los modelos con id `agent/<slug>` ejecutan un bucle de herramientas en el servid
 - **Con `server_vad`** el servidor hace el commit y pide la respuesta: no hagas tu propio commit ni `response.create`. Un `response.create` con otra respuesta en curso da el error `conversation_already_has_active_response`; para sustituirla, envía antes `response.cancel`.
 - **Voz:** `voice` con un nombre de OpenAI usa la voz fijada en la compatibilidad de TTS (por ejemplo `fable`), o elige un perfil TTS directamente con la extensión `tts_model`.
 - **Razonamiento:** `low` por defecto en voz (`reasoning_effort` en `session.update` o `response.create` para cambiarlo).
-- **Mientras el modelo piensa:** siempre llega `response.thinking` (`status`: `started`/`done`). Con `thinking_audio: "on"` además suenan las frases `thinking_phrases`, separadas por `thinking_phrase_interval_s` segundos, con `thinking_sound` de fondo (`music`/`tone`/`none`). Si sonaron, `answer_cue` (`chime`/`none`) marca el inicio de la respuesta. El audio de espera llega como `response.audio.delta` con `filler: true`, y la señal con `answer_cue: true`; nunca en la transcripción. Valores por defecto en el panel; por sesión en `session.update` y por respuesta en `response.create`.
+- **Mientras espera** (el LLM carga en frío, piensa o procesa un prompt largo, o un agente usa sus herramientas): siempre llega `response.thinking` (`status`: `started`/`done`; `source`: `reasoning`, `waiting` o `tool`). Con `thinking_audio: "on"` además suenan las frases `thinking_phrases`, separadas por `thinking_phrase_interval_s` segundos, con `thinking_sound` de fondo (`music`/`tone`/`none`); durante las herramientas de un agente que ya habló, solo el fondo. Tope: `REALTIME_THINKING_MAX_S` (120 s). Si sonaron, `answer_cue` (`chime`/`none`) marca el inicio de la respuesta. El audio de espera llega como `response.audio.delta` con `filler: true`, y la señal con `answer_cue: true`; nunca en la transcripción. Valores por defecto en el panel; por sesión en `session.update` y por respuesta en `response.create`.
 - **Latencia:** el primer trozo de voz sale en la primera pausa de la respuesta (coma, etc.) sin esperar al punto; el texto sigue llegando mientras suena el audio.
 - **Caché de frases:** con `tts_cache: true` la sesión reutiliza el audio de frases cortas que ya dijo («Hecho.», «Voy a pensarlo.») y guarda las nuevas (≤ 6 palabras). Las frases de espera se cachean siempre.
 
@@ -479,7 +479,8 @@ def build_openapi_schema(app: FastAPI) -> dict:
                 "usuario; vacia con `ignored_reason` (no_speech/hallucination) = turno sin "
                 "respuesta |\n"
                 "| `conversation.item.input_audio_transcription.failed` | El STT fallo |\n"
-                "| `response.thinking` | (oCabra) el LLM piensa: `status` started/done |\n"
+                "| `response.thinking` | (oCabra) espera antes de las palabras: `status` "
+                "started/done, `source` reasoning/waiting/tool |\n"
                 "| `response.created` | Respuesta iniciada |\n"
                 "| `response.audio.delta` | Chunk de audio TTS (base64); `filler: true` = sonido "
                 "de espera, `answer_cue: true` = señal de inicio de respuesta |\n"

@@ -16,6 +16,24 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.190.4 — 2026-12-09
+
+- **Realtime: los sonidos de espera también suenan mientras carga el LLM.**
+  Antes, un turno con el modelo en frío (20-80 s) era silencio: la respuesta
+  no empezaba hasta que el modelo estaba listo. Ahora llega
+  `response.created` al momento y suenan las frases y el fondo durante la
+  carga. Si la carga falla, la respuesta se cierra con
+  `response.done` (`status: "failed"`) además del `error`.
+- **Realtime con un agente: música durante sus herramientas.** Si el agente
+  ya dijo algo («Voy a mirarlo…») y luego una herramienta tarda, suena el
+  fondo (sin frases) hasta que vuelve a hablar, y la señal de respuesta marca
+  dónde sigue. `response.thinking` llega con `source: "tool"`. Además, lo
+  que el agente había dicho justo antes de la herramienta suena en ese
+  momento; antes esperaba a que terminara.
+- **Tope de los sonidos de espera:** sube de 60 a 120 s
+  (`REALTIME_THINKING_MAX_S`), lo que dura una carga en frío más el
+  razonamiento.
+
 ## 0.190.3 — 2026-12-09
 
 - **Realtime con un agente (`agent/<slug>`): la sesión arranca al momento.**

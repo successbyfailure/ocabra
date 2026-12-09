@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.190.3"
+APP_VERSION = "0.190.4"
 
 
 class Settings(BaseSettings):
@@ -616,7 +616,7 @@ class Settings(BaseSettings):
         "Per session/response: answer_cue.",
     )
     realtime_thinking_max_s: int = Field(
-        default=60,
+        default=120,
         ge=1,
         description="Most seconds of thinking sound per response.",
     )
