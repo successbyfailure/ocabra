@@ -594,6 +594,10 @@ class RealtimeSession:
         # profile's ``request_defaults.speed``, else realtime_default_tts_speed).
         self.speed: float | None = None
         self._profile_speed: dict[str, float | None] = {}
+        # Slot of the LLM's fair-share gate kept for the next answer
+        # (core/request_priority, realtime_slot_reservation).
+        self._slot_reservation: Any = None
+        self._slot_reservation_timer: asyncio.Task | None = None
         self._tts_cache_max_words = int(settings.realtime_tts_cache_max_words)
         # Synthesized filler phrases, keyed by what changes their sound.
         self._filler_cache: dict[tuple, bytes] = {}
@@ -792,7 +796,92 @@ class RealtimeSession:
         except Exception:  # noqa: BLE001
             pass
 
+    def _gate_args(self, state: Any) -> dict[str, Any]:
+        """``forward_stream`` arguments that put a turn through the LLM's
+        fair-share gate ({} = straight to the worker, as before 0.193)."""
+        if self._user is None:
+            return {}
+        try:
+            from ocabra.core.inference.admission import fairness_slots, fairness_user_key
+
+            return {
+                "user_key": fairness_user_key(self._user),
+                "slots": fairness_slots(state),
+                "reuse_gate": True,
+            }
+        except Exception as exc:  # noqa: BLE001 - never block a turn on bookkeeping
+            logger.info("realtime_gate_args_failed", error=str(exc)[:200])
+            return {}
+
+    def _slot_reservation_mode(self) -> str:
+        from ocabra.config import settings
+        from ocabra.core.request_priority import RESERVATION_MODES
+
+        mode = str(settings.realtime_slot_reservation or "off").strip().lower()
+        if mode not in RESERVATION_MODES or not settings.realtime_priority_enabled:
+            return "off"
+        return mode
+
+    async def _reserve_slot(self, reason: str) -> None:
+        """Keep a slot of the LLM's gate for the next answer, per
+        ``realtime_slot_reservation``: ``turn`` (called when the person starts
+        speaking) or ``connected`` (when the LLM is ready and after each
+        answer). The gate cannot interrupt a running generation: without
+        this a voice turn waited for a long answer of another user to end.
+        Never blocks: the reservation queues in the background."""
+        mode = self._slot_reservation_mode()
+        if mode == "off" or self.transcription_only or self._user is None:
+            return
+        if (mode == "turn") != (reason == "speech"):
+            return  # turn: only when the person speaks; connected: ready/answered
+        if not self.llm_worker_key or not self._llm_ready.is_set():
+            return
+        current = self._slot_reservation
+        if current is not None and not current.consumed and not current.released:
+            return
+        try:
+            from ocabra.core.inference.admission import fairness_slots, fairness_user_key
+
+            state = await self._model_manager.get_state(self.llm_worker_key)
+            if state is None:
+                return
+            slots = fairness_slots(state)
+            if mode == "connected" and slots < 2:
+                return  # holding the only slot would block everyone else
+            self._slot_reservation = await self._worker_pool.reserve_slot(
+                self.llm_worker_key, fairness_user_key(self._user), slots
+            )
+        except Exception as exc:  # noqa: BLE001 - priority must never break a turn
+            logger.info("realtime_slot_reserve_failed", error=str(exc)[:200])
+            return
+        if mode == "turn":
+            from ocabra.config import settings
+
+            reservation = self._slot_reservation
+            max_s = float(settings.realtime_turn_reservation_max_s)
+
+            async def expire() -> None:
+                await asyncio.sleep(max_s)
+                if self._slot_reservation is reservation:
+                    await self._release_slot()
+
+            if self._slot_reservation_timer is not None:
+                self._slot_reservation_timer.cancel()
+            self._slot_reservation_timer = asyncio.create_task(
+                expire(), name="realtime-slot-reservation-expiry"
+            )
+
+    async def _release_slot(self) -> None:
+        if self._slot_reservation_timer is not None:
+            self._slot_reservation_timer.cancel()
+            self._slot_reservation_timer = None
+        reservation, self._slot_reservation = self._slot_reservation, None
+        if reservation is not None:
+            with suppress(Exception):
+                await reservation.release()
+
     async def _unregister_workers(self, *, reason: str = "closed") -> None:
+        await self._release_slot()
         if self._session_registry is None:
             return
         try:
@@ -1106,6 +1195,7 @@ class RealtimeSession:
         if ok:
             self._llm_failed.clear()
             self._llm_ready.set()
+            await self._reserve_slot("ready")
         else:
             self._llm_failed.set()
         return ok
@@ -1663,6 +1753,7 @@ class RealtimeSession:
                     "input_audio_buffer.speech_started",
                     audio_start_ms=self._buffer_duration_ms(),
                 )
+                await self._reserve_slot("speech")
                 # Stream partial hypotheses for this segment as it's spoken.
                 self._start_partial()
             elif vad_event == VadEvent.SPEECH_STOPPED:
@@ -2096,6 +2187,8 @@ class RealtimeSession:
           transcript and ``ignored_reason`` (``no_speech`` /
           ``hallucination``; oCabra extension): no response follows.
         """
+        if self._slot_reservation_mode() == "turn":
+            await self._release_slot()
         reason, detail = getattr(self, "_stt_outcome", ("no_speech", None))
         if reason in ("error", "unavailable"):
             await self._send_event(
@@ -2143,10 +2236,12 @@ class RealtimeSession:
         # the worker the session itself holds. They did, and every hop of
         # agent/glados-mks on recomendado-sota tried to cold-load another
         # model next to ornith and failed with 409 (2026-12-08, 50-77 s turns).
+        from ocabra.core.request_priority import current_slot_reservation
         from ocabra.core.session_registry import current_session_id
 
         context = contextvars.copy_context()
         context.run(current_session_id.set, self._session_id)
+        context.run(current_slot_reservation.set, self._slot_reservation)
         self._response_task = asyncio.create_task(
             self._run_pipeline(instructions_override, response_overrides),
             name="realtime-pipeline",
@@ -2568,6 +2663,14 @@ class RealtimeSession:
                 },
             )
         finally:
+            # The turn is over: a reservation it did not use goes back, and
+            # ``connected`` takes the next one.
+            reservation = self._slot_reservation
+            if reservation is not None and (
+                reservation.consumed or self._slot_reservation_mode() != "connected"
+            ):
+                await self._release_slot()
+            await self._reserve_slot("answered")
             for task in self._tool_filler_tasks:
                 if not task.done():
                     task.cancel()
@@ -3192,10 +3295,14 @@ class RealtimeSession:
                 # tool_calls. Each hop goes through the normal pipeline.
                 source = self._agent_stream(messages, raw_body)
             else:
+                # Through the fair-share gate like every other request (until
+                # 0.193 a Realtime turn without an agent skipped it: it was not
+                # counted, and waited in llama-server's own FIFO).
                 source = self._worker_pool.forward_stream(
                     self.llm_worker_key,
                     "/v1/chat/completions",
                     to_backend_body(state, raw_body),
+                    **self._gate_args(state),
                 )
 
             async for chunk in source:

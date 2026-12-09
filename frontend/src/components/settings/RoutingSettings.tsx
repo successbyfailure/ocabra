@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { GitBranch, Radio } from "lucide-react"
+import { GitBranch } from "lucide-react"
 import { toast } from "sonner"
 import type { ServerConfig } from "@/types"
 
@@ -9,26 +9,20 @@ interface Props {
 }
 
 /**
- * Bloque 20 — routing/estimator/session knobs. All hot-reloadable, so
- * changes take effect on the next request without a backend restart.
- *
- * We split the form into two visual groups (Router · Sessions) to
- * mirror the two subsystems, but they share the same save action.
+ * Bloque 20 — routing/estimator knobs. All hot-reloadable, so changes take
+ * effect on the next request without a backend restart. The Realtime
+ * session thresholds moved to Ajustes → Prioridades (0.193).
  */
 export function RoutingSettings({ config, onSave }: Props) {
   const [routingEnabled, setRoutingEnabled] = useState<boolean>(config.routingEnabled ?? true)
   const [confidence, setConfidence] = useState<number>(config.routerConfidenceFloor ?? 0.3)
   const [drainCap, setDrainCap] = useState<number>(config.maxDrainTimeoutS ?? 900)
-  const [pauseS, setPauseS] = useState<number>(config.sessionPauseThresholdS ?? 120)
-  const [idleS, setIdleS] = useState<number>(config.sessionMaxIdleS ?? 900)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     setRoutingEnabled(config.routingEnabled ?? true)
     setConfidence(config.routerConfidenceFloor ?? 0.3)
     setDrainCap(config.maxDrainTimeoutS ?? 900)
-    setPauseS(config.sessionPauseThresholdS ?? 120)
-    setIdleS(config.sessionMaxIdleS ?? 900)
   }, [config])
 
   const handleSave = async () => {
@@ -38,10 +32,8 @@ export function RoutingSettings({ config, onSave }: Props) {
         routingEnabled,
         routerConfidenceFloor: confidence,
         maxDrainTimeoutS: drainCap,
-        sessionPauseThresholdS: pauseS,
-        sessionMaxIdleS: idleS,
       })
-      toast.success("Routing y Sessions actualizados")
+      toast.success("Routing actualizado")
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Error al guardar")
     } finally {
@@ -118,47 +110,6 @@ export function RoutingSettings({ config, onSave }: Props) {
             <p className="mt-1 text-[10px] text-muted-foreground">
               Tope duro del drain dinámico usado por pressure_eviction. Protege ante
               estimaciones desbocadas.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <section className="rounded-lg border border-border bg-card p-4">
-        <div className="mb-3 flex items-center gap-2">
-          <Radio size={16} className="text-primary" />
-          <h3 className="text-sm font-semibold">Sesiones Realtime</h3>
-        </div>
-        <p className="mb-4 text-xs text-muted-foreground">
-          Umbrales para marcar sesiones como pausadas (workers reusables) y para
-          liberar workers de sesiones zombie que dejaron de latir.
-        </p>
-
-        <div className="grid gap-4 md:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-sm font-medium">Umbral de pausa (s)</label>
-            <input
-              type="number"
-              min={1}
-              value={pauseS}
-              onChange={(e) => setPauseS(Number(e.target.value))}
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
-            />
-            <p className="mt-1 text-[10px] text-muted-foreground">
-              Segundos sin actividad para marcar la sesión como pausada.
-            </p>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-sm font-medium">Idle máximo (s)</label>
-            <input
-              type="number"
-              min={1}
-              value={idleS}
-              onChange={(e) => setIdleS(Number(e.target.value))}
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
-            />
-            <p className="mt-1 text-[10px] text-muted-foreground">
-              Segundos sin heartbeat después de los cuales el sweeper libera los workers.
             </p>
           </div>
         </div>

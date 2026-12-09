@@ -610,6 +610,10 @@ export interface ServerConfig {
   routingEnabled?: boolean;
   routerConfidenceFloor?: number;
   maxDrainTimeoutS?: number;
+  realtimePriorityEnabled?: boolean;
+  realtimeSlotReservation?: "off" | "turn" | "connected";
+  realtimeTurnReservationMaxS?: number;
+  priorityInteractiveMaxWaitS?: number;
   sessionPauseThresholdS?: number;
   sessionMaxIdleS?: number;
 }

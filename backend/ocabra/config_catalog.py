@@ -59,7 +59,8 @@ _GENERAL = "Ajustes → General"
 _GPUS = "Ajustes → GPUs"
 _STORAGE = "Ajustes → Almacenamiento"
 _GENERATION = "Ajustes → Generación"
-_ROUTING = "Ajustes → Routing & Sessions"
+_ROUTING = "Ajustes → Routing"
+_PRIORITY = "Ajustes → Prioridades"
 _BACKENDS = "Backends (tarjeta del backend)"
 _FEDERATION = "Federación"
 _API_ONLY = "PATCH /ocabra/config (sin control en el panel)"
@@ -118,16 +119,21 @@ PANEL_LOCATIONS: dict[str, str] = {
     "routing_enabled": _ROUTING,
     "router_confidence_floor": _ROUTING,
     "max_drain_timeout_s": _ROUTING,
-    "session_pause_threshold_s": _ROUTING,
-    "session_max_idle_s": _ROUTING,
-    "batch_priority_enabled": _ROUTING,
-    "batch_preempt_mode": _ROUTING,
-    "batch_preempt_min_elapsed_s": _ROUTING,
-    "batch_preempt_grace_s": _ROUTING,
-    "batch_free_slots_pct": _ROUTING,
-    "batch_resume_cooldown_slots_s": _ROUTING,
-    "batch_resume_cooldown_eviction_s": _ROUTING,
-    "batch_inter_job_cooldown_s": _ROUTING,
+    # Priorities: who goes first (voice, normal, batches/background)
+    "realtime_priority_enabled": _PRIORITY,
+    "realtime_slot_reservation": _PRIORITY,
+    "realtime_turn_reservation_max_s": _PRIORITY,
+    "priority_interactive_max_wait_s": _PRIORITY,
+    "session_pause_threshold_s": _PRIORITY,
+    "session_max_idle_s": _PRIORITY,
+    "batch_priority_enabled": _PRIORITY,
+    "batch_preempt_mode": _PRIORITY,
+    "batch_preempt_min_elapsed_s": _PRIORITY,
+    "batch_preempt_grace_s": _PRIORITY,
+    "batch_free_slots_pct": _PRIORITY,
+    "batch_resume_cooldown_slots_s": _PRIORITY,
+    "batch_resume_cooldown_eviction_s": _PRIORITY,
+    "batch_inter_job_cooldown_s": _PRIORITY,
     # Backend defaults (Backends page cards)
     "vllm_gpu_memory_utilization": _BACKENDS,
     "vllm_max_num_seqs": _BACKENDS,

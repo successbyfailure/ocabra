@@ -1093,6 +1093,31 @@ lo usan cuando reciben ``user_key``.)
 - ``kv_capacity_tokens`` es el pool agregado del runtime; ``None`` desactiva
   la dimensión KV y conserva exactamente el comportamiento anterior.
 
+**Niveles de prioridad (0.193, ``core/request_priority.py``).** La cola
+ordena por ``(nivel, ya_servido, secuencia)``. Niveles:
+
+- ``REALTIME``: la tarea corre dentro de una sesión de voz (``current_session_id``),
+  también los pasos de su agente. Se desactiva con ``realtime_priority_enabled``.
+- ``INTERACTIVE``: el resto.
+- ``BATCH``: ``is_batch`` (lotes y claves ``background``).
+
+Una interactiva que espera más de ``priority_interactive_max_wait_s`` compite
+como ``REALTIME``. Nada interrumpe un lease concedido.
+
+Una sesión de voz puede guardar un lease (``SlotReservation``,
+``WorkerPool.reserve_slot``) según ``realtime_slot_reservation``:
+
+- ``turn``: al ``speech_started``; se devuelve con el turno vacío, al terminar
+  la respuesta o pasados ``realtime_turn_reservation_max_s``.
+- ``connected``: al estar listo el LLM y tras cada respuesta; nunca con
+  ``slots`` = 1.
+
+La respuesta lleva la reserva en ``current_slot_reservation``. ``forward_*``
+la consume (``acquire(reservation=lease_id)``) y la cambia, en el mismo paso,
+por el lease de la petición con nivel ``REALTIME``. Las vueltas de Realtime
+sin agente también pasan por la reja (``reuse_gate=True``: no cambian el
+tamaño del pool KV de la reja existente).
+
 **Admisión computacional adaptativa de llama.cpp.** Los slots declarados por
 el runtime siguen siendo físicos y no se redimensiona el pool KV. Antes de
 conceder cada lease, el mismo ``FairSlotGate`` calcula un límite efectivo a

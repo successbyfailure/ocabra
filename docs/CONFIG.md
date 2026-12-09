@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 409 variables, pero una instalación solo necesita las de la
+oCabra lee 413 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -30,7 +30,8 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 - **Ajustes → GPUs**: `DEFAULT_GPU_INDEX`, `IDLE_EVICTION_CHECK_INTERVAL_SECONDS`, `MAX_INFLIGHT_PER_MODEL`, `MAX_TEMPERATURE_C`, `VRAM_BUFFER_MB`, `VRAM_PRESSURE_THRESHOLD_PCT`, `EVICTION_FOLLOWUP_GRACE_S`, `EVICTION_FOLLOWUP_MAX_CHAIN_S`, `MODEL_LOAD_WAIT_TIMEOUT_S`, `PIN_RELOAD_POLL_INTERVAL_S`, `PRESSURE_EVICTION_DRAIN_TIMEOUT_S`, `GPU_THROTTLE_ENABLED`, `GPU_THROTTLE_POWER_REDUCTION_PCT`, `GPU_THROTTLE_COOLDOWN_S`, `GPU_THROTTLE_RECOVERY_MARGIN_C`, `LLAMA_CPP_MULTI_GPU_RESERVE_MB`, `LLAMA_CPP_RETURN_TO_INITIAL_SECONDS`
 - **Ajustes → Almacenamiento**: `DOWNLOAD_DIR`
 - **Ajustes → Generación**: `GENERATION_GPU_UTIL_THRESHOLD_PCT`, `COMFYUI_IDLE_UNLOAD_SECONDS`, `COMFYUI_GENERATION_GRACE_PERIOD_S`, `COMFYUI_PREFERRED_GPU`, `A1111_IDLE_UNLOAD_SECONDS`, `A1111_GENERATION_GRACE_PERIOD_S`, `A1111_PREFERRED_GPU`, `TRELLIS2_IDLE_UNLOAD_SECONDS`, `TRELLIS2_GENERATION_GRACE_PERIOD_S`, `TRELLIS2_PREFERRED_GPU`, `ACESTEP_IDLE_UNLOAD_SECONDS`, `ACESTEP_GENERATION_GRACE_PERIOD_S`, `ACESTEP_PREFERRED_GPU`, `UNSLOTH_IDLE_UNLOAD_SECONDS`, `UNSLOTH_GENERATION_GRACE_PERIOD_S`, `UNSLOTH_PREFERRED_GPU`
-- **Ajustes → Routing & Sessions**: `ROUTING_ENABLED`, `ROUTER_CONFIDENCE_FLOOR`, `MAX_DRAIN_TIMEOUT_S`, `SESSION_PAUSE_THRESHOLD_S`, `SESSION_MAX_IDLE_S`, `BATCH_PRIORITY_ENABLED`, `BATCH_PREEMPT_MODE`, `BATCH_PREEMPT_MIN_ELAPSED_S`, `BATCH_PREEMPT_GRACE_S`, `BATCH_FREE_SLOTS_PCT`, `BATCH_RESUME_COOLDOWN_SLOTS_S`, `BATCH_RESUME_COOLDOWN_EVICTION_S`, `BATCH_INTER_JOB_COOLDOWN_S`
+- **Ajustes → Routing**: `ROUTING_ENABLED`, `ROUTER_CONFIDENCE_FLOOR`, `MAX_DRAIN_TIMEOUT_S`
+- **Ajustes → Prioridades**: `REALTIME_PRIORITY_ENABLED`, `REALTIME_SLOT_RESERVATION`, `REALTIME_TURN_RESERVATION_MAX_S`, `PRIORITY_INTERACTIVE_MAX_WAIT_S`, `SESSION_PAUSE_THRESHOLD_S`, `SESSION_MAX_IDLE_S`, `BATCH_PRIORITY_ENABLED`, `BATCH_PREEMPT_MODE`, `BATCH_PREEMPT_MIN_ELAPSED_S`, `BATCH_PREEMPT_GRACE_S`, `BATCH_FREE_SLOTS_PCT`, `BATCH_RESUME_COOLDOWN_SLOTS_S`, `BATCH_RESUME_COOLDOWN_EVICTION_S`, `BATCH_INTER_JOB_COOLDOWN_S`
 - **Backends (tarjeta del backend)**: `VLLM_GPU_MEMORY_UTILIZATION`, `VLLM_MAX_NUM_SEQS`, `VLLM_MAX_NUM_BATCHED_TOKENS`, `VLLM_ENABLE_PREFIX_CACHING`, `VLLM_ENFORCE_EAGER`, `SGLANG_MEM_FRACTION_STATIC`, `SGLANG_CONTEXT_LENGTH`, `SGLANG_DISABLE_RADIX_CACHE`, `LLAMA_CPP_GPU_LAYERS`, `LLAMA_CPP_CTX_SIZE`, `LLAMA_CPP_FLASH_ATTN`, `BITNET_GPU_LAYERS`, `BITNET_CTX_SIZE`, `BITNET_FLASH_ATTN`, `DIFFUSERS_TORCH_DTYPE`, `DIFFUSERS_OFFLOAD_MODE`, `DIFFUSERS_ENABLE_TORCH_COMPILE`, `DIFFUSERS_ENABLE_XFORMERS`, `DIFFUSERS_ALLOW_TF32`, `TENSORRT_LLM_ENABLED`, `TENSORRT_LLM_MAX_BATCH_SIZE`, `TENSORRT_LLM_CONTEXT_LENGTH`, `WHISPER_STARTUP_TIMEOUT_S`, `OPENAI_AUDIO_MAX_PART_SIZE_MB`, `OLLAMA_NUM_PARALLEL`, `OLLAMA_MAX_CONTEXT`, `OLLAMA_ENABLED`
 - **Federación**: `FEDERATION_ENABLED`, `FEDERATION_NODE_NAME`, `FEDERATION_ACCEPT_JOIN_REQUESTS`
 - **PATCH /ocabra/config (sin control en el panel)**: `INFERENCE_REQUEST_TIMEOUT_SECONDS`, `VLLM_LIMIT_MM_PER_PROMPT_IMAGE`
@@ -143,14 +144,18 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `BATCH_MAX_CONCURRENCY` | `4` | .env (avanzado; casi nunca hace falta) | Peticiones simultáneas por batch. |
 | `BATCH_REQUEST_TIMEOUT_SECONDS` | `960` | .env (avanzado; casi nunca hace falta) | Timeout por línea de batch (se mantiene por encima del de inferencia). |
 | `BATCH_POLL_INTERVAL_SECONDS` | `5` | .env (avanzado; casi nunca hace falta) | Timeout por línea de batch (se mantiene por encima del de inferencia). |
-| `BATCH_PRIORITY_ENABLED` | `true` | Ajustes → Routing & Sessions | Prioridad de lo interactivo sobre los batches. false = FIFO sin desalojo. |
-| `BATCH_PREEMPT_MODE` | `conditional` | Ajustes → Routing & Sessions | never \| instant \| conditional: qué hacer con una petición de batch en curso cuando una interactiva necesita su hueco y no hay ninguno libre. |
-| `BATCH_PREEMPT_MIN_ELAPSED_S` | `300.0` | Ajustes → Routing & Sessions | conditional: solo se deja terminar a lo que ya lleva este tiempo... |
-| `BATCH_PREEMPT_GRACE_S` | `10.0` | Ajustes → Routing & Sessions | ...y le queda menos que esto según el estimador. |
-| `BATCH_FREE_SLOTS_PCT` | `1.0` | Ajustes → Routing & Sessions | Fracción de los huecos ocupados por batches que se libera (1.0 = todos). |
-| `BATCH_RESUME_COOLDOWN_SLOTS_S` | `120.0` | Ajustes → Routing & Sessions | Pausa de los batches en un worker tras cancelarles un hueco / tras expulsar el modelo por prioridad interactiva. |
-| `BATCH_RESUME_COOLDOWN_EVICTION_S` | `300.0` | Ajustes → Routing & Sessions | Pausa de los batches en un worker tras cancelarles un hueco / tras expulsar el modelo por prioridad interactiva. |
-| `BATCH_INTER_JOB_COOLDOWN_S` | `0.0` | Ajustes → Routing & Sessions | Pausa entre un batch que termina y el siguiente. 0 = seguidos. |
+| `REALTIME_PRIORITY_ENABLED` | `true` | Ajustes → Prioridades | Prioridades de la reja de reparto (panel: Ajustes → Prioridades). Orden: Realtime (voz y los pasos de su agente) > peticiones normales > batches y claves background. Nunca se interrumpe lo que ya genera: solo decide quién entra en el siguiente hueco. |
+| `REALTIME_SLOT_RESERVATION` | `turn` | Ajustes → Prioridades | Hueco guardado para la próxima respuesta de una sesión de voz: off \| turn (se pide al empezar a hablar la persona y se devuelve si el turno sale vacío o pasan REALTIME_TURN_RESERVATION_MAX_S) \| connected (mientras la sesión esté abierta; nunca en un worker de un solo hueco). |
+| `REALTIME_TURN_RESERVATION_MAX_S` | `20.0` | Ajustes → Prioridades | Hueco guardado para la próxima respuesta de una sesión de voz: off \| turn (se pide al empezar a hablar la persona y se devuelve si el turno sale vacío o pasan REALTIME_TURN_RESERVATION_MAX_S) \| connected (mientras la sesión esté abierta; nunca en un worker de un solo hueco). |
+| `PRIORITY_INTERACTIVE_MAX_WAIT_S` | `30.0` | Ajustes → Prioridades | Una petición normal que espera más que esto sube al nivel de Realtime (para que la voz no la deje esperando sin límite). 0 = nunca. |
+| `BATCH_PRIORITY_ENABLED` | `true` | Ajustes → Prioridades | Prioridad de lo interactivo sobre los batches. false = FIFO sin desalojo. |
+| `BATCH_PREEMPT_MODE` | `conditional` | Ajustes → Prioridades | never \| instant \| conditional: qué hacer con una petición de batch en curso cuando una interactiva necesita su hueco y no hay ninguno libre. |
+| `BATCH_PREEMPT_MIN_ELAPSED_S` | `300.0` | Ajustes → Prioridades | conditional: solo se deja terminar a lo que ya lleva este tiempo... |
+| `BATCH_PREEMPT_GRACE_S` | `10.0` | Ajustes → Prioridades | ...y le queda menos que esto según el estimador. |
+| `BATCH_FREE_SLOTS_PCT` | `1.0` | Ajustes → Prioridades | Fracción de los huecos ocupados por batches que se libera (1.0 = todos). |
+| `BATCH_RESUME_COOLDOWN_SLOTS_S` | `120.0` | Ajustes → Prioridades | Pausa de los batches en un worker tras cancelarles un hueco / tras expulsar el modelo por prioridad interactiva. |
+| `BATCH_RESUME_COOLDOWN_EVICTION_S` | `300.0` | Ajustes → Prioridades | Pausa de los batches en un worker tras cancelarles un hueco / tras expulsar el modelo por prioridad interactiva. |
+| `BATCH_INTER_JOB_COOLDOWN_S` | `0.0` | Ajustes → Prioridades | Pausa entre un batch que termina y el siguiente. 0 = seguidos. |
 | `BENCHMARK_DIR` | `/data/benchmarks` | .env (avanzado; casi nunca hace falta) | Benchmarks de aplicaciones (UI /ocabra/benchmarks). El workspace conserva checkouts, resultados parciales y logs para poder pausar y reanudar. |
 | `BENCHMARK_BASE_URL` | `http://127.0.0.1:8000` | .env (avanzado; casi nunca hace falta) | Benchmarks de aplicaciones (UI /ocabra/benchmarks). El workspace conserva checkouts, resultados parciales y logs para poder pausar y reanudar. |
 | `BENCHMARK_EXTERNAL_CHAT_URL` | — | .env (avanzado; casi nunca hace falta) | Optional external benchmark provider: full OpenAI-compatible endpoint, e.g. https://provider.example/v1/chat/completions. |
@@ -194,7 +199,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `PRESSURE_EVICTION_DRAIN_TIMEOUT_S` | `60` | Ajustes → GPUs | Espera máxima a que terminen las peticiones antes de expulsar por presión, y tope absoluto de cualquier espera de drenaje. |
 | `EVICTION_FOLLOWUP_GRACE_S` | `4.0` | Ajustes → GPUs | Si otro modelo espera la GPU, el cargado aguarda esto tras su última petición por si llega la siguiente (los agentes encadenan); 0 = sin gracia. |
 | `EVICTION_FOLLOWUP_MAX_CHAIN_S` | `60.0` | Ajustes → GPUs | Tope de esa gracia desde que empieza el desalojo. |
-| `MAX_DRAIN_TIMEOUT_S` | `600` | Ajustes → Routing & Sessions | Tope de esa gracia desde que empieza el desalojo. |
+| `MAX_DRAIN_TIMEOUT_S` | `600` | Ajustes → Routing | Tope de esa gracia desde que empieza el desalojo. |
 | `GPU_STATS_EXPECTED_INTERVAL_S` | `90` | .env (avanzado; casi nunca hace falta) | Intervalo esperado entre muestras de gpu_stats de hw-monitor (para no contar huecos normales como caídas). Un poco por encima del real (60 s). |
 | `STATS_RETENTION_ENABLED` | `false` | .env (avanzado; casi nunca hace falta) | Retención de estadísticas (stats/retention.py). Las tablas de stats solo crecían (nunca se borraba nada). La poda periódica viene DESACTIVADA a propósito: activarla en el primer arranque borraría meses de histórico sin que nadie haya visto el ajuste. Actívala desde Ajustes cuando los horizontes de abajo te cuadren. Edad máxima por tabla en días (0 = conservar siempre); request_stats se guarda mucho más que las muestras de alta frecuencia de gpu/server. La poda es por lotes, asíncrona y no bloqueante. |
 | `STATS_RETENTION_REQUEST_STATS_DAYS` | `365` | .env (avanzado; casi nunca hace falta) | Retención de estadísticas (stats/retention.py). Las tablas de stats solo crecían (nunca se borraba nada). La poda periódica viene DESACTIVADA a propósito: activarla en el primer arranque borraría meses de histórico sin que nadie haya visto el ajuste. Actívala desde Ajustes cuando los horizontes de abajo te cuadren. Edad máxima por tabla en días (0 = conservar siempre); request_stats se guarda mucho más que las muestras de alta frecuencia de gpu/server. La poda es por lotes, asíncrona y no bloqueante. |
@@ -244,13 +249,13 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 
 | Variable | Por defecto | Dónde | Descripción |
 |---|---|---|---|
-| `ROUTING_ENABLED` | `true` | Ajustes → Routing & Sessions | false = los perfiles router se comportan como si no tuvieran destinos. |
-| `ROUTER_CONFIDENCE_FLOOR` | `0.3` | Ajustes → Routing & Sessions | Confianza mínima del estimador para que el router se fíe de él. |
+| `ROUTING_ENABLED` | `true` | Ajustes → Routing | false = los perfiles router se comportan como si no tuvieran destinos. |
+| `ROUTER_CONFIDENCE_FLOOR` | `0.3` | Ajustes → Routing | Confianza mínima del estimador para que el router se fíe de él. |
 | `ESTIMATOR_REFRESH_INTERVAL_S` | `1800` | .env (avanzado; casi nunca hace falta) | Estimador: recalibración desde request_stats, caché por estimación y tope. |
 | `ESTIMATOR_CACHE_TTL_S` | `30` | .env (avanzado; casi nunca hace falta) | Estimador: recalibración desde request_stats, caché por estimación y tope. |
 | `ESTIMATOR_MAX_ESTIMATE_S` | `7200` | .env (avanzado; casi nunca hace falta) | Estimador: recalibración desde request_stats, caché por estimación y tope. |
-| `SESSION_PAUSE_THRESHOLD_S` | `120` | Ajustes → Routing & Sessions | Sesiones Realtime: silencio para considerarla en pausa, para darla por abandonada, y TTL del latido en Redis. |
-| `SESSION_MAX_IDLE_S` | `900` | Ajustes → Routing & Sessions | Sesiones Realtime: silencio para considerarla en pausa, para darla por abandonada, y TTL del latido en Redis. |
+| `SESSION_PAUSE_THRESHOLD_S` | `120` | Ajustes → Prioridades | Sesiones Realtime: silencio para considerarla en pausa, para darla por abandonada, y TTL del latido en Redis. |
+| `SESSION_MAX_IDLE_S` | `900` | Ajustes → Prioridades | Sesiones Realtime: silencio para considerarla en pausa, para darla por abandonada, y TTL del latido en Redis. |
 | `SESSION_HEARTBEAT_TTL_S` | `300` | .env (avanzado; casi nunca hace falta) | Sesiones Realtime: silencio para considerarla en pausa, para darla por abandonada, y TTL del latido en Redis. |
 | `REALTIME_DEFAULT_STT_MODEL` | — | Ajustes → General | Modelos STT/TTS por defecto de /v1/realtime y tope de razonamiento por sesión (0 = sin tope por defecto). |
 | `REALTIME_DEFAULT_TTS_MODEL` | — | Ajustes → General | Modelos STT/TTS por defecto de /v1/realtime y tope de razonamiento por sesión (0 = sin tope por defecto). |

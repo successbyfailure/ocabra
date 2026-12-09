@@ -39,6 +39,14 @@ from typing import Any
 
 import structlog
 
+from ocabra.core.request_priority import (
+    BATCH,
+    INTERACTIVE,
+    REALTIME,
+    describe,
+    effective_tier,
+    request_priority,
+)
 from ocabra.core.request_telemetry import current_inflight_request_id
 
 logger = structlog.get_logger(__name__)
@@ -71,6 +79,10 @@ class _Waiter:
     # Peticion en vuelo de oCabra a la que pertenece (contextvar del
     # middleware). Solo para el dashboard; la admision no lo usa.
     request_id: str | None = None
+    # Nivel (core/request_priority): REALTIME, INTERACTIVE o BATCH.
+    priority: int = INTERACTIVE
+    # Slot guardado para el próximo turno de una sesión de voz.
+    reserved: bool = False
 
 
 @dataclass
@@ -84,6 +96,8 @@ class _ActiveLease:
     acquired_at: float
     owner_task: asyncio.Task | None
     request_id: str | None = None
+    priority: int = INTERACTIVE
+    reserved: bool = False
 
 
 @dataclass(frozen=True)
@@ -204,11 +218,26 @@ class FairSlotGate:
         )
         return not (candidate_is_medium or active_has_medium)
 
-    def _priority_key(self, user_key: str, *, is_batch: bool) -> tuple[int, int, int]:
-        batch_tier = 1 if is_batch else 0
+    def _priority_key(
+        self,
+        user_key: str,
+        *,
+        is_batch: bool,
+        priority: int | None = None,
+        queued_at: float | None = None,
+    ) -> tuple[int, int, int]:
+        """(nivel, ya_servido, secuencia): el menor entra primero.
+
+        El nivel (``core/request_priority``) va por delante de todo: Realtime,
+        luego interactivas (que suben a Realtime si esperan demasiado) y al
+        final lotes/fondo. Dentro de un nivel, el menos servido primero.
+        """
+        if priority is None:
+            priority = BATCH if is_batch else INTERACTIVE
+        tier = effective_tier(priority, queued_at) if queued_at is not None else priority
         if user_key in self._last_served:
-            return (batch_tier, 1, self._last_served[user_key])
-        return (batch_tier, 0, self._first_seen.get(user_key, 0))
+            return (tier, 1, self._last_served[user_key])
+        return (tier, 0, self._first_seen.get(user_key, 0))
 
     def peek_priority(self, user_key: str, *, is_batch: bool = False) -> tuple[int, int, int]:
         """Read-only priority key for ``user_key`` as of right now — same
@@ -303,6 +332,8 @@ class FairSlotGate:
                 "promptTokens": lease.prompt_tokens,
                 "prefillPending": lease.prefill_pending,
                 "isBatch": lease.is_batch,
+                "priority": describe(lease.priority),
+                "reserved": lease.reserved,
                 "heldMs": max(0, int((now - lease.acquired_at) * 1000)),
             }
             for lease in self._active_leases.values()
@@ -316,10 +347,11 @@ class FairSlotGate:
         seq = self._seq
 
         def priority(user_key: str) -> tuple[int, int, int]:
-            batch_tier = 1 if queues[user_key][0].is_batch else 0
+            head = queues[user_key][0]
+            tier = effective_tier(head.priority, head.queued_at, now)
             if user_key in last_served:
-                return (batch_tier, 1, last_served[user_key])
-            return (batch_tier, 0, self._first_seen.get(user_key, 0))
+                return (tier, 1, last_served[user_key])
+            return (tier, 0, self._first_seen.get(user_key, 0))
 
         queued: list[dict[str, Any]] = []
         while queues:
@@ -336,6 +368,8 @@ class FairSlotGate:
                     "kvTokens": waiter.kv_tokens,
                     "promptTokens": waiter.prompt_tokens,
                     "isBatch": waiter.is_batch,
+                    "priority": describe(effective_tier(waiter.priority, waiter.queued_at, now)),
+                    "reserved": waiter.reserved,
                     "waitedMs": max(0, int((now - waiter.queued_at) * 1000)),
                     "position": len(queued),
                 }
@@ -361,8 +395,22 @@ class FairSlotGate:
         prompt_tokens: int = 0,
         _track_owner: bool = False,
         _track_prefill: bool = False,
+        priority: int | None = None,
+        reserved: bool = False,
+        reservation: int | None = None,
     ) -> AdmissionTelemetry:
+        """Wait for a slot.
+
+        ``priority``: nivel (``core/request_priority``); por defecto el de la
+        tarea (Realtime dentro de una sesión de voz, lote si ``is_batch``).
+        ``reserved``: este lease es la reserva de un turno de voz.
+        ``reservation``: lease reservado que esta petición sustituye: se
+        devuelve en el mismo paso en que esta entra en la cola, así que el
+        hueco es suyo (salvo otra petición Realtime anterior).
+        """
         kv_tokens = max(0, int(kv_tokens))
+        if priority is None:
+            priority = request_priority(is_batch)
         if self.kv_capacity_tokens is not None and kv_tokens > self.kv_capacity_tokens:
             raise KVCapacityError(kv_tokens, self.kv_capacity_tokens)
 
@@ -378,9 +426,15 @@ class FairSlotGate:
             owner_task=asyncio.current_task() if _track_owner else None,
             track_prefill=_track_prefill,
             request_id=current_inflight_request_id.get(),
+            priority=priority,
+            reserved=reserved,
         )
         async with self._lock:
             self._reap_finished_leases_locked()
+            if reservation is not None and reservation in self._active_leases:
+                self._release_locked(False, 0, self.slots, lease_id=reservation)
+                # The turn the slot was kept for: first in line for it.
+                waiter.priority = min(waiter.priority, REALTIME)
             if user_key not in self._first_seen:
                 self._first_seen[user_key] = self._seq
                 self._seq += 1
@@ -446,6 +500,8 @@ class FairSlotGate:
                 key=lambda candidate: self._priority_key(
                     candidate,
                     is_batch=self._queues[candidate][0].is_batch,
+                    priority=self._queues[candidate][0].priority,
+                    queued_at=self._queues[candidate][0].queued_at,
                 ),
             )
             queue = self._queues[user_key]
@@ -473,6 +529,8 @@ class FairSlotGate:
                 acquired_at=time.monotonic(),
                 owner_task=waiter.owner_task,
                 request_id=waiter.request_id,
+                priority=waiter.priority,
+                reserved=waiter.reserved,
             )
             if waiter.is_batch:
                 self._in_flight_batch += 1
@@ -612,6 +670,7 @@ class FairSlotGate:
         kv_tokens: int = 0,
         prompt_tokens: int = 0,
         track_prefill: bool = False,
+        reservation: int | None = None,
     ) -> AsyncIterator[AdmissionTelemetry]:
         admission = await self.acquire(
             user_key,
@@ -620,6 +679,7 @@ class FairSlotGate:
             prompt_tokens=prompt_tokens,
             _track_owner=True,
             _track_prefill=track_prefill,
+            reservation=reservation,
         )
         try:
             yield admission

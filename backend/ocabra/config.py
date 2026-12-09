@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.192.2"
+APP_VERSION = "0.193.0"
 
 
 class Settings(BaseSettings):
@@ -1025,6 +1025,33 @@ class Settings(BaseSettings):
     # server and creates it on first Corrala run. An explicit value must still
     # contain bench/test/scratch/tmp: Corrala drops its public schema.
     benchmark_corrala_database_url: str = ""
+
+    # Priority tiers of the fair-share gate (core/request_priority.py):
+    # Realtime > interactive > batch/background. Panel: Ajustes → Prioridades.
+    realtime_priority_enabled: bool = Field(
+        default=True,
+        description="Realtime (voice) requests, and their agent's steps, take "
+        "the next free slot ahead of normal requests.",
+    )
+    realtime_slot_reservation: str = Field(
+        default="turn",
+        description="Keep a slot ready for a voice session's next answer: "
+        "'off', 'turn' (claimed when the person starts speaking, released if "
+        "the turn is empty or after realtime_turn_reservation_max_s) or "
+        "'connected' (held while the session is open; never on a 1-slot worker).",
+    )
+    realtime_turn_reservation_max_s: float = Field(
+        default=20.0,
+        gt=0,
+        description="'turn' mode: give the reserved slot back if the turn has "
+        "not asked the LLM after this long.",
+    )
+    priority_interactive_max_wait_s: float = Field(
+        default=30.0,
+        ge=0,
+        description="A normal request waiting longer than this moves up to the "
+        "Realtime tier, so voice traffic never starves it. 0 = never.",
+    )
 
     # Batch vs. interactive priority (2026-10-30 design). Batches never get
     # the next free slot ahead of a waiting interactive caller (see

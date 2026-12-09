@@ -411,6 +411,14 @@ class WorkerDegradedError(RuntimeError):
         )
 
 
+def _take_reservation(model_id: str) -> int | None:
+    """Lease reserved for this voice turn on ``model_id``, if any."""
+    from ocabra.core.request_priority import current_slot_reservation
+
+    reservation = current_slot_reservation.get()
+    return reservation.take(model_id) if reservation is not None else None
+
+
 @dataclass
 class _ForwardPrep:
     """Preámbulo común de ``_forward_request_unfair`` y ``_forward_stream_unfair``:
@@ -692,6 +700,32 @@ class WorkerPool:
             return None
         return gate.requests_snapshot()
 
+    def _gate_for(
+        self,
+        model_id: str,
+        slots: int,
+        kv_capacity_tokens: int | None,
+        reuse: bool,
+    ):
+        """The worker's gate. ``reuse``: a caller that does not know the KV
+        pool (a Realtime turn without an agent) takes the existing gate as is
+        instead of resizing it."""
+        if reuse:
+            existing = self._fair_gates.peek(model_id)
+            if existing is not None:
+                return existing
+        return self._fair_gate(model_id, slots, kv_capacity_tokens)
+
+    async def reserve_slot(self, model_id: str, user_key: str, slots: int):
+        """Reserve a slot of ``model_id``'s gate for a voice session's next
+        turn (``core/request_priority.SlotReservation``). Batch work holding
+        every slot is preempted as for any interactive caller."""
+        from ocabra.core.request_priority import SlotReservation
+
+        gate = self._gate_for(model_id, slots, None, True)
+        await self._preempt_batch_if_saturated(model_id, gate, False, 0, 0)
+        return SlotReservation(gate, model_id, user_key)
+
     def _fair_gate(
         self,
         model_id: str,
@@ -900,9 +934,10 @@ class WorkerPool:
         kv_capacity_tokens: int | None = None,
         kv_tokens: int = 0,
         telemetry: RequestRuntimeTelemetry | None = None,
+        reuse_gate: bool = False,
     ) -> Any:
         if user_key is not None:
-            gate = self._fair_gate(model_id, slots, kv_capacity_tokens)
+            gate = self._gate_for(model_id, slots, kv_capacity_tokens, reuse_gate)
             prompt_tokens = self._prompt_tokens(body)
             prefill_tokens = self._prefill_tokens(model_id, gate, body, prompt_tokens)
             await self._preempt_batch_if_saturated(
@@ -913,6 +948,7 @@ class WorkerPool:
                 is_batch=is_batch,
                 kv_tokens=kv_tokens,
                 prompt_tokens=prefill_tokens,
+                reservation=_take_reservation(model_id),
             ) as admission:
                 self._record_admission(
                     telemetry,
@@ -1051,12 +1087,13 @@ class WorkerPool:
         kv_capacity_tokens: int | None = None,
         kv_tokens: int = 0,
         telemetry: RequestRuntimeTelemetry | None = None,
+        reuse_gate: bool = False,
     ) -> AsyncIterator[bytes]:
         if user_key is None:
             async for chunk in self._forward_stream_unfair(model_id, path, body):
                 yield chunk
             return
-        gate = self._fair_gate(model_id, slots, kv_capacity_tokens)
+        gate = self._gate_for(model_id, slots, kv_capacity_tokens, reuse_gate)
         prompt_tokens = self._prompt_tokens(body)
         prefill_tokens = self._prefill_tokens(model_id, gate, body, prompt_tokens)
         await self._preempt_batch_if_saturated(model_id, gate, is_batch, kv_tokens, prefill_tokens)
@@ -1066,6 +1103,7 @@ class WorkerPool:
             kv_tokens=kv_tokens,
             prompt_tokens=prefill_tokens,
             track_prefill=gate.medium_prefill_tokens is not None,
+            reservation=_take_reservation(model_id),
         ) as admission:
             self._record_admission(
                 telemetry,

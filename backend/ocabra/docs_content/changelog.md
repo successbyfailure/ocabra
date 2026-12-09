@@ -16,6 +16,27 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.193.0 — 2026-12-09
+
+- **Realtime: los turnos de voz tienen prioridad.** Antes, un turno de voz
+  esperaba en la misma cola que cualquier petición. Sin agente ni siquiera
+  pasaba por la cola justa: esperaba en la del propio llama-server, detrás de
+  todo lo que hubiera llegado antes.
+  - Ahora la voz, y los pasos de su agente, entran antes que las peticiones
+    normales. Los lotes y las claves de fondo siguen al final.
+  - Por defecto se guarda un hueco del modelo en cuanto la persona empieza a
+    hablar: mientras habla y se transcribe se libera uno, y la respuesta no
+    espera a que termine la generación larga de otro usuario.
+  - Lo que ya está generando nunca se interrumpe.
+- **Las peticiones normales no esperan sin límite.** Una que lleva más de 30 s
+  en cola pasa a competir al nivel de la voz
+  (`PRIORITY_INTERACTIVE_MAX_WAIT_S`).
+- Todo se configura en la nueva sección **Ajustes → Prioridades**:
+  `REALTIME_PRIORITY_ENABLED`, `REALTIME_SLOT_RESERVATION`
+  (`off`/`turn`/`connected`) y `REALTIME_TURN_RESERVATION_MAX_S`. Reúne
+  también la prioridad de los lotes y los tiempos de pausa y abandono de las
+  sesiones Realtime, que antes estaban en «Routing & Sessions».
+
 ## 0.192.0 — 2026-12-09
 
 - **Agentes: nivel de razonamiento propio, también en voz.** El

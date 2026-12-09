@@ -11,6 +11,7 @@ import {
   Bot,
   Plug,
   ArrowRightLeft,
+  ListOrdered,
 } from "lucide-react"
 import { toast } from "sonner"
 import { SkeletonList } from "@/components/common/Skeleton"
@@ -23,7 +24,7 @@ import { GlobalSchedules } from "@/components/settings/GlobalSchedules"
 import { GPUSettings } from "@/components/settings/GPUSettings"
 import { MultiGpuLoadSettings } from "@/components/settings/MultiGpuLoadSettings"
 import { ConfigOverrides } from "@/components/settings/ConfigOverrides"
-import { PrioritySettings } from "@/components/settings/PrioritySettings"
+import { PrioritiesSettings } from "@/components/settings/PrioritiesSettings"
 import { RoutingSettings } from "@/components/settings/RoutingSettings"
 import { StorageSettings } from "@/components/settings/StorageSettings"
 import { SelfUpdateSettings } from "@/components/settings/SelfUpdateSettings"
@@ -44,6 +45,7 @@ const TABS = [
   "storage",
   "generation",
   "routing",
+  "priorities",
   "agents",
   "mcp",
   "openai-compat",
@@ -310,7 +312,11 @@ function LocalSettings() {
             </Tabs.Trigger>
             <Tabs.Trigger value="routing" className={TAB_TRIGGER}>
               <GitBranch size={14} />
-              Routing & Sessions
+              Routing
+            </Tabs.Trigger>
+            <Tabs.Trigger value="priorities" className={TAB_TRIGGER}>
+              <ListOrdered size={14} />
+              Prioridades
             </Tabs.Trigger>
             {isManager && (
               <>
@@ -378,8 +384,11 @@ function LocalSettings() {
           <Tabs.Content value="routing">
             <div className="grid gap-4">
               <RoutingSettings config={config} onSave={savePatch} />
-              <PrioritySettings config={config} onSave={savePatch} />
             </div>
+          </Tabs.Content>
+
+          <Tabs.Content value="priorities">
+            <PrioritiesSettings config={config} onSave={savePatch} />
           </Tabs.Content>
 
           {isManager && (

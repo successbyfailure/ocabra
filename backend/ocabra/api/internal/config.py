@@ -284,6 +284,23 @@ class ServerConfigPatch(BaseModel):
     batch_inter_job_cooldown_s: float | None = Field(
         default=None, alias="batchInterJobCooldownS", ge=0
     )
+    # Priority tiers (Ajustes → Prioridades, core/request_priority.py)
+    realtime_priority_enabled: bool | None = Field(
+        default=None,
+        alias="realtimePriorityEnabled",
+        description="Voice requests take the next free slot ahead of normal ones.",
+    )
+    realtime_slot_reservation: str | None = Field(
+        default=None,
+        alias="realtimeSlotReservation",
+        description="Slot kept for a voice session's next answer: off, turn or connected.",
+    )
+    realtime_turn_reservation_max_s: float | None = Field(
+        default=None, alias="realtimeTurnReservationMaxS", gt=0, le=600
+    )
+    priority_interactive_max_wait_s: float | None = Field(
+        default=None, alias="priorityInteractiveMaxWaitS", ge=0, le=3600
+    )
 
     # ── Generation services (TRELLIS.2, ComfyUI, A1111, ACE-Step, Unsloth) ───
     # Hot config: idle unload, generation grace, preferred GPU.
@@ -464,6 +481,10 @@ def _build_config_response(request: Request) -> dict[str, Any]:
         "batchResumeCooldownSlotsS": settings.batch_resume_cooldown_slots_s,
         "batchResumeCooldownEvictionS": settings.batch_resume_cooldown_eviction_s,
         "batchInterJobCooldownS": settings.batch_inter_job_cooldown_s,
+        "realtimePriorityEnabled": settings.realtime_priority_enabled,
+        "realtimeSlotReservation": settings.realtime_slot_reservation,
+        "realtimeTurnReservationMaxS": settings.realtime_turn_reservation_max_s,
+        "priorityInteractiveMaxWaitS": settings.priority_interactive_max_wait_s,
         "comfyuiIdleUnloadSeconds": settings.comfyui_idle_unload_seconds,
         "comfyuiGenerationGracePeriodS": settings.comfyui_generation_grace_period_s,
         "comfyuiPreferredGpu": settings.comfyui_preferred_gpu,
@@ -916,7 +937,21 @@ async def patch_config(
             )
         settings.batch_preempt_mode = mode
         await _persist("batch_preempt_mode", mode)
+    if payload.get("realtime_slot_reservation") is not None:
+        from ocabra.core.request_priority import RESERVATION_MODES
+
+        mode = str(payload["realtime_slot_reservation"]).strip().lower()
+        if mode not in RESERVATION_MODES:
+            raise HTTPException(
+                status_code=400,
+                detail="realtimeSlotReservation must be one of: " + ", ".join(RESERVATION_MODES),
+            )
+        settings.realtime_slot_reservation = mode
+        await _persist("realtime_slot_reservation", mode)
     for field_name, caster in (
+        ("realtime_priority_enabled", bool),
+        ("realtime_turn_reservation_max_s", float),
+        ("priority_interactive_max_wait_s", float),
         ("batch_priority_enabled", bool),
         ("batch_preempt_min_elapsed_s", float),
         ("batch_preempt_grace_s", float),
