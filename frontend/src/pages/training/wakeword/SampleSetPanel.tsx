@@ -193,6 +193,7 @@ export function SampleSetPanel({
   selected,
   onSelectedChange,
   onSetsChanged,
+  selectable = true,
 }: {
   kind: WakewordSampleKind
   language: string
@@ -201,6 +202,8 @@ export function SampleSetPanel({
   selected: string[]
   onSelectedChange: (ids: string[]) => void
   onSetsChanged: () => void
+  /** Casillas «usar en este entrenamiento» (el asistente); sin ellas, solo gestionar. */
+  selectable?: boolean
 }) {
   const mine = sets.filter((s) => s.kind === kind)
   const [openId, setOpenId] = useState<string | null>(null)
@@ -250,7 +253,7 @@ export function SampleSetPanel({
             key={s.id}
             className={`flex flex-wrap items-center gap-2 rounded-md border px-2 py-1.5 text-sm ${openId === s.id ? "border-primary bg-primary/5" : "border-border"}`}
           >
-            <input type="checkbox" checked={selected.includes(s.id)} onChange={() => toggle(s.id)} aria-label={`Usar ${s.name}`} />
+            {selectable && <input type="checkbox" checked={selected.includes(s.id)} onChange={() => toggle(s.id)} aria-label={`Usar ${s.name}`} />}
             <InlineName value={s.name} ariaLabel={`Cambiar el nombre de ${s.name}`} onSave={(name) => rename(s, name)} className="flex-1">
               <button type="button" className="min-w-0 truncate text-left hover:underline" onClick={() => setOpenId(openId === s.id ? null : s.id)}>
                 {s.name}

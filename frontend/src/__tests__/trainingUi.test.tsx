@@ -121,8 +121,13 @@ describe("componentes comunes", () => {
 describe("estado en la URL", () => {
   it("lee pestaña, trabajo, comparación y asistente", () => {
     const st = readTrainingUrl(new URLSearchParams("tab=wakeword&job=j1&compare=a,b,a,c,d&wizard=new"))
-    expect(st).toEqual({ tab: "wakeword", job: "j1", compare: ["a", "b", "c"], wizard: "new" })
+    expect(st).toEqual({ tab: "wakeword", section: "words", job: "j1", compare: ["a", "b", "c"], wizard: "new" })
     expect(readTrainingUrl(new URLSearchParams("tab=raro")).tab).toBe("jobs")
+    // Apartado de palabras de activación: «placas» y «grabaciones» van en la URL; uno raro, a «palabras»
+    expect(readTrainingUrl(new URLSearchParams("tab=wakeword&section=devices")).section).toBe("devices")
+    expect(readTrainingUrl(new URLSearchParams("section=raro")).section).toBe("words")
+    expect(writeTrainingUrl(new URLSearchParams("tab=wakeword"), { section: "recordings" }).get("section")).toBe("recordings")
+    expect(writeTrainingUrl(new URLSearchParams("tab=wakeword&section=devices"), { tab: "jobs" }).get("section")).toBeNull()
   })
 
   it("cambiar de pestaña limpia la selección y conserva otros parámetros", () => {

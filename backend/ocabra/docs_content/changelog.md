@@ -16,6 +16,18 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.188.0 — 2026-12-09
+
+- **Palabras de activación: probar una palabra en directo con una placa.**
+  `GET /ocabra/training/wakeword/devices/{id}/listen?job_id=…&seconds=…` pone la
+  placa a escuchar y pasa su audio por el modelo entrenado a medida que llega,
+  como ESPHome: un SSE con la puntuación (`score`), cada activación
+  (`detection`) y `end`. Sirve para ver si salta al decir la palabra y si salta
+  sin decirla.
+- El firmware grabadora de la BOX-3 ya no corta la conexión al enviar audio
+  (búferes de red más grandes) y la placa arranca sola tras instalarla desde el
+  navegador.
+
 ## 0.187.0 — 2026-12-09
 
 - **Palabras de activación: grabar con una placa ESP.** Nuevas rutas

@@ -3,12 +3,12 @@ import { AlertTriangle, CheckCircle2, Lightbulb, SkipForward } from "lucide-reac
 import type { WakewordDevice, WakewordSampleFile } from "@/types/wakeword"
 import { DeviceRecorder } from "./devices/DeviceRecorder"
 import { SampleRecorder } from "./SampleRecorder"
-import { GUIDED_PROMPTS, assessTake, countTakes, decodeTake, guidedFilename, promptFor, promptFromFilename, type TakeQuality } from "./recordingQuality"
+import { DEVICE_MIN_RMS, GUIDED_PROMPTS, assessTake, countTakes, decodeTake, guidedFilename, promptFor, promptFromFilename, type TakeQuality } from "./recordingQuality"
 
 /** Comprueba una toma; si el navegador no puede decodificarla, se da por buena. */
-export async function checkTake(blob: Blob): Promise<TakeQuality | null> {
+export async function checkTake(blob: Blob, minRms?: number): Promise<TakeQuality | null> {
   const decoded = await decodeTake(blob)
-  return decoded ? assessTake(decoded.samples, decoded.sampleRate) : null
+  return decoded ? assessTake(decoded.samples, decoded.sampleRate, minRms) : null
 }
 
 /**
@@ -48,7 +48,8 @@ export function GuidedRecorder({
   const onRecorded = async (blob: Blob, filename: string) => {
     const ext = filename.split(".").pop() ?? "webm"
     const name = guidedFilename(prompt.id, ext)
-    const quality = await check(blob)
+    // Las tomas de una placa llegan sin ganancia: umbral de volumen más bajo.
+    const quality = device && check === checkTake ? await checkTake(blob, DEVICE_MIN_RMS) : await check(blob)
     setLast(quality)
     if (quality && !quality.ok) {
       setPending({ blob, filename: name, quality })

@@ -4,7 +4,7 @@
 // camelCase, campos que falten → null/[]) para que la UI no dependa de la
 // forma exacta.
 
-import { httpFetch, raiseForStatus, request } from "@/api/http"
+import { httpFetch, raiseForStatus, request, sseUrl } from "@/api/http"
 import { isRecord, type AnyRecord } from "@/api/_helpers"
 import { remotePath } from "@/lib/remoteNode"
 import type {
@@ -425,6 +425,9 @@ export const wakewordApi = {
       if (!res.ok) await raiseForStatus(res)
       return res.blob()
     },
+    /** SSE de la prueba en directo: la placa escucha y oCabra pasa su audio por el modelo. */
+    listenUrl: (id: string, jobId: string, seconds = 120) =>
+      sseUrl(`${BASE_PATH}/devices/${enc(id)}/listen?job_id=${enc(jobId)}&seconds=${seconds}`),
     /** Imagen de fábrica del firmware y dónde va la partición NVS. */
     firmware: async (board: string): Promise<{ image: Uint8Array; nvsOffset: number; version: string }> => {
       const res = await httpFetch(`${BASE_PATH}/devices/firmware/${enc(board)}`)

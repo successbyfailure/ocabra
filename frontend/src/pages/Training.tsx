@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import * as Tabs from "@radix-ui/react-tabs"
-import { GraduationCap, RefreshCw } from "lucide-react"
+import { AudioLines, Brain, GraduationCap, RefreshCw } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import type { TrainingDataset, TrainingJob, TrainingOptions } from "@/types"
@@ -80,9 +80,15 @@ export function Training() {
     return () => window.clearInterval(timer)
   }, [wakewordBusy, refreshWakeword])
 
-  const tabs: [TrainingTab, string][] = [
-    ["jobs", `LoRA · Unsloth (${jobs.length})`],
-    ["wakeword", `Palabras de activación · microWakeWord${wakeword.loaded && !wakeword.zeroData ? ` (${wakeword.jobs.length})` : ""}`],
+  const tabs: { value: TrainingTab; label: string; sub: string; count: number | null; icon: typeof Brain }[] = [
+    { value: "jobs", label: "LoRA", sub: "Unsloth · ajustar un modelo de lenguaje", count: jobs.length, icon: Brain },
+    {
+      value: "wakeword",
+      label: "Palabras de activación",
+      sub: "microWakeWord · para ESPHome",
+      count: wakeword.loaded && !wakeword.zeroData ? wakeword.jobs.length : null,
+      icon: AudioLines,
+    },
   ]
 
   return (
@@ -110,10 +116,21 @@ export function Training() {
       {/* Los datasets son solo de los LoRA: van como subpestaña de «LoRA · Unsloth»
           (?tab=datasets sigue funcionando y abre esa subpestaña). */}
       <Tabs.Root value={url.tab === "datasets" ? "jobs" : url.tab} onValueChange={(v) => setUrl({ tab: v as TrainingTab })}>
-        <Tabs.List className="mb-3 flex gap-1 border-b border-border">
-          {tabs.map(([value, text]) => (
-            <Tabs.Trigger key={value} value={value} className="border-b-2 border-transparent px-3 py-1.5 text-sm text-muted-foreground data-[state=active]:border-primary data-[state=active]:text-foreground">
-              {text}
+        <Tabs.List className="mb-4 flex flex-wrap gap-1 border-b border-border">
+          {tabs.map(({ value, label, sub, count, icon: Icon }) => (
+            <Tabs.Trigger
+              key={value}
+              value={value}
+              className="group -mb-px flex items-center gap-2.5 border-b-2 border-transparent px-4 py-2.5 text-left text-muted-foreground hover:text-foreground data-[state=active]:border-primary data-[state=active]:text-foreground"
+            >
+              <Icon size={20} className="shrink-0 group-data-[state=active]:text-primary" />
+              <span>
+                <span className="flex items-center gap-1.5 text-base font-semibold">
+                  {label}
+                  {count != null && <span className="rounded-full bg-muted px-1.5 text-xs font-medium text-muted-foreground">{count}</span>}
+                </span>
+                <span className="block text-xs font-normal text-muted-foreground">{sub}</span>
+              </span>
             </Tabs.Trigger>
           ))}
         </Tabs.List>
@@ -166,6 +183,8 @@ export function Training() {
             selected={url.job}
             compare={url.compare}
             wizard={url.wizard}
+            section={url.section}
+            onSection={(section) => setUrl({ section })}
             onSelect={(job) => setUrl({ job })}
             onCompare={(compare) => setUrl({ compare }, true)}
             onWizard={(wizard, job) => setUrl(job === undefined ? { wizard } : { wizard, job })}

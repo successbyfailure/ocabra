@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from "react"
 import { api } from "@/api/client"
-import { AudioLines, GitCompare, Plus } from "lucide-react"
+import { AudioLines, Cpu, GitCompare, Mic, Plus } from "lucide-react"
 import { EmptyState } from "@/components/common/EmptyState"
 import type { WakewordJob } from "@/types/wakeword"
 import { ComparePanel } from "../common/ComparePanel"
 import { overlaySeries } from "../common/CurveChart"
 import { EMPTY_FILTER, JobFilters, JobRow, filterJobs, type JobFilterState } from "../common/JobList"
 import { isActive } from "../common/StatusBadge"
-import { MAX_COMPARE, toggleCompare } from "../common/urlState"
+import { MAX_COMPARE, toggleCompare, type WakewordSection } from "../common/urlState"
+import { DevicesTab } from "./devices/DevicesTab"
+import { RecordingsTab } from "./RecordingsTab"
 import { WakewordJobDetail } from "./WakewordJobDetail"
 import { WIZARD_DRAFT_KEY, WakewordWizard, readWizardDraft } from "./WakewordWizard"
 import { ConfirmAction } from "../common/ConfirmAction"
@@ -41,6 +43,8 @@ export function WakewordTab({
   onSelect,
   onCompare,
   onWizard,
+  section = "words",
+  onSection = () => undefined,
 }: {
   jobs: WakewordJob[]
   zeroData: boolean
@@ -52,6 +56,9 @@ export function WakewordTab({
   onSelect: (id: string) => void
   onCompare: (ids: string[]) => void
   onWizard: (wizard: string | null, job?: string) => void
+  /** Apartado: las palabras, las placas o las grabaciones. */
+  section?: WakewordSection
+  onSection?: (section: WakewordSection) => void
 }) {
   const [filter, setFilter] = useState<JobFilterState>(EMPTY_FILTER)
   const [compareMode, setCompareMode] = useState(compare.length > 0)
@@ -105,13 +112,38 @@ export function WakewordTab({
   const compared = compare.map((id) => jobs.find((j) => j.id === id)).filter((j): j is WakewordJob => !!j)
   const label = (j: WakewordJob) => `«${j.wakeWord}»${j.name ? ` ${j.name}` : ""}`
 
+  const nav = <SectionNav section={section} onSection={onSection} devicesHint={jobs.some((j) => j.status === "completed")} />
+  if (section === "devices") {
+    return (
+      <div className="space-y-4">
+        {nav}
+        <DevicesTab jobs={jobs} />
+      </div>
+    )
+  }
+  if (section === "recordings") {
+    return (
+      <div className="space-y-4">
+        {nav}
+        <RecordingsTab />
+      </div>
+    )
+  }
+
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-muted-foreground">
-          Modelos microWakeWord para ESPHome: voces sintéticas, locutores clonados y tus grabaciones; el resultado se descarga
-          o se enlaza desde el YAML del dispositivo.
-        </p>
+    <div className="space-y-4">
+      {nav}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-3">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary"><AudioLines size={18} /></span>
+          <div>
+            <h2 className="text-base font-semibold leading-tight">Tus palabras de activación</h2>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              Modelos microWakeWord para ESPHome: voces sintéticas, locutores clonados y tus grabaciones; el resultado se descarga o se enlaza
+              desde el YAML del dispositivo.
+            </p>
+          </div>
+        </div>
         <div className="flex gap-2">
           {jobs.length > 1 && (
             <button
@@ -272,4 +304,38 @@ export function shownName(job: Pick<WakewordJob, "name" | "wakeWord">): string {
 function revealDetail(): void {
   if (typeof window === "undefined" || !window.matchMedia?.("(max-width: 1023px)").matches) return
   window.setTimeout(() => document.getElementById("ww-detail")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50)
+}
+
+const SECTIONS: { id: WakewordSection; label: string; hint: string; icon: typeof AudioLines }[] = [
+  { id: "words", label: "Palabras", hint: "Entrenar, ver resultados y descargar", icon: AudioLines },
+  { id: "devices", label: "Placas", hint: "Grabar y probar con una placa ESP", icon: Cpu },
+  { id: "recordings", label: "Grabaciones", hint: "Vuestras tomas y el ruido de casa", icon: Mic },
+]
+
+/** Los tres apartados de «Palabras de activación», grandes y con icono. */
+function SectionNav({ section, onSection, devicesHint }: { section: WakewordSection; onSection: (s: WakewordSection) => void; devicesHint: boolean }) {
+  return (
+    <nav className="grid gap-2 sm:grid-cols-3" aria-label="Apartados de palabras de activación">
+      {SECTIONS.map(({ id, label, hint, icon: Icon }) => {
+        const active = id === section
+        return (
+          <button
+            key={id}
+            type="button"
+            onClick={() => onSection(id)}
+            aria-current={active ? "page" : undefined}
+            className={`flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${active ? "border-primary bg-primary/10" : "border-border bg-card hover:bg-muted/50"}`}
+          >
+            <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${active ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>
+              <Icon size={18} />
+            </span>
+            <span className="min-w-0">
+              <span className="block font-semibold">{label}</span>
+              <span className="block truncate text-xs text-muted-foreground">{id === "devices" && devicesHint ? "Grabar, y probar tus palabras en directo" : hint}</span>
+            </span>
+          </button>
+        )
+      })}
+    </nav>
+  )
 }

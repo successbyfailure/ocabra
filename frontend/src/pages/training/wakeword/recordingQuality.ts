@@ -16,11 +16,15 @@ export interface TakeQuality {
 export const MIN_SECONDS = 0.6
 export const MAX_SECONDS = 15
 export const MIN_RMS = 0.015
+/** Placas: graban en crudo, sin la ganancia del navegador (la BOX-3 da ~−70 dBFS
+ *  en silencio y la voz a un metro queda muy por debajo de MIN_RMS). Es el audio
+ *  que oirá ``micro_wake_word``, así que no se amplifica: se exige menos. */
+export const DEVICE_MIN_RMS = 0.004
 export const MAX_CLIPPING = 0.002
 const WINDOW_S = 0.05
 
 /** Mide duración, volumen (RMS de la ventana más fuerte) y saturación de una toma mono. */
-export function assessTake(samples: Float32Array, sampleRate: number): TakeQuality {
+export function assessTake(samples: Float32Array, sampleRate: number, minRms = MIN_RMS): TakeQuality {
   const seconds = sampleRate > 0 ? samples.length / sampleRate : 0
   const win = Math.max(1, Math.round(sampleRate * WINDOW_S))
   let peakRms = 0
@@ -40,7 +44,7 @@ export function assessTake(samples: Float32Array, sampleRate: number): TakeQuali
   const issues: string[] = []
   if (seconds < MIN_SECONDS) issues.push("Demasiado corta: la grabación se cortó antes de tiempo.")
   if (seconds > MAX_SECONDS) issues.push("Demasiado larga: una toma es decir la palabra una vez.")
-  if (peakRms < MIN_RMS) issues.push("Casi no se oye: acércate un poco o habla más alto.")
+  if (peakRms < minRms) issues.push("Casi no se oye: acércate un poco o habla más alto.")
   if (clipping > MAX_CLIPPING) issues.push("Satura: el micrófono está demasiado cerca o muy alto.")
   return { ok: issues.length === 0, issues, seconds, peakRms, clipping }
 }

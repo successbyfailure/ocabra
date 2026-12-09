@@ -2,10 +2,27 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { DeviceRecorder, TAKE_MS, levelPercent } from "@/pages/training/wakeword/devices/DeviceRecorder"
 import { chipMatches } from "@/pages/training/wakeword/devices/flashBoard"
-import type { WakewordDevice } from "@/types/wakeword"
+import { DevicesTab, lastSeenText } from "@/pages/training/wakeword/devices/DevicesTab"
+import { chartPath } from "@/pages/training/wakeword/devices/LiveTest"
+import type { WakewordDevice, WakewordJob } from "@/types/wakeword"
 
-const { get, monitor, capture } = vi.hoisted(() => ({ get: vi.fn(), monitor: vi.fn(), capture: vi.fn() }))
-vi.mock("@/api/client", () => ({ api: { training: { wakeword: { devices: { get, monitor, capture } } } } }))
+const { get, monitor, capture, list, setsList } = vi.hoisted(() => ({
+  get: vi.fn(),
+  monitor: vi.fn(),
+  capture: vi.fn(),
+  list: vi.fn(),
+  setsList: vi.fn(),
+}))
+vi.mock("@/api/client", () => ({
+  api: {
+    training: {
+      wakeword: {
+        devices: { get, monitor, capture, list, listenUrl: () => "/sse" },
+        sampleSets: { list: setsList, create: vi.fn(), upload: vi.fn() },
+      },
+    },
+  },
+}))
 
 const box: WakewordDevice = {
   id: "d1",
@@ -64,5 +81,29 @@ describe("placas grabadoras", () => {
     expect(onRecorded.mock.calls[0][1]).toMatch(/^placa-\d+\.wav$/)
     unmount()
     expect(monitor).toHaveBeenLastCalledWith("d1", false)
+  })
+})
+
+describe("pestaña de placas", () => {
+  it("lista las placas con su estado y, con una elegida, la prueba en directo y el ruido", async () => {
+    list.mockResolvedValue([box, { ...box, id: "d2", name: "Atom", online: false, lastSeenAt: null }])
+    setsList.mockResolvedValue([])
+    get.mockResolvedValue(box)
+    monitor.mockResolvedValue(box)
+    const done = { id: "j1", status: "completed", wakeWord: "Oye Pepe", name: "Oye Pepe" } as unknown as WakewordJob
+    render(<DevicesTab jobs={[done]} />)
+    await waitFor(() => expect(screen.getByText("BOX-3 del salón")).toBeTruthy())
+    expect(screen.getByText("Conectada")).toBeTruthy()
+    expect(screen.getByText("Nunca se ha conectado")).toBeTruthy()
+    // Elige la conectada: aparecen la prueba en directo (con la palabra terminada) y el ruido
+    expect(screen.getByText(/Probar una palabra en directo/)).toBeTruthy()
+    expect(screen.getByRole("option", { name: "«Oye Pepe»" })).toBeTruthy()
+    expect(screen.getByText("Grabar el ruido de la casa")).toBeTruthy()
+  })
+
+  it("textos y gráfica", () => {
+    expect(lastSeenText({ ...box, online: false, lastSeenAt: null })).toBe("Nunca se ha conectado")
+    expect(chartPath([{ t: 10, p: 0 }, { t: 20, p: 1 }], 20)).toBe("M50.00,100.00 L100.00,0.00")
+    expect(chartPath([], 0)).toBe("")
   })
 })

@@ -8,8 +8,14 @@ export type TrainingTab = "jobs" | "datasets" | "wakeword"
 
 export const TABS: TrainingTab[] = ["jobs", "datasets", "wakeword"]
 
+/** Apartado dentro de «Palabras de activación». */
+export type WakewordSection = "words" | "devices" | "recordings"
+
+export const WAKEWORD_SECTIONS: WakewordSection[] = ["words", "devices", "recordings"]
+
 export interface TrainingUrlState {
   tab: TrainingTab
+  section: WakewordSection
   job: string | null
   compare: string[]
   /** Asistente de palabras de activación abierto: «new» o el id del trabajo que se mejora. */
@@ -21,8 +27,10 @@ export const MAX_COMPARE = 3
 export function readTrainingUrl(params: URLSearchParams): TrainingUrlState {
   const tab = params.get("tab")
   const compare = (params.get("compare") ?? "").split(",").map((s) => s.trim()).filter(Boolean)
+  const section = params.get("section")
   return {
     tab: TABS.includes(tab as TrainingTab) ? (tab as TrainingTab) : "jobs",
+    section: WAKEWORD_SECTIONS.includes(section as WakewordSection) ? (section as WakewordSection) : "words",
     job: params.get("job") || null,
     compare: [...new Set(compare)].slice(0, MAX_COMPARE),
     wizard: params.get("wizard") || null,
@@ -37,10 +45,12 @@ export function writeTrainingUrl(params: URLSearchParams, patch: Partial<Trainin
     if (!("job" in patch)) next.job = null
     if (!("compare" in patch)) next.compare = []
     if (!("wizard" in patch)) next.wizard = null
+    if (!("section" in patch)) next.section = "words"
   }
   const out = new URLSearchParams(params)
   const set = (key: string, value: string | null) => (value ? out.set(key, value) : out.delete(key))
   set("tab", next.tab === "jobs" ? null : next.tab)
+  set("section", next.section === "words" ? null : next.section)
   set("job", next.job)
   set("compare", next.compare.length ? next.compare.slice(0, MAX_COMPARE).join(",") : null)
   set("wizard", next.wizard)
