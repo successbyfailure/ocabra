@@ -865,7 +865,7 @@ Pendiente:
   expertos a RAM, así que el resultado práctico es bueno sin saber la
   arquitectura antes de descargar.
 
-## 🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.186.21, 2026-12-06/08)
+## 🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
 
 Hecho:
 - **Agentes:**
@@ -894,6 +894,15 @@ Hecho:
   - TTS y STT calentados al conectar.
   - Silencio recortado antes de Whisper.
   - TTS en una cola aparte.
+  - Sonidos de espera preparados de antemano.
+  - Los routers dentro de una respuesta realtime no vetan el worker de su
+    propia sesión (agente sobre router en voz).
+- **Caché de audio TTS** (`core/tts_cache.py`):
+  - `cache: true` en `/v1/audio/speech`.
+  - `tts_cache` en Realtime (frases cortas).
+  - Frases de espera compartidas entre sesiones.
+  - Memoria y disco (`./data/tts_cache`) con caducidad por último uso; en
+    `zero_data`, solo memoria.
 
 Pendiente (decisiones del usuario, «fase 3» de agentes):
 - Que los subagentes hereden los ajustes de la petición padre.
@@ -907,8 +916,13 @@ Pendiente (decisiones del usuario, «fase 3» de agentes):
 - Pasos de agentes en Realtime sin traza raíz.
 
 Pendiente en voz:
+- Topes en Realtime: salida por defecto (p. ej. 600 tokens) y tope de
+  razonamiento según el nivel. Con «high» y el tope fijo de 300, gemma4:26b
+  siguió razonando en el texto (22 min de audio). Propuesto, sin decidir.
 - Transcripción especulativa durante el silencio previo al commit.
 - Mezclar la música bajo las frases en vez de alternarlas.
+- Endpoint de «banco de frases» para que un dispositivo descargue y guarde
+  sus frases fijas (sugerido, sin pedir).
 
 ---
 

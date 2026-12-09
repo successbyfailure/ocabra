@@ -341,7 +341,7 @@ info "Creating data directories..."
 # belongs to root and the api cannot write there.
 dirs=(
     ./data/postgres_data ./data/openai_files ./data/image_outputs ./data/benchmarks ./data/ollama
-    ./data/training
+    ./data/training ./data/tts_cache
     ./caddy/caddy_data ./caddy/caddy_config
     "$AI_MODELS_ROOT/ocabra/models" "$AI_MODELS_ROOT/ocabra/hf_cache"
     "$AI_MODELS_ROOT/ollama/models" "$ACESTEP_ROOT/checkpoints"
