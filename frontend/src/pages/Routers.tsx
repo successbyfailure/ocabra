@@ -237,6 +237,23 @@ export function Routers() {
     void persistTargets(routerId, newTargets)
   }
 
+  // Targets that are neither a local profile nor offered by any online peer
+  // (a deleted model, or a node that is offline right now).
+  const unavailableTargets = (card: RouterCardData) =>
+    card.targets.filter((t) => !profilesById.has(t.profileId) && !t.remoteNodes)
+
+  const removeUnavailable = (routerId: string) => {
+    const card = cards.find((c) => c.router.profileId === routerId)
+    if (!card) return
+    const gone = new Set(unavailableTargets(card).map((t) => t.profileId))
+    const keep = card.targets.filter((t) => !gone.has(t.profileId)).map((t) => t.profileId)
+    if (keep.length === 0) {
+      toast.error("Ningún destino está disponible: añade uno antes de quitar estos.")
+      return
+    }
+    void persistTargets(routerId, keep)
+  }
+
   const addTarget = (routerId: string, targetId: string) => {
     if (!targetId) return
     const card = cards.find((c) => c.router.profileId === routerId)
@@ -441,6 +458,25 @@ export function Routers() {
                     base model <code>{card.router.baseModelId}</code>. Añade destinos
                     para que vuelva a actuar como router.
                   </span>
+                </div>
+              )}
+
+              {unavailableTargets(card).length > 0 && (
+                <div className="mb-2 flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-400">
+                  <AlertCircle size={14} />
+                  <span className="flex-1">
+                    {unavailableTargets(card).length === 1
+                      ? "1 destino ya no existe o su nodo no está en línea; el router lo salta."
+                      : `${unavailableTargets(card).length} destinos ya no existen o su nodo no está en línea; el router los salta.`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => removeUnavailable(card.router.profileId)}
+                    disabled={saving === card.router.profileId}
+                    className="rounded border border-amber-500/50 px-2 py-0.5 hover:bg-amber-500/20 disabled:opacity-40"
+                  >
+                    Quitarlos
+                  </button>
                 </div>
               )}
 

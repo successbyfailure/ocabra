@@ -451,3 +451,18 @@ async def test_a_proxied_router_request_is_recorded_as_its_target_and_router():
     # Served here: the local path's own attribution wins (nothing from here).
     info["decision"] = "local"
     assert _federated_router_attribution(request) == (None, None)
+
+
+async def test_router_keeps_targets_that_no_longer_exist_but_rejects_new_ones():
+    """2026-12-09: recomendado-sota had two deleted targets; every save
+    (removing one of them included) failed, so the list could not be edited."""
+    from ocabra.core.profile_registry import ProfileRegistry
+
+    reg = ProfileRegistry()
+    reg._profiles["gemma4:26b"] = SimpleNamespace()
+    current = ["gone-a", "gone-b", "gemma4:26b"]
+    # remove one stale target, reorder: fine
+    await reg._validate_router_targets("r", ["gemma4:26b", "gone-b"], existing=current)
+    # adding a target that does not exist is still rejected
+    with pytest.raises(ValueError, match="nuevo"):
+        await reg._validate_router_targets("r", ["gemma4:26b", "nuevo"], existing=current)

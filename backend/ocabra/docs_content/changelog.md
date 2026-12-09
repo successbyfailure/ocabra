@@ -36,6 +36,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
   comparte el modelo ya cargado cuando la carga en frío tendría que usar esa
   misma tarjeta.
 
+- **Routers con destinos borrados: ya se pueden editar.** Si un router tenía
+  dos o más destinos que ya no existían, cualquier cambio de su lista
+  (reordenar, añadir o quitar uno de ellos) daba error «Router target
+  profile(s) not found». Ahora los destinos que ya estaban se conservan
+  aunque no existan (el router los salta) y solo se exige que existan los que
+  añades.
+
 ## 0.191.0 — 2026-12-09
 
 - **Palabras de activación: reentrenar con vuestras grabaciones es mucho más

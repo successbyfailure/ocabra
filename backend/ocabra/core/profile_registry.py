@@ -324,7 +324,11 @@ class ProfileRegistry:
                     "Router profiles cannot configure load overrides, runtime policy, or default status."
                 )
             if "routing_targets" in patch:
-                await self._validate_router_targets(profile_id, patch["routing_targets"])
+                await self._validate_router_targets(
+                    profile_id,
+                    patch["routing_targets"],
+                    existing=list(db_profile.routing_targets or []),
+                )
         elif patch.get("routing_targets"):
             raise ValueError("Execution profiles cannot declare routing_targets.")
         elif patch.get("router_context"):
@@ -655,8 +659,18 @@ class ProfileRegistry:
         self,
         profile_id: str,
         routing_targets: list[str] | None,
+        *,
+        existing: list[str] | None = None,
     ) -> None:
-        """Validate a router's ordered destinations against the registry."""
+        """Validate a router's ordered destinations against the registry.
+
+        ``existing``: the router's current list. Targets already in it are not
+        required to exist any more (a model deleted later, a peer offline):
+        the resolver skips them as ``not_found``. Until 0.192 any save of a
+        router holding two such targets failed, removing one of them
+        included, so its list could no longer be edited (2026-12-09,
+        recomendado-sota). Only newly added targets must exist.
+        """
 
         if not isinstance(routing_targets, list) or not routing_targets:
             raise ValueError("Router profiles require at least one routing target.")
@@ -665,10 +679,13 @@ class ProfileRegistry:
         if profile_id in routing_targets:
             raise ValueError("A router cannot target itself.")
         lookup = self.remote_target_lookup
+        kept = set(existing or [])
         missing = [
             target
             for target in routing_targets
-            if target not in self._profiles and not (lookup is not None and lookup(target))
+            if target not in kept
+            and target not in self._profiles
+            and not (lookup is not None and lookup(target))
         ]
         if missing:
             raise ValueError("Router target profile(s) not found: " + ", ".join(missing))
