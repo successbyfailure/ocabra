@@ -137,6 +137,9 @@ services:
       - ./data/openai_files:/data/openai_files
       - ./data/image_outputs:/data/image_outputs
       - ./data/benchmarks:/data/benchmarks
+      # Caché de audio TTS (core/tts_cache.py): se limpia sola por caducidad;
+      # en modo zero_data la api la vacía y solo usa memoria.
+      - ./data/tts_cache:/data/tts_cache
       # Datasets y trabajos de entrenamiento (página Entrenamiento). docker-agent
       # monta la carpeta de cada trabajo en el contenedor de Unsloth que lo
       # entrena; encuentra la ruta del host mirando este montaje.
