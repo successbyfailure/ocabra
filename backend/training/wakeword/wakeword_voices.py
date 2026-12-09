@@ -473,6 +473,67 @@ def _safe_transcribe(api: Api, path: Path, language: str) -> str:
 # ── Muestras del usuario ─────────────────────────────────────────────────────
 
 
+#: Margen que se deja al recortar una toma propia: antes de la voz y después.
+TRIM_LEAD_S = 0.2
+TRIM_TAIL_S = 0.15
+#: Ventana de energía para encontrar la voz.
+TRIM_FRAME_S = 0.02
+
+
+def trim_span(samples: Any, rate: int) -> tuple[int, int]:
+    """Inicio y fin (muestras) de la voz en una toma, con margen.
+
+    microWakeWord aprende con la palabra al final del clip (se queda con el
+    final: ``truncation_strategy: truncate_start`` y el aumento pega el clip
+    al final de la ventana). Una toma del grabador con 1–2 s de silencio
+    detrás dejaba la palabra medio fuera (09/12). Umbral de energía relativo
+    al pico de la toma y al ruido de fondo, para que valga con el micrófono
+    del navegador y con el de una placa (que llega sin ganancia).
+    """
+    import numpy as np
+
+    data = np.asarray(samples, dtype=np.float64)
+    if data.size == 0:
+        return 0, 0
+    frame = max(1, int(rate * TRIM_FRAME_S))
+    count = data.size // frame
+    if count < 3:
+        return 0, data.size
+    rms = np.sqrt(np.mean(data[: count * frame].reshape(count, frame) ** 2, axis=1))
+    floor = float(np.percentile(rms, 10))
+    threshold = max(float(rms.max()) * 0.1, floor * 3.0)
+    voiced = np.nonzero(rms >= threshold)[0]
+    if voiced.size == 0:
+        return 0, data.size
+    start = max(0, int(voiced[0] * frame - TRIM_LEAD_S * rate))
+    end = min(data.size, int((voiced[-1] + 1) * frame + TRIM_TAIL_S * rate))
+    return start, end
+
+
+def trim_take_file(src: Path, dest: Path) -> None:
+    """Copia una toma propia (WAV 16 bits mono) recortando el silencio de los
+    extremos; si no se puede leer como tal, la copia tal cual."""
+    import wave
+
+    import numpy as np
+
+    try:
+        with wave.open(str(src), "rb") as handle:
+            if handle.getsampwidth() != 2 or handle.getnchannels() != 1:
+                raise ValueError("no es mono de 16 bits")
+            rate = handle.getframerate()
+            pcm = np.frombuffer(handle.readframes(handle.getnframes()), dtype=np.int16)
+    except (wave.Error, ValueError, OSError):
+        shutil.copy2(src, dest)
+        return
+    start, end = trim_span(pcm, rate)
+    with wave.open(str(dest), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes(pcm[start:end].tobytes())
+
+
 def place_user_samples(work: Path, holdout_share: float, seed: int = 11) -> dict[str, int]:
     """Las tomas del usuario (``samples/user/<set>/``) van a entrenamiento y
     una parte a la prueba: es la medida que de verdad importa (su voz, su
@@ -487,7 +548,7 @@ def place_user_samples(work: Path, holdout_share: float, seed: int = 11) -> dict
         dest = work / "samples" / split / f"usr-{src.parent.name[:8]}-{src.stem}_{i:04d}.wav"
         dest.parent.mkdir(parents=True, exist_ok=True)
         if not dest.exists():
-            shutil.copy2(src, dest)
+            trim_take_file(src, dest)
         counts["holdout" if split == "holdout" else "train"] += 1
     return counts
 

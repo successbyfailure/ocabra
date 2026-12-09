@@ -320,3 +320,42 @@ def test_stt_filter_reanudado_suma_las_cifras_de_antes(tmp_path):
     (folder / "piper_ok2.wav").write_bytes(b"RIFF")
     again = wv.stt_filter(FakeApi(), folder, ["oye cabra"], "es", ("piper_",), lambda *a, **k: None)
     assert again == {"piper": {"kept": 2, "rejected": 1}}
+
+
+def test_las_tomas_propias_se_recortan_al_final_de_la_voz(tmp_path):
+    """09/12: una toma de 2,5 s con la palabra al principio dejaba la palabra
+    fuera de la ventana que usa microWakeWord (el final del clip)."""
+    import wave
+
+    import numpy as np
+
+    rate = 16000
+    rng = np.random.default_rng(0)
+    silence = (rng.normal(0, 30, int(rate * 0.4))).astype(np.int16)  # ruido de fondo bajo
+    voice = (np.sin(np.arange(int(rate * 0.8)) / 8) * 3000).astype(np.int16)
+    tail = (rng.normal(0, 30, int(rate * 1.3))).astype(np.int16)
+    take = np.concatenate([silence, voice, tail])
+    folder = tmp_path / "samples" / "user" / "abcdef1234567890"
+    folder.mkdir(parents=True)
+    with wave.open(str(folder / "toma.wav"), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(take.tobytes())
+    wv.place_user_samples(tmp_path, 0.0)
+    (out,) = (tmp_path / "samples" / "seen").glob("usr-*.wav")
+    with wave.open(str(out)) as handle:
+        seconds = handle.getnframes() / rate
+    # voz (0,8 s) + márgenes (0,2 + 0,15), no los 2,5 s originales
+    assert 0.9 < seconds < 1.3
+
+
+def test_recorte_con_voz_muy_baja_de_una_placa():
+    import numpy as np
+
+    rate = 16000
+    floor = np.full(rate, 2.0)
+    voice = np.sin(np.arange(rate // 2) / 6) * 120  # unos −48 dBFS de pico
+    start, end = wv.trim_span(np.concatenate([floor, voice, floor]), rate)
+    assert start < rate and abs(start - (rate - 0.2 * rate)) < 400
+    assert end <= rate * 2.5 and end > rate * 1.5
