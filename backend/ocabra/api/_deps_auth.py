@@ -23,6 +23,26 @@ ROLE_HIERARCHY: dict[str, int] = {
 ALL_MODELS_ACCESS = "*"
 
 
+def effective_role(owner_role: str, max_role: str | None) -> str:
+    """Rol con el que actúa una clave: el de su dueño, rebajado a ``max_role``
+    si la clave tiene tope (nunca lo sube)."""
+    if max_role is None or max_role not in ROLE_HIERARCHY:
+        return owner_role
+    if ROLE_HIERARCHY.get(owner_role, -1) <= ROLE_HIERARCHY[max_role]:
+        return owner_role
+    return max_role
+
+
+def check_key_max_role(max_role: str | None, ceiling: str) -> None:
+    """400 si se pide para una clave un tope por encima de ``ceiling`` (el rol
+    del dueño, o el rol efectivo de la clave que la crea)."""
+    if max_role is not None and ROLE_HIERARCHY.get(max_role, 99) > ROLE_HIERARCHY.get(ceiling, -1):
+        raise HTTPException(
+            status_code=400,
+            detail=f"A key cannot have more permissions than '{ceiling}'",
+        )
+
+
 @dataclass
 class UserContext:
     """Resolved identity of the caller for the current request.
@@ -238,14 +258,15 @@ async def _resolve_api_key(raw_key: str, session) -> UserContext | None:
     )
     group_ids = [str(gid) for gid in group_result.scalars().all()]
 
-    accessible = await _fetch_accessible_models(user.role, group_ids, session)
+    role = effective_role(user.role, getattr(api_key, "max_role", None))
+    accessible = await _fetch_accessible_models(role, group_ids, session)
 
     key_group_id = str(api_key.group_id) if api_key.group_id is not None else None
 
     return UserContext(
         user_id=str(user.id),
         username=user.username,
-        role=user.role,
+        role=role,
         group_ids=group_ids,
         accessible_model_ids=accessible,
         is_anonymous=False,

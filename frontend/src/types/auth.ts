@@ -23,6 +23,8 @@ export interface ApiKey {
   groupId?: string | null;
   /** interactive (defecto) | background: cede el turno y no expulsa modelos. */
   requestClass?: ApiKeyRequestClass;
+  /** Tope de rol: la clave actúa con el menor entre este y el de su dueño (null = el del dueño). */
+  maxRole?: UserRole | null;
 }
 
 export type ApiKeyRequestClass = "interactive" | "background";

@@ -9,7 +9,7 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from ocabra.api._deps_auth import UserContext, require_role
+from ocabra.api._deps_auth import UserContext, check_key_max_role, require_role
 
 logger = structlog.get_logger(__name__)
 
@@ -37,6 +37,7 @@ MAX_KEY_CREATED_KEY_DAYS = 90
 #: Class of the requests a key makes (``core/background_requests.py``):
 #: ``background`` yields to interactive traffic and never evicts models.
 RequestClass = Literal["interactive", "background"]
+RoleName = Literal["user", "model_manager", "system_admin"]
 
 
 class CreateApiKeyRequest(BaseModel):
@@ -46,10 +47,15 @@ class CreateApiKeyRequest(BaseModel):
     # always inherit the owning user's groups.
     group_id: str | None = None
     request_class: RequestClass = "interactive"
+    # Tope de rol de la clave (null = el del dueño). Nunca por encima del de
+    # quien la crea.
+    max_role: RoleName | None = None
 
 
 class UpdateApiKeyRequest(BaseModel):
-    request_class: RequestClass
+    request_class: RequestClass | None = None
+    # Presente y null = quitar el tope (vuelve al rol del dueño).
+    max_role: RoleName | None = None
 
 
 # ── Helper ────────────────────────────────────────────────────────────────────
@@ -424,6 +430,7 @@ async def list_api_keys(
             "is_revoked": k.is_revoked,
             "created_at": k.created_at.isoformat(),
             "request_class": k.request_class,
+            "max_role": k.max_role,
         }
         for k in keys
     ]
@@ -449,15 +456,20 @@ async def create_api_key(
     returned.  It is not stored and cannot be recovered.
 
     Args:
-        body: ``{ name, expires_in_days, request_class }`` — ``expires_in_days=null``
-            means no expiry; ``request_class`` is ``interactive`` (default) or
-            ``background`` (yields to interactive traffic, never evicts models;
-            503 ``background_waiting`` + ``Retry-After`` when it has to wait).
+        body: ``{ name, expires_in_days, request_class, max_role }`` —
+            ``expires_in_days=null`` means no expiry; ``request_class`` is
+            ``interactive`` (default) or ``background`` (yields to interactive
+            traffic, never evicts models; 503 ``background_waiting`` +
+            ``Retry-After`` when it has to wait); ``max_role`` caps the key's
+            permissions (``user`` / ``model_manager`` / ``system_admin``; null =
+            the owner's role). A key created with another key never gets more
+            than the creating key's own role.
 
     Returns:
-        ``{ id, name, key_prefix, expires_at, key, group_id, request_class }``
+        ``{ id, name, key_prefix, expires_at, key, group_id, request_class, max_role }``
 
     Raises:
+        HTTP 400: If ``max_role`` is above the caller's role.
         HTTP 401: If the caller is not authenticated.
     """
     from ocabra.core.auth_manager import generate_api_key
@@ -468,8 +480,7 @@ async def create_api_key(
     # ones that expire: a leaked key must not leave permanent replacements
     # behind (SEG-19).
     if user.via_api_key and not (
-        body.expires_in_days is not None
-        and 0 < body.expires_in_days <= MAX_KEY_CREATED_KEY_DAYS
+        body.expires_in_days is not None and 0 < body.expires_in_days <= MAX_KEY_CREATED_KEY_DAYS
     ):
         raise HTTPException(
             status_code=403,
@@ -479,6 +490,13 @@ async def create_api_key(
                 "Keys without expiry need a signed-in session."
             ),
         )
+
+    check_key_max_role(body.max_role, user.role)
+    max_role = body.max_role
+    if user.via_api_key and max_role is None:
+        # user.role ya es el rol efectivo de la clave que crea: la nueva no
+        # puede saltarse su tope.
+        max_role = user.role
 
     now = datetime.now(UTC)
     expires_at = None
@@ -498,6 +516,7 @@ async def create_api_key(
             # the database only for compatibility with historical rows.
             group_id=None,
             request_class=body.request_class,
+            max_role=max_role,
         )
         session.add(api_key)
         await session.commit()
@@ -513,6 +532,7 @@ async def create_api_key(
         "key": raw_key,
         "group_id": str(api_key.group_id) if api_key.group_id else None,
         "request_class": api_key.request_class,
+        "max_role": api_key.max_role,
     }
 
 
@@ -564,7 +584,8 @@ async def update_api_key(
     body: UpdateApiKeyRequest,
     user: Annotated[UserContext, Depends(require_role("user"))],
 ) -> dict:
-    """Change the ``request_class`` of one of the caller's own API keys.
+    """Change the ``request_class`` or the role cap of one of the caller's own
+    API keys.
 
     A ``background`` key's requests yield to interactive traffic and never
     evict loaded models (they get 503 ``background_waiting`` with
@@ -573,12 +594,15 @@ async def update_api_key(
 
     Args:
         key_id: UUID of the API key.
-        body: ``{ request_class }`` — ``interactive`` or ``background``.
+        body: ``{ request_class?, max_role? }`` — ``request_class`` is
+            ``interactive`` or ``background``; ``max_role`` caps the key's role
+            (``null`` removes the cap). Omitted fields are left unchanged.
 
     Returns:
-        ``{ id, name, key_prefix, request_class }``
+        ``{ id, name, key_prefix, request_class, max_role }``
 
     Raises:
+        HTTP 400: If ``max_role`` is above the caller's role.
         HTTP 401: If the caller is not authenticated.
         HTTP 403: If called with an API key.
         HTTP 404: If the key does not exist or does not belong to the caller.
@@ -592,6 +616,7 @@ async def update_api_key(
     from ocabra.db.auth import ApiKey
 
     require_session(user)
+    check_key_max_role(body.max_role, user.role)
     try:
         parsed_key_id = uuid.UUID(key_id)
     except ValueError as exc:
@@ -605,13 +630,17 @@ async def update_api_key(
         ).scalar_one_or_none()
         if api_key is None:
             raise HTTPException(status_code=404, detail="Key not found")
-        api_key.request_class = body.request_class
+        if body.request_class is not None:
+            api_key.request_class = body.request_class
+        if "max_role" in body.model_fields_set:
+            api_key.max_role = body.max_role
         await session.commit()
         result = {
             "id": str(api_key.id),
             "name": api_key.name,
             "key_prefix": api_key.key_prefix,
             "request_class": api_key.request_class,
+            "max_role": api_key.max_role,
         }
 
     logger.info(

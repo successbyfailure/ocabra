@@ -395,7 +395,7 @@ async def list_user_api_keys(
 
     Returns:
         List of ``{ id, name, key_prefix, expires_at, last_used_at, is_revoked,
-        created_at, request_class }``
+        created_at, request_class, max_role }``
 
     Raises:
         HTTP 404: If the user does not exist.
@@ -430,6 +430,7 @@ async def list_user_api_keys(
             "is_revoked": k.is_revoked,
             "created_at": k.created_at.isoformat(),
             "request_class": k.request_class,
+            "max_role": k.max_role,
         }
         for k in keys
     ]
@@ -446,7 +447,7 @@ async def list_all_api_keys(
 
     Returns:
         List of ``{ id, name, key_prefix, expires_at, last_used_at, is_revoked,
-        created_at, user_id, username, request_class }``
+        created_at, user_id, username, request_class, max_role }``
     """
     from sqlalchemy import select
 
@@ -473,6 +474,7 @@ async def list_all_api_keys(
             "user_id": str(k.user_id),
             "username": username,
             "request_class": k.request_class,
+            "max_role": k.max_role,
         }
         for k, username in rows
     ]
@@ -578,7 +580,7 @@ async def update_user_api_key(
     body: UpdateUserApiKeyRequest,
     caller: Annotated[UserContext, Depends(require_role("system_admin"))],
 ) -> dict:
-    """Change the request class of a user's API key.
+    """Change the request class or the role cap of a user's API key.
 
     Requires: system_admin (with a session). A ``background`` key's requests
     yield to interactive traffic and never evict loaded models (503
@@ -587,20 +589,24 @@ async def update_user_api_key(
     Args:
         user_id: UUID of the key's owner.
         key_id: UUID of the API key.
-        body: ``{ request_class }`` — ``interactive`` or ``background``.
+        body: ``{ request_class?, max_role? }`` — ``request_class`` is
+            ``interactive`` or ``background``; ``max_role`` caps the key's role
+            below its owner's (``null`` removes the cap). Omitted fields are
+            left unchanged.
 
     Returns:
-        ``{ id, name, key_prefix, request_class }``
+        ``{ id, name, key_prefix, request_class, max_role }``
 
     Raises:
+        HTTP 400: If ``max_role`` is above the owner's role.
         HTTP 403: If called with an API key.
         HTTP 404: If the key does not exist or does not belong to the user.
     """
     from sqlalchemy import select
 
-    from ocabra.api._deps_auth import require_session
+    from ocabra.api._deps_auth import check_key_max_role, require_session
     from ocabra.database import AsyncSessionLocal
-    from ocabra.db.auth import ApiKey
+    from ocabra.db.auth import ApiKey, User
 
     require_session(caller)
     try:
@@ -617,13 +623,19 @@ async def update_user_api_key(
         ).scalar_one_or_none()
         if api_key is None:
             raise HTTPException(status_code=404, detail="Key not found")
-        api_key.request_class = body.request_class
+        if "max_role" in body.model_fields_set:
+            owner = await session.get(User, parsed_user_id)
+            check_key_max_role(body.max_role, owner.role if owner else "user")
+            api_key.max_role = body.max_role
+        if body.request_class is not None:
+            api_key.request_class = body.request_class
         await session.commit()
         result = {
             "id": str(api_key.id),
             "name": api_key.name,
             "key_prefix": api_key.key_prefix,
             "request_class": api_key.request_class,
+            "max_role": api_key.max_role,
         }
 
     logger.info(
@@ -631,6 +643,7 @@ async def update_user_api_key(
         target_user_id=user_id,
         key_id=key_id,
         request_class=body.request_class,
+        max_role=result["max_role"],
         by=caller.username,
     )
     return result
@@ -696,10 +709,14 @@ class CreateUserApiKeyRequest(BaseModel):
     group_id: str | None = None
     # «interactive» or «background» (core/background_requests.py).
     request_class: Literal["interactive", "background"] = "interactive"
+    # Tope de rol de la clave (null = el del usuario); nunca por encima de él.
+    max_role: Literal["user", "model_manager", "system_admin"] | None = None
 
 
 class UpdateUserApiKeyRequest(BaseModel):
-    request_class: Literal["interactive", "background"]
+    request_class: Literal["interactive", "background"] | None = None
+    # Presente y null = quitar el tope.
+    max_role: Literal["user", "model_manager", "system_admin"] | None = None
 
 
 @router.post("/users/{user_id}/keys", status_code=201)
@@ -714,21 +731,25 @@ async def create_user_api_key(
 
     Args:
         user_id: UUID of the target user.
-        body: { name, expires_in_days?, request_class? } — ``request_class`` is
-            ``interactive`` (default) or ``background``.
+        body: { name, expires_in_days?, request_class?, max_role? } —
+            ``request_class`` is ``interactive`` (default) or ``background``;
+            ``max_role`` caps the key's role below the user's (null = the
+            user's role).
 
     Returns:
-        { id, name, keyPrefix, key, expiresAt, createdAt, groupId, requestClass }
+        { id, name, keyPrefix, key, expiresAt, createdAt, groupId, requestClass,
+        maxRole }
         The raw key is shown only once.
 
     Raises:
+        HTTP 400: If ``max_role`` is above the user's role.
         HTTP 404: If the user does not exist.
     """
     import secrets
 
     from sqlalchemy import select
 
-    from ocabra.api._deps_auth import require_session
+    from ocabra.api._deps_auth import check_key_max_role, require_session
     from ocabra.core.auth_manager import hash_api_key
     from ocabra.database import AsyncSessionLocal
     from ocabra.db.auth import ApiKey, User
@@ -741,9 +762,12 @@ async def create_user_api_key(
         raise HTTPException(status_code=404, detail="User not found") from exc
 
     async with AsyncSessionLocal() as session:
-        user_check = await session.execute(select(User).where(User.id == parsed_id))
-        if user_check.scalar_one_or_none() is None:
+        target = (
+            await session.execute(select(User).where(User.id == parsed_id))
+        ).scalar_one_or_none()
+        if target is None:
             raise HTTPException(status_code=404, detail="User not found")
+        check_key_max_role(body.max_role, target.role)
 
         raw_key = f"sk-ocabra-{secrets.token_urlsafe(32)}"
         prefix = raw_key[:16]
@@ -763,6 +787,7 @@ async def create_user_api_key(
             expires_at=expires_at,
             group_id=None,
             request_class=body.request_class,
+            max_role=body.max_role,
         )
         session.add(api_key)
         await session.commit()
@@ -783,4 +808,5 @@ async def create_user_api_key(
         "createdAt": api_key.created_at.isoformat(),
         "groupId": str(api_key.group_id) if api_key.group_id else None,
         "requestClass": api_key.request_class,
+        "maxRole": api_key.max_role,
     }

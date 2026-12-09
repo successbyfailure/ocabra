@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { formatDate } from "@/lib/format"
+import { MaxRoleBadge } from "./MaxRolePicker"
 import type { AdminApiKey, AdminUser } from "@/types"
 
 function keyStatus(key: AdminApiKey): "active" | "revoked" | "expired" {
@@ -241,7 +242,10 @@ export function AdminApiKeysManager() {
                     />
                   </td>
                   <td className="px-3 py-2 font-medium">{key.username}</td>
-                  <td className="px-3 py-2">{key.name}</td>
+                  <td className="px-3 py-2">
+                    {key.name}
+                    <MaxRoleBadge value={key.maxRole} />
+                  </td>
                   <td className="px-3 py-2 font-mono text-xs text-muted-foreground">{key.keyPrefix}…</td>
                   <td className="px-3 py-2">
                     <StatusBadge status={keyStatus(key)} />

@@ -14,6 +14,7 @@ import type {
   Group,
   GroupMember,
   UpdateUserPayload,
+  UserRole,
 } from "@/types"
 
 export function toAuthUser(raw: unknown): AuthUser {
@@ -66,6 +67,11 @@ export function toGroup(raw: unknown): Group {
 }
 
 
+function toMaxRole(value: unknown): UserRole | null {
+  return value === "user" || value === "model_manager" || value === "system_admin" ? value : null;
+}
+
+
 export function toApiKey(raw: unknown): ApiKey {
   const d = isRecord(raw) ? raw : {};
   return {
@@ -77,6 +83,7 @@ export function toApiKey(raw: unknown): ApiKey {
     isRevoked: Boolean(d.is_revoked ?? d.isRevoked ?? false),
     createdAt: String(d.created_at ?? d.createdAt ?? ""),
     requestClass: (d.request_class ?? d.requestClass) === "background" ? "background" : "interactive",
+    maxRole: toMaxRole(d.max_role ?? d.maxRole),
   };
 }
 
@@ -122,6 +129,7 @@ export const authApiModule = {
       name: string,
       expiresInDays?: number | null,
       requestClass: ApiKeyRequestClass = "interactive",
+      maxRole: UserRole | null = null,
     ): Promise<ApiKey & { key: string }> => {
       const raw = await request<Record<string, unknown>>(
         "POST",
@@ -130,6 +138,7 @@ export const authApiModule = {
           name,
           expires_in_days: expiresInDays ?? null,
           request_class: requestClass,
+          max_role: maxRole,
         },
       );
       return { ...toApiKey(raw), key: String(raw.key ?? "") };
@@ -195,6 +204,7 @@ export const authApiModule = {
         expiresInDays?: number | null;
         groupId?: string | null;
         requestClass?: ApiKeyRequestClass;
+        maxRole?: UserRole | null;
       },
     ) =>
       request<{
@@ -210,7 +220,16 @@ export const authApiModule = {
         expires_in_days: payload.expiresInDays ?? null,
         group_id: payload.groupId ?? null,
         request_class: payload.requestClass ?? "interactive",
+        max_role: payload.maxRole ?? null,
       }),
+    /** Cambia el tope de rol de una clave de otro usuario (null = quitarlo). */
+    setKeyMaxRole: async (userId: string, keyId: string, maxRole: UserRole | null): Promise<void> => {
+      await request<unknown>(
+        "PATCH",
+        `/ocabra/users/${encodeURIComponent(userId)}/keys/${encodeURIComponent(keyId)}`,
+        { max_role: maxRole },
+      );
+    },
     // Admin "all keys" view + bulk reassignment.
     listAllKeys: async (): Promise<AdminApiKey[]> =>
       (await request<unknown[]>("GET", "/ocabra/api-keys")).map(toAdminApiKey),

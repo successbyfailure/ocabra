@@ -16,6 +16,20 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.197.0 — 2026-12-09
+
+- **Claves de API con menos permisos que su dueño.** Hasta ahora una clave
+  actuaba siempre con el rol completo de su usuario: una clave de un
+  administrador era una clave de administrador. Ahora, al crearla
+  (`POST /ocabra/auth/keys` o `POST /ocabra/users/{id}/keys`), puedes pasar
+  `max_role` (`user`, `model_manager` o `system_admin`): la clave actúa con el
+  menor entre ese rol y el de su dueño. También se cambia después con `PATCH`
+  sobre la clave (`max_role: null` quita el tope) y sale en los listados.
+  - Pedir un tope por encima del rol del dueño da **400**.
+  - Una clave creada con otra clave hereda como mucho el rol de la que la crea:
+    una clave con tope no puede fabricar otra sin él.
+  - Las claves que ya tenías no cambian (`max_role: null`).
+
 ## 0.196.0 — 2026-12-09
 
 ### Firmwares propios

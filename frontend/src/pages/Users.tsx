@@ -7,6 +7,7 @@ import { api } from "@/api/client"
 import { formatDate } from "@/lib/format"
 import type { AdminUser, ApiKey, ApiKeyRequestClass, UserRole } from "@/types"
 import { RequestClassPicker } from "@/components/auth/RequestClassPicker"
+import { MaxRoleBadge, MaxRolePicker, lowerRoles, maxRoleLabel } from "@/components/auth/MaxRolePicker"
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -441,6 +442,17 @@ function ApiKeysModal({ user, onClose }: ApiKeysModalProps) {
       .finally(() => setLoading(false))
   }, [user])
 
+  async function handleMaxRole(keyId: string, value: UserRole | null) {
+    if (!user) return
+    try {
+      await api.users.setKeyMaxRole(user.id, keyId, value)
+      setKeys((prev) => prev.map((k) => (k.id === keyId ? { ...k, maxRole: value } : k)))
+      toast.success(value ? `La key queda con permisos de ${maxRoleLabel(value)}.` : "La key vuelve a tener los permisos del usuario.")
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "No se pudo cambiar el tope.")
+    }
+  }
+
   async function handleRevoke(keyId: string) {
     if (!user) return
     if (!confirm("¿Revocar esta API key?")) return
@@ -482,13 +494,32 @@ function ApiKeysModal({ user, onClose }: ApiKeysModalProps) {
               {keys.map((k) => (
                 <div key={k.id} className={`flex items-start justify-between rounded-md border border-border p-3 text-sm gap-3 ${k.isRevoked ? "opacity-50" : ""}`}>
                   <div className="min-w-0">
-                    <p className="font-medium truncate">{k.name || "(sin nombre)"}</p>
+                    <p className="font-medium truncate">
+                      {k.name || "(sin nombre)"}
+                      <MaxRoleBadge value={k.maxRole} />
+                    </p>
                     <p className="text-xs text-muted-foreground font-mono">{k.keyPrefix}…</p>
                     <p className="text-xs text-muted-foreground">
                       Expira: {k.expiresAt ? formatDate(k.expiresAt) : "Nunca"} ·
                       Último uso: {k.lastUsedAt ? formatDate(k.lastUsedAt) : "Nunca"}
                     </p>
                     {k.isRevoked && <span className="text-xs text-destructive font-medium">Revocada</span>}
+                    {!k.isRevoked && user && lowerRoles(user.role).length > 0 && (
+                      <label className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                        Permisos
+                        <select
+                          aria-label={`Permisos de ${k.name}`}
+                          value={k.maxRole ?? ""}
+                          onChange={(e) => void handleMaxRole(k.id, (e.target.value || null) as UserRole | null)}
+                          className="rounded border border-input bg-background px-1.5 py-0.5 text-xs"
+                        >
+                          <option value="">Los del usuario</option>
+                          {[...lowerRoles(user.role)].reverse().map((r) => (
+                            <option key={r} value={r}>Solo {maxRoleLabel(r)}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
                   </div>
                   {!k.isRevoked && (
                     <button
@@ -524,13 +555,14 @@ function CreateKeyForUserModal({ user, onClose }: CreateKeyForUserModalProps) {
   const [name, setName] = useState("")
   const [expiresInDays, setExpiresInDays] = useState("")
   const [requestClass, setRequestClass] = useState<ApiKeyRequestClass>("interactive")
+  const [maxRole, setMaxRole] = useState<UserRole | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [createdKey, setCreatedKey] = useState<string | null>(null)
 
   useEffect(() => {
     if (!user) return
-    setName(""); setExpiresInDays(""); setRequestClass("interactive"); setErr(null); setCreatedKey(null)
+    setName(""); setExpiresInDays(""); setRequestClass("interactive"); setMaxRole(null); setErr(null); setCreatedKey(null)
   }, [user])
 
   async function handleSubmit(e: FormEvent) {
@@ -545,6 +577,7 @@ function CreateKeyForUserModal({ user, onClose }: CreateKeyForUserModalProps) {
         expiresInDays: expiresInDays ? Number(expiresInDays) : null,
         groupId: null,
         requestClass,
+        maxRole,
       })
       setCreatedKey(result.key)
     } catch (e) {
@@ -634,8 +667,9 @@ function CreateKeyForUserModal({ user, onClose }: CreateKeyForUserModalProps) {
                 />
               </div>
               <RequestClassPicker value={requestClass} onChange={setRequestClass} name="ck-request-class" />
+              {user && <MaxRolePicker owner={user.role} value={maxRole} onChange={setMaxRole} name="ck-max-role" />}
               <p className="text-xs text-muted-foreground">
-                La key heredará los grupos y permisos del usuario.
+                La key heredará los grupos del usuario y, como mucho, sus permisos.
               </p>
               {err && <p className="text-sm text-destructive">{err}</p>}
               <div className="flex justify-end gap-2 pt-2">

@@ -98,6 +98,10 @@ class ApiKey(Base):
         Text, nullable=False, default="interactive", server_default="interactive"
     )
 
+    # Tope de rol de la clave: la clave actúa con el menor entre este y el rol
+    # de su dueño. NULL = el rol del dueño (lo de siempre). Migración 0069.
+    max_role: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     user: Mapped[User] = relationship("User", back_populates="api_keys")
     group: Mapped[Group | None] = relationship("Group", foreign_keys=[group_id])
 
@@ -106,6 +110,10 @@ class ApiKey(Base):
         CheckConstraint(
             "request_class IN ('interactive', 'background')",
             name="ck_api_keys_request_class",
+        ),
+        CheckConstraint(
+            "max_role IS NULL OR max_role IN ('user', 'model_manager', 'system_admin')",
+            name="ck_api_keys_max_role",
         ),
     )
 

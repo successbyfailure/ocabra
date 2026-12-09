@@ -210,9 +210,9 @@ Formato de Ollama sobre cualquier backend de oCabra, no solo sobre el daemon Oll
 | GET | `/ocabra/auth/me` | Get current user | `user` |
 | PUT | `/ocabra/auth/password` | Change own password | `user` |
 | GET | `/ocabra/auth/keys` | List own API keys | `user` |
-| POST | `/ocabra/auth/keys` | Create API key | `user` |
+| POST | `/ocabra/auth/keys` | Create API key (`max_role` caps its permissions below the owner's; a key created with a key never exceeds the creating key's role) | `user` |
 | DELETE | `/ocabra/auth/keys/revoked` | Delete own revoked API keys | `user` |
-| PATCH | `/ocabra/auth/keys/{key_id}` | Change the request class (`interactive`/`background`) of an own API key (session only) | `user` |
+| PATCH | `/ocabra/auth/keys/{key_id}` | Change the request class (`interactive`/`background`) or the role cap (`max_role`, null = none) of an own API key (session only) | `user` |
 | DELETE | `/ocabra/auth/keys/{key_id}` | Revoke API key | `user` |
 | GET | `/ocabra/users` | List all users | `system_admin` |
 | POST | `/ocabra/users` | Create a new user | `system_admin` |
@@ -224,9 +224,9 @@ Formato de Ollama sobre cualquier backend de oCabra, no solo sobre el daemon Oll
 | GET | `/ocabra/api-keys` | List every API key across all users, with owner info | `system_admin` |
 | DELETE | `/ocabra/api-keys/revoked` | Permanently delete every revoked API key across all users | `system_admin` |
 | POST | `/ocabra/api-keys/reassign` | Reassign one or more API keys to a different owner (bulk action) | `system_admin` |
-| PATCH | `/ocabra/users/{user_id}/keys/{key_id}` | Change the request class (`interactive`/`background`) of a user's API key | `system_admin` |
+| PATCH | `/ocabra/users/{user_id}/keys/{key_id}` | Change the request class (`interactive`/`background`) or the role cap (`max_role`) of a user's API key | `system_admin` |
 | DELETE | `/ocabra/users/{user_id}/keys/{key_id}` | Revoke a specific API key belonging to a user | `system_admin` |
-| POST | `/ocabra/users/{user_id}/keys` | Create an API key for a specific user (admin only) | `system_admin` |
+| POST | `/ocabra/users/{user_id}/keys` | Create an API key for a specific user, optionally capped with `max_role` (admin only) | `system_admin` |
 | GET | `/ocabra/groups` | List all groups with member and model counts | `system_admin` |
 | POST | `/ocabra/groups` | Create a new group | `system_admin` |
 | PATCH | `/ocabra/groups/{group_id}` | Update a group's name or description | `system_admin` |
