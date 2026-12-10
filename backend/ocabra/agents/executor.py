@@ -57,6 +57,7 @@ from ocabra.agents.translation import (
     sanitize_openai_function_name,
     summarise_result,
 )
+from ocabra.agents.tree_budget import AgentTreeBudget
 from ocabra.api._deps_auth import UserContext
 from ocabra.config import settings
 
@@ -69,6 +70,7 @@ SUBAGENT_TOOL_PREFIX = "delegate_"
 SUBAGENT_SPAWN_TOOL_PREFIX = "spawn_"
 SUBAGENT_LIST_TOOL_NAME = "list_subagents"
 SUBAGENT_CHECK_TOOL_NAME = "check_subagent"
+SUBAGENT_COLLECT_TOOL_NAME = "collect_subagent"
 SUBAGENT_CANCEL_TOOL_NAME = "cancel_subagent"
 SUBAGENT_MAX_DEPTH = 8
 
@@ -111,6 +113,7 @@ class AgentExecutorResult:
     openai_response: dict[str, Any]
     hops_used: int
     tool_calls: list[ToolCallRecord] = field(default_factory=list)
+    stop_reason: str | None = None
 
 
 @dataclass
@@ -123,6 +126,7 @@ class ToolTarget:
         "subagent_spawn",
         "subagent_list",
         "subagent_check",
+        "subagent_collect",
         "subagent_cancel",
     ]
     public_name: str
@@ -402,16 +406,24 @@ def _build_subagent_spawn_tool(agent: AgentSpec, child_slug: str) -> dict[str, A
     }
 
 
-def _subagent_task_control_schema() -> dict[str, Any]:
+def _subagent_task_control_schema(*, allow_wait: bool = False) -> dict[str, Any]:
+    properties: dict[str, Any] = {
+        "task_id": {
+            "type": "string",
+            "pattern": "^agt_[0-9a-f]{32}$",
+            "description": "Opaque task id returned by a spawn_* tool.",
+        }
+    }
+    if allow_wait:
+        properties["wait_seconds"] = {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 600,
+            "description": "Maximum time to wait; the background task continues on timeout.",
+        }
     return {
         "type": "object",
-        "properties": {
-            "task_id": {
-                "type": "string",
-                "pattern": "^agt_[0-9a-f]{32}$",
-                "description": "Opaque task id returned by a spawn_* tool.",
-            }
-        },
+        "properties": properties,
         "required": ["task_id"],
         "additionalProperties": False,
     }
@@ -430,6 +442,12 @@ def _build_subagent_control_tool(name: str) -> dict[str, Any]:
             "when completed, its result. Do useful independent work before checking a running task."
         )
         schema = _subagent_task_control_schema()
+    elif name == SUBAGENT_COLLECT_TOOL_NAME:
+        description = (
+            "Wait for a spawned subagent and return its result. Use this when the next step "
+            "depends on the child: the parent releases its model while waiting."
+        )
+        schema = _subagent_task_control_schema(allow_wait=True)
     else:
         description = "Cancel a previously spawned subagent task owned by this user."
         schema = _subagent_task_control_schema()
@@ -441,6 +459,23 @@ def _build_subagent_control_tool(name: str) -> dict[str, Any]:
             "parameters": schema,
         },
     }
+
+
+def _allocate_tool_name(raw: str, identity: str, used: set[str]) -> str:
+    """Allocate one deterministic OpenAI-safe name without overwriting lookup entries."""
+    candidate = sanitize_openai_function_name(raw)
+    if candidate not in used:
+        used.add(candidate)
+        return candidate
+    suffix = uuid.uuid5(uuid.NAMESPACE_URL, f"ocabra-tool:{identity}").hex[:8]
+    candidate = f"{candidate[:55]}_{suffix}"
+    counter = 2
+    while candidate in used:
+        tail = f"_{suffix}_{counter}"
+        candidate = f"{sanitize_openai_function_name(raw)[: 64 - len(tail)]}{tail}"
+        counter += 1
+    used.add(candidate)
+    return candidate
 
 
 def _last_message_role(messages: list[dict[str, Any]]) -> str | None:
@@ -507,6 +542,7 @@ class _LoopSetup:
     base_model: str
     public_model: str
     max_tool_hops: int
+    tree_budget: AgentTreeBudget
     # Funciones del cliente: nombre con prefijo ``caller_`` → nombre original.
     caller_names: dict[str, str] = field(default_factory=dict)
     usage: dict[str, int] = field(default_factory=dict)
@@ -794,6 +830,56 @@ class AgentExecutor:
         """
         openai_tools: list[dict[str, Any]] = []
         lookup: dict[str, ToolTarget] = {}
+        used_names: set[str] = set()
+
+        # Synthetic tools reserve their familiar names first. MCP tools are
+        # then disambiguated if an alias/tool pair happens to produce the same
+        # public name; no lookup entry is silently overwritten.
+        for child_slug in agent.subagent_slugs:
+            schema = _build_subagent_tool(agent, child_slug)
+            name = _allocate_tool_name(
+                schema["function"]["name"], f"delegate:{child_slug}", used_names
+            )
+            schema["function"]["name"] = name
+            openai_tools.append(schema)
+            lookup[name] = ToolTarget(
+                kind="subagent",
+                public_name=name,
+                alias="agent",
+                tool_name=child_slug,
+                subagent_slug=child_slug,
+            )
+            spawn_schema = _build_subagent_spawn_tool(agent, child_slug)
+            spawn_name = _allocate_tool_name(
+                spawn_schema["function"]["name"], f"spawn:{child_slug}", used_names
+            )
+            spawn_schema["function"]["name"] = spawn_name
+            openai_tools.append(spawn_schema)
+            lookup[spawn_name] = ToolTarget(
+                kind="subagent_spawn",
+                public_name=spawn_name,
+                alias="agent",
+                tool_name=child_slug,
+                subagent_slug=child_slug,
+            )
+        if agent.subagent_slugs:
+            for name, kind in (
+                (SUBAGENT_LIST_TOOL_NAME, "subagent_list"),
+                (SUBAGENT_CHECK_TOOL_NAME, "subagent_check"),
+                (SUBAGENT_COLLECT_TOOL_NAME, "subagent_collect"),
+                (SUBAGENT_CANCEL_TOOL_NAME, "subagent_cancel"),
+            ):
+                schema = _build_subagent_control_tool(name)
+                allocated = _allocate_tool_name(name, f"control:{name}", used_names)
+                schema["function"]["name"] = allocated
+                openai_tools.append(schema)
+                lookup[allocated] = ToolTarget(
+                    kind=kind,
+                    public_name=allocated,
+                    alias="agent",
+                    tool_name=name,
+                )
+
         for binding in agent.bindings:
             try:
                 tools = await self._registry.get_tools(binding.server_alias)
@@ -813,7 +899,12 @@ class AgentExecutor:
                 if allowed is not None and tool.name not in allowed:
                     continue
                 schema = mcp_tool_to_openai(binding.server_alias, tool)
-                name = schema["function"]["name"]
+                name = _allocate_tool_name(
+                    schema["function"]["name"],
+                    f"mcp:{binding.server_id}:{binding.server_alias}:{tool.name}",
+                    used_names,
+                )
+                schema["function"]["name"] = name
                 openai_tools.append(schema)
                 lookup[name] = ToolTarget(
                     kind="mcp",
@@ -821,41 +912,6 @@ class AgentExecutor:
                     alias=binding.server_alias,
                     tool_name=tool.name,
                     mcp_tool=tool,
-                )
-        for child_slug in agent.subagent_slugs:
-            schema = _build_subagent_tool(agent, child_slug)
-            name = schema["function"]["name"]
-            openai_tools.append(schema)
-            lookup[name] = ToolTarget(
-                kind="subagent",
-                public_name=name,
-                alias="agent",
-                tool_name=child_slug,
-                subagent_slug=child_slug,
-            )
-            spawn_schema = _build_subagent_spawn_tool(agent, child_slug)
-            spawn_name = spawn_schema["function"]["name"]
-            openai_tools.append(spawn_schema)
-            lookup[spawn_name] = ToolTarget(
-                kind="subagent_spawn",
-                public_name=spawn_name,
-                alias="agent",
-                tool_name=child_slug,
-                subagent_slug=child_slug,
-            )
-        if agent.subagent_slugs:
-            for name, kind in (
-                (SUBAGENT_LIST_TOOL_NAME, "subagent_list"),
-                (SUBAGENT_CHECK_TOOL_NAME, "subagent_check"),
-                (SUBAGENT_CANCEL_TOOL_NAME, "subagent_cancel"),
-            ):
-                schema = _build_subagent_control_tool(name)
-                openai_tools.append(schema)
-                lookup[name] = ToolTarget(
-                    kind=kind,
-                    public_name=name,
-                    alias="agent",
-                    tool_name=name,
                 )
         return openai_tools, lookup
 
@@ -911,6 +967,8 @@ class AgentExecutor:
         per_request_headers: dict[str, str] | None,
         per_request_allowed_tools: list[str] | None,
         parent_reasoning: dict[str, Any],
+        tree_budget: AgentTreeBudget,
+        progress_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> str:
         """Run one child and reduce its answer to the bounded mailbox payload."""
         if self._subagent_runner is None:
@@ -923,7 +981,11 @@ class AgentExecutor:
             per_request_headers,
             per_request_allowed_tools,
             parent_reasoning=parent_reasoning,
+            tree_budget=tree_budget,
+            progress_sink=progress_sink,
         )
+        if result.stop_reason:
+            raise RuntimeError(result.stop_reason)
         child_message = _extract_message(result.openai_response) or {}
         child_content = child_message.get("content") or ""
         if isinstance(child_content, list):
@@ -972,6 +1034,8 @@ class AgentExecutor:
         agent_chain: tuple[uuid.UUID, ...],
         per_request_allowed_tools: list[str] | None,
         parent_reasoning: dict[str, Any] | None = None,
+        tree_budget: AgentTreeBudget | None = None,
+        subagent_event_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> tuple[dict[str, Any], ToolCallRecord]:
         """Execute one tool_call and return ``(message, record)``.
 
@@ -1009,7 +1073,7 @@ class AgentExecutor:
                 if target.kind == "mcp":
                     alias, mcp_tool_name, mcp_tool = target.alias, target.tool_name, target.mcp_tool
                     try:
-                        parsed_alias, parsed_name, args = parse_openai_tool_call(tool_call)
+                        _parsed_alias, _parsed_name, args = parse_openai_tool_call(tool_call)
                     except ValueError as exc:
                         duration_ms = int((time.monotonic() - t_start) * 1000)
                         err = MCPToolResult(
@@ -1151,8 +1215,6 @@ class AgentExecutor:
                         hop_index=hop_index,
                         result_summary=summary,
                     )
-                    rec.alias = parsed_alias
-                    rec.tool_name = parsed_name
                     return msg, rec
 
                 args_raw = (tool_call.get("function") or {}).get("arguments")
@@ -1163,8 +1225,10 @@ class AgentExecutor:
                 else:
                     args = {}
                 redacted = redact_args(args, list(self._redact_fields))
-                if target.kind in ("subagent_check", "subagent_cancel"):
-                    schema = _subagent_task_control_schema()
+                if target.kind in ("subagent_check", "subagent_cancel", "subagent_collect"):
+                    schema = _subagent_task_control_schema(
+                        allow_wait=target.kind == "subagent_collect"
+                    )
                 elif target.kind == "subagent_list":
                     schema = {"type": "object", "properties": {}, "additionalProperties": False}
                 else:
@@ -1208,13 +1272,20 @@ class AgentExecutor:
                         duration_ms=duration_ms,
                         hop_index=hop_index,
                     )
-                if target.kind in ("subagent_check", "subagent_cancel"):
+                if target.kind in ("subagent_check", "subagent_collect", "subagent_cancel"):
                     task_id = str(args["task_id"])
-                    entry = (
-                        self._subagent_tasks.cancel(owner=owner, task_id=task_id)
-                        if target.kind == "subagent_cancel"
-                        else self._subagent_tasks.get(owner=owner, task_id=task_id)
-                    )
+                    if target.kind == "subagent_cancel":
+                        entry = self._subagent_tasks.cancel(owner=owner, task_id=task_id)
+                    elif target.kind == "subagent_collect":
+                        entry = await self._subagent_tasks.wait(
+                            owner=owner,
+                            task_id=task_id,
+                            timeout_seconds=float(
+                                args.get("wait_seconds", self._subagent_timeout_s)
+                            ),
+                        )
+                    else:
+                        entry = self._subagent_tasks.get(owner=owner, task_id=task_id)
                     duration_ms = int((time.monotonic() - t_start) * 1000)
                     if entry is None:
                         return self._subagent_tool_result(
@@ -1244,6 +1315,21 @@ class AgentExecutor:
                     raise RuntimeError("subagent runner not configured")
                 if len(agent_chain) >= SUBAGENT_MAX_DEPTH:
                     raise RuntimeError("subagent_depth_limit")
+                if tree_budget is None:
+                    raise RuntimeError("subagent tree budget not configured")
+                if reason := tree_budget.claim_subagent():
+                    duration_ms = int((time.monotonic() - t_start) * 1000)
+                    return self._subagent_tool_result(
+                        tool_call_id=tool_call_id,
+                        payload=reason,
+                        is_error=True,
+                        vision_capable=vision_capable,
+                        tool_name=target.public_name,
+                        args_redacted=redacted,
+                        duration_ms=duration_ms,
+                        hop_index=hop_index,
+                        error=reason,
+                    )
 
                 if target.kind == "subagent_spawn":
                     # Background work must not append to the request trace after
@@ -1251,6 +1337,17 @@ class AgentExecutor:
                     # writes standalone hop/tool stats through trace=None.
                     background_context = contextvars.copy_context()
                     background_context.run(current_trace.set, None)
+
+                    entry_holder: dict[str, Any] = {}
+
+                    def report_progress(progress: dict[str, Any]) -> None:
+                        entry = entry_holder.get("entry")
+                        if entry is not None:
+                            self._subagent_tasks.progress(
+                                owner=owner,
+                                task_id=entry.id,
+                                progress=progress,
+                            )
 
                     async def run_background_child() -> str:
                         return await self._run_subagent_for_mailbox(
@@ -1261,6 +1358,8 @@ class AgentExecutor:
                             per_request_headers=per_request_headers,
                             per_request_allowed_tools=per_request_allowed_tools,
                             parent_reasoning=parent_reasoning or {},
+                            tree_budget=tree_budget,
+                            progress_sink=report_progress,
                         )
 
                     duration_ms = int((time.monotonic() - t_start) * 1000)
@@ -1271,7 +1370,9 @@ class AgentExecutor:
                             run=run_background_child,
                             timeout_seconds=self._subagent_timeout_s,
                             context=background_context,
+                            event_sink=subagent_event_sink,
                         )
+                        entry_holder["entry"] = entry
                     except RuntimeError as exc:
                         code = str(exc)
                         if code not in (
@@ -1312,6 +1413,7 @@ class AgentExecutor:
                             per_request_headers,
                             per_request_allowed_tools,
                             parent_reasoning=parent_reasoning or {},
+                            tree_budget=tree_budget,
                         ),
                         timeout=self._subagent_timeout_s,
                     )
@@ -1351,6 +1453,19 @@ class AgentExecutor:
                         result_summary="subagent_timeout",
                     )
                     return msg, rec
+                if result.stop_reason:
+                    duration_ms = int((time.monotonic() - t_start) * 1000)
+                    return self._subagent_tool_result(
+                        tool_call_id=tool_call_id,
+                        payload=result.stop_reason,
+                        is_error=True,
+                        vision_capable=vision_capable,
+                        tool_name=target.subagent_slug,
+                        args_redacted=redacted,
+                        duration_ms=duration_ms,
+                        hop_index=hop_index,
+                        error=result.stop_reason,
+                    )
                 child_message = _extract_message(result.openai_response) or {}
                 child_content = child_message.get("content") or ""
                 if isinstance(child_content, list):
@@ -1410,6 +1525,7 @@ class AgentExecutor:
         caller_tools: list[dict[str, Any]] | None,
         require_approval_override: str | None,
         agent_chain_prefix: tuple[uuid.UUID, ...] | None,
+        tree_budget: AgentTreeBudget | None,
     ) -> _LoopSetup:
         """Preparación común de ``run``/``run_stream`` antes del bucle de hops.
 
@@ -1476,6 +1592,7 @@ class AgentExecutor:
             base_model=agent.base_model_id or agent.profile_id or "",
             public_model=f"agent/{agent.slug}",
             max_tool_hops=agent.max_tool_hops,
+            tree_budget=tree_budget or AgentTreeBudget.from_settings(),
             caller_names=caller_names,
         )
 
@@ -1506,6 +1623,7 @@ class AgentExecutor:
         duration_ms = int((time.monotonic() - t_hop_start) * 1000)
         usage = (response or {}).get("usage") or {}
         _add_usage(setup.usage, usage)
+        setup.tree_budget.record_usage(usage)
         await write_hop(
             setup.trace,
             HopStat(
@@ -1562,11 +1680,11 @@ class AgentExecutor:
 
     @staticmethod
     def _delegates(setup: _LoopSetup, outcome: _HopOutcome) -> bool:
-        """The hop calls at least one subagent."""
+        """The hop waits for at least one subagent and must release its model."""
         for tc in outcome.tool_calls:
             name = (tc.get("function") or {}).get("name") if isinstance(tc, dict) else None
             target = setup.lookup.get(name or "")
-            if target is not None and target.kind == "subagent":
+            if target is not None and target.kind in ("subagent", "subagent_collect"):
                 return True
         return False
 
@@ -1581,6 +1699,7 @@ class AgentExecutor:
         user_ctx: UserContext,
         per_request_allowed_tools: list[str] | None,
         tool_timeout_seconds: float,
+        subagent_event_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> list[Awaitable[tuple[dict[str, Any], ToolCallRecord]]]:
         """Coroutines que ejecutan en paralelo los ``tool_calls`` de un hop."""
         sem = asyncio.Semaphore(self._max_concurrency)
@@ -1597,6 +1716,8 @@ class AgentExecutor:
                 agent_chain=setup.agent_chain,
                 per_request_allowed_tools=per_request_allowed_tools,
                 parent_reasoning=_reasoning_options(setup.merged_options),
+                tree_budget=setup.tree_budget,
+                subagent_event_sink=subagent_event_sink,
             )
             for tc in outcome.tool_calls
         ]
@@ -1620,6 +1741,31 @@ class AgentExecutor:
             out["usage"] = dict(setup.usage)
         return out
 
+    def _budget_result(
+        self,
+        setup: _LoopSetup,
+        response: dict[str, Any] | None,
+        *,
+        hops_used: int,
+        records: list[ToolCallRecord],
+        reason: str,
+    ) -> AgentExecutorResult:
+        message = {
+            "role": "assistant",
+            "content": f"Agent tree stopped because its shared budget was exhausted: {reason}.",
+        }
+        return AgentExecutorResult(
+            openai_response=self._final_response(
+                setup,
+                response or {},
+                message=message,
+                finish="agent_tree_budget",
+            ),
+            hops_used=hops_used,
+            tool_calls=records,
+            stop_reason=reason,
+        )
+
     # ── Public API: non-streaming ────────────────────────────
 
     async def run(
@@ -1634,6 +1780,8 @@ class AgentExecutor:
         caller_tools: list[dict[str, Any]] | None = None,
         require_approval_override: str | None = None,
         _agent_chain: tuple[uuid.UUID, ...] | None = None,
+        _tree_budget: AgentTreeBudget | None = None,
+        _progress_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgentExecutorResult:
         """Execute the tool-loop until either no tool_calls remain or hop cap."""
         setup = await self._prepare_loop(
@@ -1644,6 +1792,7 @@ class AgentExecutor:
             caller_tools=caller_tools,
             require_approval_override=require_approval_override,
             agent_chain_prefix=_agent_chain,
+            tree_budget=_tree_budget,
         )
         loop_messages = setup.loop_messages
         records: list[ToolCallRecord] = []
@@ -1654,6 +1803,14 @@ class AgentExecutor:
         # hops. See ProfileWorkerInvoker.acquire_run_lease.
         async with _run_lease(worker) as lease:
             for hop in range(agent.max_tool_hops + 1):
+                if reason := setup.tree_budget.claim_hop():
+                    return self._budget_result(
+                        setup,
+                        last_response,
+                        hops_used=hop,
+                        records=records,
+                        reason=reason,
+                    )
                 body = self._build_hop_body(setup, loop_messages)
                 t_hop_start = time.monotonic()
                 started = datetime.now(UTC)
@@ -1665,6 +1822,15 @@ class AgentExecutor:
                 outcome = await self._record_hop(
                     setup, response, started=started, t_hop_start=t_hop_start
                 )
+                if _progress_sink is not None:
+                    _progress_sink(
+                        {
+                            "phase": "hop_completed",
+                            "agent": agent.slug,
+                            "hop": hop,
+                            "budget": setup.tree_budget.snapshot(),
+                        }
+                    )
                 last_response = response
 
                 # Always append the assistant turn so subsequent hops see it.
@@ -1696,6 +1862,18 @@ class AgentExecutor:
                         tool_calls=records,
                     )
 
+                reason = setup.tree_budget.check() or setup.tree_budget.claim_tool_calls(
+                    len(outcome.tool_calls)
+                )
+                if reason:
+                    return self._budget_result(
+                        setup,
+                        response,
+                        hops_used=hop,
+                        records=records,
+                        reason=reason,
+                    )
+
                 # Execute tool_calls in parallel (auto mode).
                 tasks = self._build_tool_tasks(
                     setup,
@@ -1719,6 +1897,16 @@ class AgentExecutor:
                     loop_messages.append(tool_msg)
                     records.append(record)
                 await write_tools(setup.trace, _tool_stats(setup.agent_id, [r for _, r in results]))
+                if _progress_sink is not None:
+                    _progress_sink(
+                        {
+                            "phase": "tools_completed",
+                            "agent": agent.slug,
+                            "hop": hop,
+                            "count": len(results),
+                            "budget": setup.tree_budget.snapshot(),
+                        }
+                    )
 
         # Should not reach here — the loop returns inside the body.
         return AgentExecutorResult(
@@ -1743,6 +1931,7 @@ class AgentExecutor:
         emit_ocabra_events: bool = True,
         _agent_chain: tuple[uuid.UUID, ...] | None = None,
         progress_events: bool = False,
+        _tree_budget: AgentTreeBudget | None = None,
     ) -> AsyncIterator[bytes]:
         """Stream the tool-loop as OpenAI SSE chunks.
 
@@ -1774,6 +1963,7 @@ class AgentExecutor:
             caller_tools=caller_tools,
             require_approval_override=require_approval_override,
             agent_chain_prefix=_agent_chain,
+            tree_budget=_tree_budget,
         )
         loop_messages = setup.loop_messages
         request_id = f"chatcmpl-agent-{uuid.uuid4().hex[:24]}"
@@ -1793,6 +1983,19 @@ class AgentExecutor:
         def finish_chunk(reason: str) -> bytes:
             return chunk({}, reason, usage=dict(setup.usage) or None)
 
+        subagent_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+        def subagent_event_sink(event: dict[str, Any]) -> None:
+            subagent_events.put_nowait(dict(event))
+
+        def drain_subagent_events() -> list[bytes]:
+            frames: list[bytes] = []
+            while not subagent_events.empty():
+                payload = subagent_events.get_nowait()
+                event_name = str(payload.pop("event", "ocabra.subagent_status"))
+                frames.append(_sse_event(event_name, payload))
+            return frames
+
         role_sent = False
         # Hold the worker busy for the whole streaming run (LLM hops + tool
         # execution + keepalives) so the idle eviction watchdog cannot
@@ -1800,12 +2003,24 @@ class AgentExecutor:
         # ProfileWorkerInvoker.acquire_run_lease.
         async with _run_lease(worker) as lease:
             for hop in range(agent.max_tool_hops + 1):
+                if reason := setup.tree_budget.claim_hop():
+                    if emit_ocabra_events or progress_events:
+                        yield _sse_event(
+                            "ocabra.agent_budget_exhausted",
+                            {"reason": reason, "budget": setup.tree_budget.snapshot()},
+                        )
+                    yield finish_chunk("agent_tree_budget")
+                    yield b"data: [DONE]\n\n"
+                    return
                 body = self._build_hop_body(setup, loop_messages, stream=True)
                 t_hop_start = time.monotonic()
                 started = datetime.now(UTC)
                 streamed = ChatStreamAccumulator()
                 try:
                     async for raw in worker.forward_stream(body):
+                        if emit_ocabra_events or progress_events:
+                            for frame in drain_subagent_events():
+                                yield frame
                         for delta in streamed.feed(raw):
                             if not role_sent:
                                 delta = {"role": "assistant", **delta}
@@ -1841,6 +2056,9 @@ class AgentExecutor:
 
                 terminal = self._classify_terminal(setup, outcome, hop)
                 if terminal == "no_tools":
+                    if emit_ocabra_events or progress_events:
+                        for frame in drain_subagent_events():
+                            yield frame
                     yield finish_chunk(outcome.finish_reason or "stop")
                     yield b"data: [DONE]\n\n"
                     return
@@ -1868,6 +2086,19 @@ class AgentExecutor:
                         delta = {"role": "assistant", **delta}
                     yield chunk(delta)
                     yield finish_chunk("tool_calls")
+                    yield b"data: [DONE]\n\n"
+                    return
+
+                reason = setup.tree_budget.check() or setup.tree_budget.claim_tool_calls(
+                    len(outcome.tool_calls)
+                )
+                if reason:
+                    if emit_ocabra_events or progress_events:
+                        yield _sse_event(
+                            "ocabra.agent_budget_exhausted",
+                            {"reason": reason, "budget": setup.tree_budget.snapshot()},
+                        )
+                    yield finish_chunk("agent_tree_budget")
                     yield b"data: [DONE]\n\n"
                     return
 
@@ -1902,6 +2133,9 @@ class AgentExecutor:
                     user_ctx=user_ctx,
                     per_request_allowed_tools=per_request_allowed_tools,
                     tool_timeout_seconds=agent.tool_timeout_seconds,
+                    subagent_event_sink=(
+                        subagent_event_sink if emit_ocabra_events or progress_events else None
+                    ),
                 )
                 # Subagent calls and slow MCP tools can keep gather() blocked for
                 # tens of seconds while the SSE stream emits nothing, which makes
@@ -1920,6 +2154,9 @@ class AgentExecutor:
                             )
                         except TimeoutError:
                             yield b": keepalive\n\n"
+                        if emit_ocabra_events or progress_events:
+                            for frame in drain_subagent_events():
+                                yield frame
                 finally:
                     # The shield keeps the tools alive across keepalive ticks,
                     # but also after the client went away (BUG-39): cancel them
@@ -1958,6 +2195,9 @@ class AgentExecutor:
                             ],
                         },
                     )
+                if emit_ocabra_events or progress_events:
+                    for frame in drain_subagent_events():
+                        yield frame
                 await write_tools(setup.trace, _tool_stats(setup.agent_id, [r for _, r in results]))
 
         # If we exit the loop normally, the response is already terminated

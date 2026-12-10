@@ -1261,6 +1261,31 @@ class Settings(BaseSettings):
             "Seconds a finished non-blocking subagent result remains in the in-memory mailbox."
         ),
     )
+    agent_tree_max_hops: int = Field(
+        default=32,
+        ge=1,
+        description="Maximum total LLM hops across one root agent and all descendants.",
+    )
+    agent_tree_max_tool_calls: int = Field(
+        default=64,
+        ge=1,
+        description="Maximum total tool calls across one agent tree.",
+    )
+    agent_tree_max_subagents: int = Field(
+        default=16,
+        ge=1,
+        description="Maximum child-agent invocations across one agent tree.",
+    )
+    agent_tree_max_tokens: int = Field(
+        default=131072,
+        ge=0,
+        description="Maximum reported tokens across one agent tree; zero disables this cap.",
+    )
+    agent_tree_timeout_seconds: int = Field(
+        default=900,
+        ge=0,
+        description="Maximum wall-clock lifetime of one agent tree; zero disables this cap.",
+    )
     mcp_stdio_allowed: bool = Field(
         default=True,
         description=(

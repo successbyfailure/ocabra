@@ -881,8 +881,10 @@ Hecho:
   - Routers como modelo base.
   - El padre suelta su modelo mientras espera a un subagente.
   - Delegación no bloqueante: `spawn_<slug>`, buzón en memoria,
-    `list_subagents`, `check_subagent` y `cancel_subagent`, sin retirar
-    `delegate_<slug>`.
+    `list_subagents`, `check_subagent`, `collect_subagent` (libera el modelo
+    mientras espera) y `cancel_subagent`, sin retirar `delegate_<slug>`.
+  - Nombres de herramientas sin colisiones; presupuesto global de
+    hops/herramientas/hijos/tokens/tiempo; progreso del subagente por SSE.
 - **Realtime:**
   - `session.created` al momento; el audio se guarda mientras cargan los modelos.
   - `session.model_status`.
@@ -910,8 +912,6 @@ Hecho:
 Pendiente (decisiones del usuario, «fase 3» de agentes):
 - Que los subagentes hereden los ajustes de la petición padre.
 - Modo de traspaso de la conversación (*handoff*).
-- Progreso del subagente en vivo.
-- Presupuesto global de pasos del árbol.
 - Control de contexto: resultados de herramienta de hasta 256 KB.
 - Sesiones MCP persistentes.
 - Cabeceras `x-mcp-*` por petición.

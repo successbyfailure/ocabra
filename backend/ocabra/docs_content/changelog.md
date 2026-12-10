@@ -23,7 +23,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
   respuesta, y añade `spawn_<slug>`, que devuelve inmediatamente un
   `task_id`. El padre puede continuar con otros pasos, reencontrar sus encargos
   con `list_subagents` y consultar después `check_subagent`;
-  `cancel_subagent` detiene un encargo que ya no necesita.
+  `collect_subagent` espera el resultado liberando mientras tanto el modelo del
+  padre, y `cancel_subagent` detiene un encargo que ya no necesita.
+  - Los nombres de estas herramientas y los de MCP se desambiguan con un hash
+    estable si coinciden; ninguna herramienta puede ocultar otra en el
+    inventario.
+  - Todo el árbol comparte presupuesto de hops, herramientas, hijos, tokens y
+    tiempo. Al agotarlo termina con `finish_reason: "agent_tree_budget"`; en
+    streaming emite antes `ocabra.agent_budget_exhausted`.
+  - Con `X-Ocabra-Stream-Events` salen también
+    `ocabra.subagent_started`, `ocabra.subagent_progress`,
+    `ocabra.subagent_completed` y `ocabra.subagent_status`.
   - Los resultados viven únicamente en un buzón en memoria, caducan a los 15
     minutos por defecto y siguen disponibles en un turno HTTP posterior del
     mismo usuario.
@@ -33,6 +43,8 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
   - Hay topes configurables globales y por usuario. El timeout, el límite de
     profundidad, los permisos del hijo y el recorte de su respuesta siguen
     siendo los mismos que en la delegación bloqueante.
+  - La cancelación informa primero `cancelling`; solo pasa a `cancelled` cuando
+    el hijo ha terminado de cerrar sus recursos.
 
 ## 0.200.0 — 2026-12-10
 

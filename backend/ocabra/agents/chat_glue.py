@@ -15,7 +15,7 @@ Plan: docs/archive/agents-mcp-plan.md — Fase 2.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -31,6 +31,7 @@ from ocabra.agents.executor import (
     WorkerInvoker,
 )
 from ocabra.agents.resolver import AgentSpec, resolve_agent
+from ocabra.agents.tree_budget import AgentTreeBudget
 from ocabra.core.inference.admission import (
     fairness_kv_budget,
     fairness_slots,
@@ -321,6 +322,8 @@ def build_subagent_runner(
         per_request_allowed_tools: list[str] | None,
         *,
         parent_reasoning: dict[str, Any] | None = None,
+        tree_budget: AgentTreeBudget | None = None,
+        progress_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgentExecutorResult:
         del user_ctx  # the outer request user is the authority for resolution
         from ocabra.database import AsyncSessionLocal
@@ -368,6 +371,8 @@ def build_subagent_runner(
             per_request_allowed_tools=per_request_allowed_tools,
             require_approval_override=REQUIRE_APPROVAL_NEVER,
             _agent_chain=agent_chain,
+            _tree_budget=tree_budget,
+            _progress_sink=progress_sink,
         )
 
     return _run_subagent

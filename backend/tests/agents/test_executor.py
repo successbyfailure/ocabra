@@ -8,6 +8,7 @@ PostgreSQL backing store.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
 from typing import Any
@@ -23,6 +24,7 @@ from ocabra.agents.executor import (
 from ocabra.agents.mcp_client import MCPTool, MCPToolResult
 from ocabra.agents.resolver import AgentMCPBindingSpec, AgentSpec
 from ocabra.agents.subagent_tasks import SubagentTaskManager
+from ocabra.agents.tree_budget import AgentTreeBudget
 from ocabra.api._deps_auth import UserContext
 
 # ── Test doubles ─────────────────────────────────────────────
@@ -603,10 +605,11 @@ async def test_subagent_task_mailbox_isolated_by_user_and_cancel_propagates():
     assert manager.get(owner="user:b", task_id=entry.id) is None
     cancelled_entry = manager.cancel(owner="user:a", task_id=entry.id)
     assert cancelled_entry is not None
-    assert cancelled_entry.status == "cancelled"
+    assert cancelled_entry.status == "cancelling"
     assert entry.asyncio_task is not None
     await asyncio.gather(entry.asyncio_task, return_exceptions=True)
     assert cancelled.is_set()
+    assert entry.status == "cancelled"
 
 
 @pytest.mark.asyncio
@@ -653,6 +656,33 @@ async def test_subagent_task_manager_enforces_owner_limit_and_timeout():
     manager.cancel(owner="user:a", task_id=first.id)
     assert first.asyncio_task is not None
     await asyncio.gather(first.asyncio_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_subagent_event_sink_failure_never_breaks_background_task():
+    manager = SubagentTaskManager(
+        max_tasks=2,
+        max_tasks_per_owner=1,
+        result_ttl_seconds=60,
+    )
+
+    async def work() -> str:
+        return "done"
+
+    def broken_sink(_event):
+        raise RuntimeError("disconnected stream")
+
+    entry = manager.spawn(
+        owner="user:a",
+        agent_slug="child",
+        run=work,
+        timeout_seconds=30,
+        event_sink=broken_sink,
+    )
+    assert entry.asyncio_task is not None
+    await entry.asyncio_task
+    assert entry.status == "completed"
+    assert entry.result == "done"
 
 
 @pytest.mark.asyncio
@@ -714,8 +744,284 @@ async def test_subagent_async_inventory_keeps_blocking_delegate_available():
         "spawn_child-bot",
         "list_subagents",
         "check_subagent",
+        "collect_subagent",
         "cancel_subagent",
     }
+
+
+@pytest.mark.asyncio
+async def test_synthetic_tool_name_wins_mcp_collision_without_overwriting_target():
+    binding = AgentMCPBindingSpec(
+        server_id=uuid.uuid4(),
+        server_alias="list",
+        server_group_id=None,
+        allowed_tools=None,
+        server_allowed_tools=None,
+    )
+    agent = _agent(bindings=[binding], subagent_slugs=["child-bot"])
+    registry = FakeRegistry(
+        tools_by_alias={
+            "list": [MCPTool(name="subagents", description="MCP collision", input_schema={})]
+        }
+    )
+    executor = AgentExecutor(registry)
+
+    tools, lookup = await executor._load_tools(agent, None)  # noqa: SLF001
+    names = [tool["function"]["name"] for tool in tools]
+    assert len(names) == len(set(names))
+    assert lookup["list_subagents"].kind == "subagent_list"
+    mcp_targets = [target for target in lookup.values() if target.kind == "mcp"]
+    assert len(mcp_targets) == 1
+    assert mcp_targets[0].public_name.startswith("list_subagents_")
+    assert mcp_targets[0].tool_name == "subagents"
+
+
+@pytest.mark.asyncio
+async def test_collect_subagent_releases_parent_lease_until_child_finishes():
+    agent = _agent(subagent_slugs=["child-bot"])
+    user = _user()
+    manager = SubagentTaskManager(
+        max_tasks=4,
+        max_tasks_per_owner=2,
+        result_ttl_seconds=60,
+    )
+    lease_state = {"held": False}
+    root_acquired = asyncio.Event()
+    lease_released = asyncio.Event()
+    observed: list[bool] = []
+
+    async def child() -> str:
+        await root_acquired.wait()
+        await lease_released.wait()
+        observed.append(lease_state["held"])
+        return "collected result"
+
+    entry = manager.spawn(
+        owner=f"user:{user.user_id}",
+        agent_slug="child-bot",
+        run=child,
+        timeout_seconds=30,
+    )
+    call = {
+        "id": "collect1",
+        "type": "function",
+        "function": {
+            "name": "collect_subagent",
+            "arguments": json.dumps({"task_id": entry.id}),
+        },
+    }
+
+    class LeaseWorker(FakeWorker):
+        def acquire_run_lease(self):
+            @contextlib.asynccontextmanager
+            async def lease():
+                lease_state["held"] = True
+                root_acquired.set()
+                try:
+                    yield
+                finally:
+                    lease_state["held"] = False
+                    lease_released.set()
+
+            return lease()
+
+    worker = LeaseWorker(
+        [
+            _assistant_response(tool_calls=[call], finish="tool_calls"),
+            _assistant_response(content="integrated"),
+        ]
+    )
+    executor = AgentExecutor(FakeRegistry(), subagent_task_manager=manager)
+    await executor.run(agent, [{"role": "user", "content": "collect"}], {}, user, worker)
+
+    assert observed == [False]
+    payload = json.loads(worker.calls[1]["messages"][-1]["content"])
+    assert payload["status"] == "completed"
+    assert payload["result"] == "collected result"
+
+
+def _tree_budget(**overrides) -> AgentTreeBudget:
+    values = {
+        "max_hops": 32,
+        "max_tool_calls": 64,
+        "max_subagents": 16,
+        "max_tokens": 131072,
+        "timeout_seconds": 900,
+    }
+    values.update(overrides)
+    return AgentTreeBudget(**values)
+
+
+def test_tree_time_budget_is_shared_wall_clock_limit():
+    budget = _tree_budget(timeout_seconds=1)
+    budget.started_monotonic -= 2
+    assert budget.claim_hop() == "agent_tree_time_limit"
+    assert budget.hops == 0
+
+
+@pytest.mark.asyncio
+async def test_tree_hop_budget_stops_before_another_model_call():
+    binding = AgentMCPBindingSpec(
+        server_id=uuid.uuid4(),
+        server_alias="fs",
+        server_group_id=None,
+        allowed_tools=None,
+        server_allowed_tools=None,
+    )
+    agent = _agent(bindings=[binding], max_hops=4)
+    registry = FakeRegistry(
+        tools_by_alias={"fs": [MCPTool(name="read", description="", input_schema={})]}
+    )
+    call = {"id": "x", "function": {"name": "fs_read", "arguments": "{}"}}
+    worker = FakeWorker(
+        [
+            _assistant_response(tool_calls=[call], finish="tool_calls"),
+            _assistant_response(content="must not run"),
+        ]
+    )
+    result = await AgentExecutor(registry).run(
+        agent,
+        [{"role": "user", "content": "x"}],
+        {},
+        _user(),
+        worker,
+        _tree_budget=_tree_budget(max_hops=1),
+    )
+    assert result.stop_reason == "agent_tree_hop_limit"
+    assert result.openai_response["choices"][0]["finish_reason"] == "agent_tree_budget"
+    assert len(worker.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_tree_tool_and_token_budgets_stop_before_dispatch():
+    binding = AgentMCPBindingSpec(
+        server_id=uuid.uuid4(),
+        server_alias="fs",
+        server_group_id=None,
+        allowed_tools=None,
+        server_allowed_tools=None,
+    )
+    agent = _agent(bindings=[binding])
+    tools = [
+        MCPTool(name="one", description="", input_schema={}),
+        MCPTool(name="two", description="", input_schema={}),
+    ]
+    calls = [
+        {"id": name, "function": {"name": f"fs_{name}", "arguments": "{}"}}
+        for name in ("one", "two")
+    ]
+    registry = FakeRegistry(tools_by_alias={"fs": tools})
+    worker = FakeWorker([_assistant_response(tool_calls=calls, finish="tool_calls")])
+    result = await AgentExecutor(registry).run(
+        agent,
+        [{"role": "user", "content": "x"}],
+        {},
+        _user(),
+        worker,
+        _tree_budget=_tree_budget(max_tool_calls=1),
+    )
+    assert result.stop_reason == "agent_tree_tool_limit"
+    assert registry.call_log == []
+
+    token_registry = FakeRegistry(tools_by_alias={"fs": tools})
+    token_worker = FakeWorker([_assistant_response(tool_calls=[calls[0]], finish="tool_calls")])
+    token_result = await AgentExecutor(token_registry).run(
+        agent,
+        [{"role": "user", "content": "x"}],
+        {},
+        _user(),
+        token_worker,
+        _tree_budget=_tree_budget(max_tokens=1),
+    )
+    assert token_result.stop_reason == "agent_tree_token_limit"
+    assert token_registry.call_log == []
+
+
+@pytest.mark.asyncio
+async def test_tree_subagent_budget_is_shared_by_parallel_delegations():
+    agent = _agent(subagent_slugs=["child-bot"])
+    calls = [
+        {
+            "id": f"child{i}",
+            "type": "function",
+            "function": {
+                "name": "delegate_child-bot",
+                "arguments": json.dumps({"task": f"work {i}"}),
+            },
+        }
+        for i in range(2)
+    ]
+    worker = FakeWorker(
+        [
+            _assistant_response(tool_calls=calls, finish="tool_calls"),
+            _assistant_response(content="parent done"),
+        ]
+    )
+    runner = AsyncMock(
+        return_value=AgentExecutorResult(
+            openai_response=_assistant_response(content="child done"), hops_used=0
+        )
+    )
+    result = await AgentExecutor(FakeRegistry(), subagent_runner=runner).run(
+        agent,
+        [{"role": "user", "content": "x"}],
+        {},
+        _user(),
+        worker,
+        _tree_budget=_tree_budget(max_subagents=1),
+    )
+    assert runner.await_count == 1
+    assert sum(record.error == "agent_tree_subagent_limit" for record in result.tool_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_spawn_stream_emits_subagent_lifecycle_and_progress_events():
+    agent = _agent(subagent_slugs=["child-bot"])
+    call = {
+        "id": "spawn1",
+        "type": "function",
+        "function": {"name": "spawn_child-bot", "arguments": '{"task":"work"}'},
+    }
+    worker = FakeWorker(
+        [
+            _assistant_response(tool_calls=[call], finish="tool_calls"),
+            _assistant_response(content="parent done"),
+        ]
+    )
+
+    async def runner(*_args, progress_sink=None, **_kwargs):
+        assert progress_sink is not None
+        progress_sink({"phase": "hop_completed", "hop": 0})
+        return AgentExecutorResult(
+            openai_response=_assistant_response(content="child done"), hops_used=0
+        )
+
+    manager = SubagentTaskManager(
+        max_tasks=4,
+        max_tasks_per_owner=2,
+        result_ttl_seconds=60,
+    )
+    executor = AgentExecutor(
+        FakeRegistry(),
+        subagent_runner=runner,
+        subagent_task_manager=manager,
+    )
+    chunks = [
+        chunk
+        async for chunk in executor.run_stream(
+            agent,
+            [{"role": "user", "content": "x"}],
+            {},
+            _user(),
+            worker,
+            emit_ocabra_events=True,
+        )
+    ]
+    stream = b"".join(chunks)
+    assert b"event: ocabra.subagent_started" in stream
+    assert b"event: ocabra.subagent_progress" in stream
+    assert b"event: ocabra.subagent_completed" in stream
+    await manager.close()
 
 
 @pytest.mark.asyncio

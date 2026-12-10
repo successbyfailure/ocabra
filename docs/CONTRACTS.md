@@ -430,11 +430,14 @@ Por cada hijo configurado, el ejecutor publica dos herramientas sintéticas:
   devuelve el control al padre hasta que termina o vence su timeout.
 - `spawn_<slug>` crea una tarea local y devuelve inmediatamente un `task_id`
   opaco. `list_subagents` enumera el buzón del usuario, `check_subagent`
-  devuelve el estado y, si está `completed`, el resultado; `cancel_subagent`
-  solicita la cancelación.
+  devuelve el estado y, si está `completed`, el resultado;
+  `collect_subagent` espera hasta `wait_seconds` y libera el lease del modelo
+  padre durante esa espera; `cancel_subagent` solicita la cancelación.
 
-Los estados son `queued`, `running`, `completed`, `failed`, `cancelled` y
-`timed_out`. El buzón es por proceso y solo memoria: no sobrevive a reinicios.
+Los estados son `queued`, `running`, `cancelling`, `completed`, `failed`,
+`cancelled` y `timed_out`. `cancelled` solo es terminal después de que la tarea
+ha desenrollado; hasta entonces se informa `cancelling`. El buzón es por
+proceso y solo memoria: no sobrevive a reinicios.
 Una tarea autenticada pertenece al `user_id`, por lo que se puede recoger en
 otra petición del mismo usuario pero no desde otro; una anónima queda limitada
 al `AgentExecutor` que la creó. Los resultados caducan, se recortan con
@@ -446,6 +449,26 @@ el middleware la haya volcado. Sus hops y herramientas se escriben como
 estadísticas independientes, igual que una sesión Realtime sin raíz. En
 `zero_data` el gestor sigue funcionando en memoria y la capa de estadísticas
 no persiste nada.
+
+Los nombres públicos se asignan en un único inventario. Las herramientas
+sintéticas conservan su nombre habitual y, si un MCP produciría el mismo (o
+dos nombres sanitizados/truncados coinciden), el posterior recibe un sufijo
+hash estable; nunca se sobrescribe el destino del primero.
+
+Cada ejecución raíz crea un `AgentTreeBudget` que comparten todos los hijos,
+también los lanzados con `spawn_<slug>`. Cuenta hops, tool calls, invocaciones
+de hijos, tokens reportados y tiempo de pared. Al agotar cualquier tope no se
+despacha el siguiente trabajo: la respuesta no streaming termina con
+`finish_reason=agent_tree_budget` y `stop_reason` interno; el stream emite
+`ocabra.agent_budget_exhausted` y termina con el mismo finish reason. Los
+límites son `agent_tree_max_hops`, `agent_tree_max_tool_calls`,
+`agent_tree_max_subagents`, `agent_tree_max_tokens` y
+`agent_tree_timeout_seconds`.
+
+Con eventos oCabra habilitados, una tarea asíncrona emite
+`ocabra.subagent_started`, `ocabra.subagent_progress` tras cada hop/lote de
+herramientas, `ocabra.subagent_completed` al terminar bien y
+`ocabra.subagent_status` para los demás cambios terminales o de cancelación.
 
 #### Estadísticas de agentes
 

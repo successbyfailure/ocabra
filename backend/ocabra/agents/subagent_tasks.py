@@ -15,11 +15,12 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 SubagentTaskStatus = Literal[
     "queued",
     "running",
+    "cancelling",
     "completed",
     "failed",
     "cancelled",
@@ -45,10 +46,12 @@ class SubagentTask:
     result: str | None = None
     error: str | None = None
     asyncio_task: asyncio.Task[None] | None = None
+    progress: dict[str, Any] | None = None
+    event_sink: Callable[[dict[str, Any]], None] | None = None
 
-    def public(self, *, include_result: bool = True) -> dict[str, str | None]:
+    def public(self, *, include_result: bool = True) -> dict[str, Any]:
         """Return the safe payload injected into the parent's tool context."""
-        payload: dict[str, str | None] = {
+        payload: dict[str, Any] = {
             "task_id": self.id,
             "status": self.status,
             "agent": self.agent_slug,
@@ -62,6 +65,8 @@ class SubagentTask:
             payload["result"] = self.result or ""
         if self.error is not None:
             payload["error"] = self.error
+        if self.progress is not None:
+            payload["progress"] = dict(self.progress)
         return payload
 
 
@@ -123,6 +128,7 @@ class SubagentTaskManager:
         run: Callable[[], Awaitable[str]],
         timeout_seconds: float,
         context: contextvars.Context | None = None,
+        event_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> SubagentTask:
         """Start *run* and return immediately with its mailbox entry."""
         self._cleanup_expired()
@@ -139,6 +145,7 @@ class SubagentTaskManager:
             agent_slug=agent_slug,
             created_at=datetime.now(UTC),
             created_monotonic=time.monotonic(),
+            event_sink=event_sink,
         )
         self._tasks[entry.id] = entry
         self._cleanup_expired()
@@ -147,7 +154,18 @@ class SubagentTaskManager:
             name=f"subagent:{agent_slug}:{entry.id}",
             context=context,
         )
+        entry.asyncio_task.add_done_callback(lambda task: self._finish_cancelled(entry, task))
         return entry
+
+    def _finish_cancelled(self, entry: SubagentTask, task: asyncio.Task[None]) -> None:
+        """Finish cancellation even when the coroutine never started running."""
+        if not task.cancelled() or entry.status == "cancelled":
+            return
+        entry.status = "cancelled"
+        entry.error = "subagent_cancelled"
+        entry.finished_at = datetime.now(UTC)
+        entry.finished_monotonic = time.monotonic()
+        self._emit(entry, "ocabra.subagent_status")
 
     async def _execute(
         self,
@@ -157,6 +175,7 @@ class SubagentTaskManager:
     ) -> None:
         entry.status = "running"
         entry.started_at = datetime.now(UTC)
+        self._emit(entry, "ocabra.subagent_started")
         try:
             entry.result = await asyncio.wait_for(run(), timeout=max(0.001, timeout_seconds))
         except TimeoutError:
@@ -173,6 +192,35 @@ class SubagentTaskManager:
         finally:
             entry.finished_at = datetime.now(UTC)
             entry.finished_monotonic = time.monotonic()
+            event_name = (
+                "ocabra.subagent_completed"
+                if entry.status == "completed"
+                else "ocabra.subagent_status"
+            )
+            self._emit(entry, event_name)
+
+    @staticmethod
+    def _emit(entry: SubagentTask, event_name: str) -> None:
+        if entry.event_sink is None:
+            return
+        try:
+            entry.event_sink({"event": event_name, **entry.public(include_result=False)})
+        except Exception:  # noqa: BLE001 - progress reporting never breaks the task
+            pass
+
+    def progress(
+        self,
+        *,
+        owner: str,
+        task_id: str,
+        progress: dict[str, Any],
+    ) -> None:
+        """Update one running task and notify its originating stream."""
+        entry = self._tasks.get(task_id)
+        if entry is None or entry.owner != owner or entry.status not in {"queued", "running"}:
+            return
+        entry.progress = dict(progress)
+        self._emit(entry, "ocabra.subagent_progress")
 
     def get(self, *, owner: str, task_id: str) -> SubagentTask | None:
         """Return an owner's task without revealing whether another owner has it."""
@@ -191,16 +239,37 @@ class SubagentTaskManager:
             reverse=True,
         )
 
+    async def wait(
+        self,
+        *,
+        owner: str,
+        task_id: str,
+        timeout_seconds: float,
+    ) -> SubagentTask | None:
+        """Wait for one task without cancelling it when this wait times out."""
+        entry = self.get(owner=owner, task_id=task_id)
+        if entry is None:
+            return None
+        task = entry.asyncio_task
+        if task is not None and not task.done():
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(task),
+                    timeout=max(0.0, timeout_seconds),
+                )
+            except TimeoutError:
+                pass
+        return self.get(owner=owner, task_id=task_id)
+
     def cancel(self, *, owner: str, task_id: str) -> SubagentTask | None:
         """Request cancellation and return the current mailbox entry."""
         entry = self.get(owner=owner, task_id=task_id)
         if entry is None:
             return None
         if entry.status not in _TERMINAL_STATUSES and entry.asyncio_task is not None:
-            entry.status = "cancelled"
-            entry.error = "subagent_cancelled"
-            entry.finished_at = datetime.now(UTC)
-            entry.finished_monotonic = time.monotonic()
+            entry.status = "cancelling"
+            entry.error = None
+            self._emit(entry, "ocabra.subagent_status")
             entry.asyncio_task.cancel()
         return entry
 
