@@ -16,6 +16,24 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.201.0 — 2026-12-10
+
+- **Un agente puede encargar trabajo a un subagente sin quedarse esperando.**
+  Cada subagente configurado conserva `delegate_<slug>`, que espera su
+  respuesta, y añade `spawn_<slug>`, que devuelve inmediatamente un
+  `task_id`. El padre puede continuar con otros pasos, reencontrar sus encargos
+  con `list_subagents` y consultar después `check_subagent`;
+  `cancel_subagent` detiene un encargo que ya no necesita.
+  - Los resultados viven únicamente en un buzón en memoria, caducan a los 15
+    minutos por defecto y siguen disponibles en un turno HTTP posterior del
+    mismo usuario.
+  - Los identificadores son opacos y un usuario no puede consultar ni cancelar
+    tareas de otro. Los clientes anónimos solo conservan el buzón durante una
+    ejecución raíz.
+  - Hay topes configurables globales y por usuario. El timeout, el límite de
+    profundidad, los permisos del hijo y el recorte de su respuesta siguen
+    siendo los mismos que en la delegación bloqueante.
+
 ## 0.200.0 — 2026-12-10
 
 - **Realtime: la regla de «sin música si la respuesta llega enseguida» usa lo

@@ -880,6 +880,9 @@ Hecho:
   - El grupo `all` da acceso a todos los agentes.
   - Routers como modelo base.
   - El padre suelta su modelo mientras espera a un subagente.
+  - Delegación no bloqueante: `spawn_<slug>`, buzón en memoria,
+    `list_subagents`, `check_subagent` y `cancel_subagent`, sin retirar
+    `delegate_<slug>`.
 - **Realtime:**
   - `session.created` al momento; el audio se guarda mientras cargan los modelos.
   - `session.model_status`.

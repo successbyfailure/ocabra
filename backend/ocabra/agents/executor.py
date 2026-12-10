@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import time
 import uuid
@@ -38,6 +39,7 @@ from fastapi import HTTPException
 from ocabra.agents.mcp_client import MCPTool, MCPToolResult
 from ocabra.agents.mcp_registry import MCPRegistry
 from ocabra.agents.resolver import AgentSpec
+from ocabra.agents.subagent_tasks import SubagentTaskManager, get_subagent_task_manager
 from ocabra.agents.trace import (
     AgentRunTrace,
     HopStat,
@@ -64,6 +66,10 @@ logger = structlog.get_logger(__name__)
 REQUIRE_APPROVAL_NEVER = "never"
 REQUIRE_APPROVAL_ALWAYS = "always"
 SUBAGENT_TOOL_PREFIX = "delegate_"
+SUBAGENT_SPAWN_TOOL_PREFIX = "spawn_"
+SUBAGENT_LIST_TOOL_NAME = "list_subagents"
+SUBAGENT_CHECK_TOOL_NAME = "check_subagent"
+SUBAGENT_CANCEL_TOOL_NAME = "cancel_subagent"
 SUBAGENT_MAX_DEPTH = 8
 
 # Interval between SSE keepalive comments emitted while a tool gather (which
@@ -111,7 +117,14 @@ class AgentExecutorResult:
 class ToolTarget:
     """Resolved execution target for one exposed tool."""
 
-    kind: Literal["mcp", "subagent"]
+    kind: Literal[
+        "mcp",
+        "subagent",
+        "subagent_spawn",
+        "subagent_list",
+        "subagent_check",
+        "subagent_cancel",
+    ]
     public_name: str
     alias: str
     tool_name: str
@@ -324,6 +337,16 @@ def _make_subagent_tool_name(slug: str) -> str:
     return f"{trimmed}_{suffix}"
 
 
+def _make_subagent_spawn_tool_name(slug: str) -> str:
+    """Return a stable OpenAI-safe name for non-blocking delegation."""
+    base = sanitize_openai_function_name(f"{SUBAGENT_SPAWN_TOOL_PREFIX}{slug}")
+    if "." not in slug:
+        return base
+    suffix = uuid.uuid5(uuid.NAMESPACE_URL, f"ocabra-subagent-spawn:{slug}").hex[:8]
+    trimmed = base[: max(1, 64 - 9)]
+    return f"{trimmed}_{suffix}"
+
+
 def _subagent_parameters_schema() -> dict[str, Any]:
     return {
         "type": "object",
@@ -355,6 +378,67 @@ def _build_subagent_tool(agent: AgentSpec, child_slug: str) -> dict[str, Any]:
             "name": _make_subagent_tool_name(child_slug),
             "description": description,
             "parameters": _subagent_parameters_schema(),
+        },
+    }
+
+
+def _build_subagent_spawn_tool(agent: AgentSpec, child_slug: str) -> dict[str, Any]:
+    """Expose a child as a background task that returns a mailbox id."""
+    child_name = agent.subagent_names.get(child_slug, child_slug)
+    child_desc = agent.subagent_descriptions.get(child_slug)
+    description = (
+        f"Start subagent '{child_name}' (agent/{child_slug}) without waiting. "
+        f"Returns a task_id; use {SUBAGENT_CHECK_TOOL_NAME} later to retrieve its result."
+    )
+    if child_desc:
+        description = f"{description} {child_desc}"
+    return {
+        "type": "function",
+        "function": {
+            "name": _make_subagent_spawn_tool_name(child_slug),
+            "description": description,
+            "parameters": _subagent_parameters_schema(),
+        },
+    }
+
+
+def _subagent_task_control_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            "task_id": {
+                "type": "string",
+                "pattern": "^agt_[0-9a-f]{32}$",
+                "description": "Opaque task id returned by a spawn_* tool.",
+            }
+        },
+        "required": ["task_id"],
+        "additionalProperties": False,
+    }
+
+
+def _build_subagent_control_tool(name: str) -> dict[str, Any]:
+    if name == SUBAGENT_LIST_TOOL_NAME:
+        description = (
+            "List this user's recent spawned subagent tasks and their status. "
+            f"Use {SUBAGENT_CHECK_TOOL_NAME} with a task_id to retrieve one result."
+        )
+        schema = {"type": "object", "properties": {}, "additionalProperties": False}
+    elif name == SUBAGENT_CHECK_TOOL_NAME:
+        description = (
+            "Check a previously spawned subagent task. Returns immediately with its status and, "
+            "when completed, its result. Do useful independent work before checking a running task."
+        )
+        schema = _subagent_task_control_schema()
+    else:
+        description = "Cancel a previously spawned subagent task owned by this user."
+        schema = _subagent_task_control_schema()
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": schema,
         },
     }
 
@@ -666,6 +750,7 @@ class AgentExecutor:
         redact_fields: list[str] | tuple[str, ...] = DEFAULT_REDACT_FIELDS,
         subagent_timeout_seconds: float | None = None,
         subagent_result_max_bytes: int | None = None,
+        subagent_task_manager: SubagentTaskManager | None = None,
     ) -> None:
         self._registry = registry
         self._subagent_runner = subagent_runner
@@ -689,6 +774,10 @@ class AgentExecutor:
             if subagent_result_max_bytes is not None
             else settings.agent_subagent_result_max_bytes
         )
+        self._subagent_tasks = subagent_task_manager or get_subagent_task_manager()
+        # Anonymous callers may use tasks during one root run, but must never
+        # share a mailbox merely because all of them have ``user_id=None``.
+        self._anonymous_task_owner = f"anonymous:{uuid.uuid4().hex}"
 
     # ── Tool inventory + allowlist ───────────────────────────
 
@@ -744,6 +833,30 @@ class AgentExecutor:
                 tool_name=child_slug,
                 subagent_slug=child_slug,
             )
+            spawn_schema = _build_subagent_spawn_tool(agent, child_slug)
+            spawn_name = spawn_schema["function"]["name"]
+            openai_tools.append(spawn_schema)
+            lookup[spawn_name] = ToolTarget(
+                kind="subagent_spawn",
+                public_name=spawn_name,
+                alias="agent",
+                tool_name=child_slug,
+                subagent_slug=child_slug,
+            )
+        if agent.subagent_slugs:
+            for name, kind in (
+                (SUBAGENT_LIST_TOOL_NAME, "subagent_list"),
+                (SUBAGENT_CHECK_TOOL_NAME, "subagent_check"),
+                (SUBAGENT_CANCEL_TOOL_NAME, "subagent_cancel"),
+            ):
+                schema = _build_subagent_control_tool(name)
+                openai_tools.append(schema)
+                lookup[name] = ToolTarget(
+                    kind=kind,
+                    public_name=name,
+                    alias="agent",
+                    tool_name=name,
+                )
         return openai_tools, lookup
 
     @staticmethod
@@ -782,6 +895,68 @@ class AgentExecutor:
         return merged
 
     # ── Single tool invocation ───────────────────────────────
+
+    def _subagent_task_owner(self, user_ctx: UserContext) -> str:
+        if user_ctx.user_id:
+            return f"user:{user_ctx.user_id}"
+        return self._anonymous_task_owner
+
+    async def _run_subagent_for_mailbox(
+        self,
+        *,
+        child_slug: str,
+        args: dict[str, Any],
+        user_ctx: UserContext,
+        agent_chain: tuple[uuid.UUID, ...],
+        per_request_headers: dict[str, str] | None,
+        per_request_allowed_tools: list[str] | None,
+        parent_reasoning: dict[str, Any],
+    ) -> str:
+        """Run one child and reduce its answer to the bounded mailbox payload."""
+        if self._subagent_runner is None:
+            raise RuntimeError("subagent runner not configured")
+        result = await self._subagent_runner(
+            child_slug,
+            args,
+            user_ctx,
+            agent_chain,
+            per_request_headers,
+            per_request_allowed_tools,
+            parent_reasoning=parent_reasoning,
+        )
+        child_message = _extract_message(result.openai_response) or {}
+        child_content = child_message.get("content") or ""
+        if isinstance(child_content, list):
+            child_content = json.dumps(child_content, ensure_ascii=False)
+        return _trim_subagent_output(str(child_content), self._subagent_result_max_bytes)
+
+    @staticmethod
+    def _subagent_tool_result(
+        *,
+        tool_call_id: str,
+        payload: str,
+        is_error: bool,
+        vision_capable: bool,
+        tool_name: str,
+        args_redacted: dict[str, Any],
+        duration_ms: int,
+        hop_index: int,
+        status: str | None = None,
+        error: str | None = None,
+    ) -> tuple[dict[str, Any], ToolCallRecord]:
+        result = MCPToolResult(content=[{"type": "text", "text": payload}], is_error=is_error)
+        message = mcp_result_to_openai_message(tool_call_id, result, vision_capable=vision_capable)
+        record = ToolCallRecord(
+            alias="agent",
+            tool_name=tool_name,
+            args_redacted=args_redacted,
+            duration_ms=duration_ms,
+            status=status or ("mcp_error" if is_error else "ok"),
+            error=error,
+            hop_index=hop_index,
+            result_summary=payload[:512],
+        )
+        return message, record
 
     async def _invoke_tool(
         self,
@@ -988,7 +1163,13 @@ class AgentExecutor:
                 else:
                     args = {}
                 redacted = redact_args(args, list(self._redact_fields))
-                schema_err = _validate_args(_subagent_parameters_schema(), args)
+                if target.kind in ("subagent_check", "subagent_cancel"):
+                    schema = _subagent_task_control_schema()
+                elif target.kind == "subagent_list":
+                    schema = {"type": "object", "properties": {}, "additionalProperties": False}
+                else:
+                    schema = _subagent_parameters_schema()
+                schema_err = _validate_args(schema, args)
                 if schema_err is not None:
                     duration_ms = int((time.monotonic() - t_start) * 1000)
                     err = MCPToolResult(
@@ -999,7 +1180,7 @@ class AgentExecutor:
                     )
                     rec = ToolCallRecord(
                         alias="agent",
-                        tool_name=target.subagent_slug or "",
+                        tool_name=target.subagent_slug or target.tool_name,
                         args_redacted=redacted,
                         duration_ms=duration_ms,
                         status="schema_error",
@@ -1008,10 +1189,119 @@ class AgentExecutor:
                         result_summary=schema_err,
                     )
                     return msg, rec
+
+                owner = self._subagent_task_owner(user_ctx)
+                if target.kind == "subagent_list":
+                    entries = self._subagent_tasks.list(owner=owner)
+                    duration_ms = int((time.monotonic() - t_start) * 1000)
+                    payload = json.dumps(
+                        {"tasks": [entry.public(include_result=False) for entry in entries]},
+                        ensure_ascii=False,
+                    )
+                    return self._subagent_tool_result(
+                        tool_call_id=tool_call_id,
+                        payload=payload,
+                        is_error=False,
+                        vision_capable=vision_capable,
+                        tool_name=target.tool_name,
+                        args_redacted=redacted,
+                        duration_ms=duration_ms,
+                        hop_index=hop_index,
+                    )
+                if target.kind in ("subagent_check", "subagent_cancel"):
+                    task_id = str(args["task_id"])
+                    entry = (
+                        self._subagent_tasks.cancel(owner=owner, task_id=task_id)
+                        if target.kind == "subagent_cancel"
+                        else self._subagent_tasks.get(owner=owner, task_id=task_id)
+                    )
+                    duration_ms = int((time.monotonic() - t_start) * 1000)
+                    if entry is None:
+                        return self._subagent_tool_result(
+                            tool_call_id=tool_call_id,
+                            payload="subagent_task_not_found",
+                            is_error=True,
+                            vision_capable=vision_capable,
+                            tool_name=target.tool_name,
+                            args_redacted=redacted,
+                            duration_ms=duration_ms,
+                            hop_index=hop_index,
+                            error="subagent_task_not_found",
+                        )
+                    payload = json.dumps(entry.public(), ensure_ascii=False)
+                    return self._subagent_tool_result(
+                        tool_call_id=tool_call_id,
+                        payload=payload,
+                        is_error=False,
+                        vision_capable=vision_capable,
+                        tool_name=target.tool_name,
+                        args_redacted=redacted,
+                        duration_ms=duration_ms,
+                        hop_index=hop_index,
+                    )
+
                 if self._subagent_runner is None or not target.subagent_slug:
                     raise RuntimeError("subagent runner not configured")
                 if len(agent_chain) >= SUBAGENT_MAX_DEPTH:
                     raise RuntimeError("subagent_depth_limit")
+
+                if target.kind == "subagent_spawn":
+                    # Background work must not append to the request trace after
+                    # its middleware has already flushed it.  A child still
+                    # writes standalone hop/tool stats through trace=None.
+                    background_context = contextvars.copy_context()
+                    background_context.run(current_trace.set, None)
+
+                    async def run_background_child() -> str:
+                        return await self._run_subagent_for_mailbox(
+                            child_slug=target.subagent_slug,
+                            args=args,
+                            user_ctx=user_ctx,
+                            agent_chain=agent_chain,
+                            per_request_headers=per_request_headers,
+                            per_request_allowed_tools=per_request_allowed_tools,
+                            parent_reasoning=parent_reasoning or {},
+                        )
+
+                    duration_ms = int((time.monotonic() - t_start) * 1000)
+                    try:
+                        entry = self._subagent_tasks.spawn(
+                            owner=owner,
+                            agent_slug=target.subagent_slug,
+                            run=run_background_child,
+                            timeout_seconds=self._subagent_timeout_s,
+                            context=background_context,
+                        )
+                    except RuntimeError as exc:
+                        code = str(exc)
+                        if code not in (
+                            "subagent_task_global_limit",
+                            "subagent_task_owner_limit",
+                        ):
+                            raise
+                        return self._subagent_tool_result(
+                            tool_call_id=tool_call_id,
+                            payload=code,
+                            is_error=True,
+                            vision_capable=vision_capable,
+                            tool_name=target.public_name,
+                            args_redacted=redacted,
+                            duration_ms=duration_ms,
+                            hop_index=hop_index,
+                            error=code,
+                        )
+                    payload = json.dumps(entry.public(include_result=False), ensure_ascii=False)
+                    return self._subagent_tool_result(
+                        tool_call_id=tool_call_id,
+                        payload=payload,
+                        is_error=False,
+                        vision_capable=vision_capable,
+                        tool_name=target.public_name,
+                        args_redacted=redacted,
+                        duration_ms=duration_ms,
+                        hop_index=hop_index,
+                    )
+
                 try:
                     result = await asyncio.wait_for(
                         self._subagent_runner(

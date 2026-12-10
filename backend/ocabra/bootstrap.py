@@ -517,6 +517,15 @@ async def _startup(app: FastAPI, teardown: _Teardown) -> None:
     await model_manager.start()
     teardown.push("model_manager", model_manager.stop)
 
+    # Non-blocking subagents may outlive the HTTP turn that spawned them, but
+    # never the API process.  Cancel them before stopping ModelManager so their
+    # child executors can release workers and MCP sessions cleanly.
+    from ocabra.agents.subagent_tasks import get_subagent_task_manager
+
+    subagent_task_manager = get_subagent_task_manager()
+    app.state.subagent_task_manager = subagent_task_manager
+    teardown.push("subagent_tasks", subagent_task_manager.close)
+
     async def _warm_gguf_headers() -> None:
         """First GGUF header parse off the event loop (ASY-01)."""
         from ocabra.core import artifacts as model_artifacts

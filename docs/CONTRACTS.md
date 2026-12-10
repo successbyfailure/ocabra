@@ -422,6 +422,31 @@ defecto); con `own` arranca de sus propios `request_defaults`. En Realtime la
 sesión arranca con el `reasoning_effort` del agente si lo tiene, y si no con
 `realtime_default_reasoning_effort`.
 
+#### Delegación de subagentes
+
+Por cada hijo configurado, el ejecutor publica dos herramientas sintéticas:
+
+- `delegate_<slug>` ejecuta al hijo dentro de la llamada de herramienta y no
+  devuelve el control al padre hasta que termina o vence su timeout.
+- `spawn_<slug>` crea una tarea local y devuelve inmediatamente un `task_id`
+  opaco. `list_subagents` enumera el buzón del usuario, `check_subagent`
+  devuelve el estado y, si está `completed`, el resultado; `cancel_subagent`
+  solicita la cancelación.
+
+Los estados son `queued`, `running`, `completed`, `failed`, `cancelled` y
+`timed_out`. El buzón es por proceso y solo memoria: no sobrevive a reinicios.
+Una tarea autenticada pertenece al `user_id`, por lo que se puede recoger en
+otra petición del mismo usuario pero no desde otro; una anónima queda limitada
+al `AgentExecutor` que la creó. Los resultados caducan, se recortan con
+`agent_subagent_result_max_bytes` y las tareas respetan el mismo timeout,
+profundidad, permisos, cabeceras y allowlist que `delegate_<slug>`.
+
+La tarea asíncrona no hereda la traza HTTP raíz: podría terminar después de que
+el middleware la haya volcado. Sus hops y herramientas se escriben como
+estadísticas independientes, igual que una sesión Realtime sin raíz. En
+`zero_data` el gestor sigue funcionando en memoria y la capa de estadísticas
+no persiste nada.
+
 #### Estadísticas de agentes
 
 Una petición a `agent/<slug>` deja una fila raíz (la del middleware, con

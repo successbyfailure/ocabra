@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 418 variables, pero una instalación solo necesita las de la
+oCabra lee 421 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -505,6 +505,9 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `MCP_RESULT_MAX_BYTES` | `262144` | .env (avanzado; casi nunca hace falta) |  |
 | `AGENT_SUBAGENT_TIMEOUT_SECONDS` | `600` | .env (avanzado; casi nunca hace falta) |  |
 | `AGENT_SUBAGENT_RESULT_MAX_BYTES` | `32768` | .env (avanzado; casi nunca hace falta) |  |
+| `AGENT_ASYNC_MAX_TASKS` | `64` | .env (avanzado; casi nunca hace falta) | Máximo global de subagentes lanzados sin bloquear al padre. |
+| `AGENT_ASYNC_MAX_TASKS_PER_USER` | `8` | .env (avanzado; casi nunca hace falta) | Máximo de subagentes no bloqueantes activos para un mismo usuario. |
+| `AGENT_ASYNC_RESULT_TTL_SECONDS` | `900` | .env (avanzado; casi nunca hace falta) | Segundos que un resultado terminado sigue disponible en el buzón en memoria. |
 | `TRELLIS2_BASE_URL` | `http://trellis2:8080` | .env (avanzado; casi nunca hace falta) | Servicios interactivos opcionales (perfil "services" de compose: bash setup.sh --with-services) URL interna (health checks y descarga), URL pública que abre el navegador, GPU preferida, inactividad antes de liberar VRAM, espera a una generación en curso antes de expulsarlo (0 = inmediato, -1 = indefinido) y nombre del contenedor.  TRELLIS.2 (3D) |
 | `TRELLIS2_UI_URL` | — | .env (avanzado; casi nunca hace falta) | Servicios interactivos opcionales (perfil "services" de compose: bash setup.sh --with-services) URL interna (health checks y descarga), URL pública que abre el navegador, GPU preferida, inactividad antes de liberar VRAM, espera a una generación en curso antes de expulsarlo (0 = inmediato, -1 = indefinido) y nombre del contenedor.  TRELLIS.2 (3D) |
 | `TRELLIS2_PREFERRED_GPU` | `1` | Ajustes → Generación | Servicios interactivos opcionales (perfil "services" de compose: bash setup.sh --with-services) URL interna (health checks y descarga), URL pública que abre el navegador, GPU preferida, inactividad antes de liberar VRAM, espera a una generación en curso antes de expulsarlo (0 = inmediato, -1 = indefinido) y nombre del contenedor.  TRELLIS.2 (3D) |

@@ -4,7 +4,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.200.0"
+APP_VERSION = "0.201.0"
 
 
 class Settings(BaseSettings):
@@ -1242,6 +1242,23 @@ class Settings(BaseSettings):
         description=(
             "Maximum size (UTF-8 bytes) of a subagent's answer injected into the "
             "parent's context; longer answers are cut with a visible marker."
+        ),
+    )
+    agent_async_max_tasks: int = Field(
+        default=64,
+        ge=1,
+        description="Maximum number of non-blocking subagent tasks running in this process.",
+    )
+    agent_async_max_tasks_per_user: int = Field(
+        default=8,
+        ge=1,
+        description="Maximum non-blocking subagent tasks running for one authenticated user.",
+    )
+    agent_async_result_ttl_seconds: int = Field(
+        default=900,
+        ge=1,
+        description=(
+            "Seconds a finished non-blocking subagent result remains in the in-memory mailbox."
         ),
     )
     mcp_stdio_allowed: bool = Field(

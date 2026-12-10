@@ -22,6 +22,7 @@ from ocabra.agents.executor import (
 )
 from ocabra.agents.mcp_client import MCPTool, MCPToolResult
 from ocabra.agents.resolver import AgentMCPBindingSpec, AgentSpec
+from ocabra.agents.subagent_tasks import SubagentTaskManager
 from ocabra.api._deps_auth import UserContext
 
 # ── Test doubles ─────────────────────────────────────────────
@@ -472,6 +473,249 @@ async def test_subagent_tool_invokes_runner():
     assert result.tool_calls[0].alias == "agent"
     assert result.tool_calls[0].tool_name == "child-bot"
     runner.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_spawn_subagent_returns_before_child_finishes_and_check_collects_result():
+    agent = _agent(subagent_slugs=["child-bot"])
+    user = _user()
+    child_may_finish = asyncio.Event()
+
+    async def runner(*_args, **_kwargs):
+        await child_may_finish.wait()
+        return AgentExecutorResult(
+            openai_response=_assistant_response(content="background result"), hops_used=0
+        )
+
+    manager = SubagentTaskManager(
+        max_tasks=4,
+        max_tasks_per_owner=2,
+        result_ttl_seconds=60,
+    )
+    spawn_call = {
+        "id": "spawn1",
+        "type": "function",
+        "function": {
+            "name": "spawn_child-bot",
+            "arguments": '{"task":"research this"}',
+        },
+    }
+    spawn_worker = FakeWorker(
+        [
+            _assistant_response(tool_calls=[spawn_call], finish="tool_calls"),
+            _assistant_response(content="I continued without waiting."),
+        ]
+    )
+    executor = AgentExecutor(
+        FakeRegistry(),
+        subagent_runner=runner,
+        subagent_task_manager=manager,
+    )
+
+    first = await asyncio.wait_for(
+        executor.run(agent, [{"role": "user", "content": "go"}], {}, user, spawn_worker),
+        timeout=1,
+    )
+    assert first.openai_response["choices"][0]["message"]["content"] == (
+        "I continued without waiting."
+    )
+    spawn_payload = json.loads(spawn_worker.calls[1]["messages"][-1]["content"])
+    task_id = spawn_payload["task_id"]
+    assert spawn_payload["status"] in {"queued", "running"}
+
+    child_may_finish.set()
+    entry = manager.get(owner=f"user:{user.user_id}", task_id=task_id)
+    assert entry is not None and entry.asyncio_task is not None
+    await entry.asyncio_task
+
+    list_call = {
+        "id": "list1",
+        "type": "function",
+        "function": {"name": "list_subagents", "arguments": "{}"},
+    }
+    list_worker = FakeWorker(
+        [
+            _assistant_response(tool_calls=[list_call], finish="tool_calls"),
+            _assistant_response(content="found it"),
+        ]
+    )
+    later_executor = AgentExecutor(
+        FakeRegistry(),
+        subagent_runner=runner,
+        subagent_task_manager=manager,
+    )
+    await later_executor.run(agent, [{"role": "user", "content": "list"}], {}, user, list_worker)
+    listed = json.loads(list_worker.calls[1]["messages"][-1]["content"])
+    assert [task["task_id"] for task in listed["tasks"]] == [task_id]
+
+    check_call = {
+        "id": "check1",
+        "type": "function",
+        "function": {
+            "name": "check_subagent",
+            "arguments": json.dumps({"task_id": task_id}),
+        },
+    }
+    check_worker = FakeWorker(
+        [
+            _assistant_response(tool_calls=[check_call], finish="tool_calls"),
+            _assistant_response(content="integrated"),
+        ]
+    )
+    second_executor = AgentExecutor(
+        FakeRegistry(),
+        subagent_runner=runner,
+        subagent_task_manager=manager,
+    )
+    await second_executor.run(
+        agent, [{"role": "user", "content": "status"}], {}, user, check_worker
+    )
+    checked = json.loads(check_worker.calls[1]["messages"][-1]["content"])
+    assert checked["status"] == "completed"
+    assert checked["result"] == "background result"
+
+
+@pytest.mark.asyncio
+async def test_subagent_task_mailbox_isolated_by_user_and_cancel_propagates():
+    manager = SubagentTaskManager(
+        max_tasks=4,
+        max_tasks_per_owner=2,
+        result_ttl_seconds=60,
+    )
+    cancelled = asyncio.Event()
+    started = asyncio.Event()
+
+    async def hanging() -> str:
+        try:
+            started.set()
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    entry = manager.spawn(
+        owner="user:a",
+        agent_slug="child",
+        run=hanging,
+        timeout_seconds=60,
+    )
+    await started.wait()
+    assert manager.get(owner="user:b", task_id=entry.id) is None
+    cancelled_entry = manager.cancel(owner="user:a", task_id=entry.id)
+    assert cancelled_entry is not None
+    assert cancelled_entry.status == "cancelled"
+    assert entry.asyncio_task is not None
+    await asyncio.gather(entry.asyncio_task, return_exceptions=True)
+    assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_subagent_task_manager_enforces_owner_limit_and_timeout():
+    manager = SubagentTaskManager(
+        max_tasks=2,
+        max_tasks_per_owner=1,
+        result_ttl_seconds=60,
+    )
+    blocker = asyncio.Event()
+
+    async def blocked() -> str:
+        await blocker.wait()
+        return "done"
+
+    first = manager.spawn(
+        owner="user:a",
+        agent_slug="child",
+        run=blocked,
+        timeout_seconds=60,
+    )
+    with pytest.raises(RuntimeError, match="subagent_task_owner_limit"):
+        manager.spawn(
+            owner="user:a",
+            agent_slug="child",
+            run=blocked,
+            timeout_seconds=60,
+        )
+
+    async def too_slow() -> str:
+        await asyncio.sleep(3600)
+        return "late"
+
+    timed = manager.spawn(
+        owner="user:b",
+        agent_slug="child",
+        run=too_slow,
+        timeout_seconds=0.01,
+    )
+    assert timed.asyncio_task is not None
+    await timed.asyncio_task
+    assert timed.status == "timed_out"
+    assert timed.error == "subagent_timeout"
+    manager.cancel(owner="user:a", task_id=first.id)
+    assert first.asyncio_task is not None
+    await asyncio.gather(first.asyncio_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_spawn_subagent_owner_limit_is_a_tool_error():
+    agent = _agent(subagent_slugs=["child-bot"])
+    user = _user()
+    manager = SubagentTaskManager(
+        max_tasks=2,
+        max_tasks_per_owner=1,
+        result_ttl_seconds=60,
+    )
+    blocker = asyncio.Event()
+
+    async def blocked_runner(*_args, **_kwargs):
+        await blocker.wait()
+        return AgentExecutorResult(openai_response=_assistant_response(content="late"), hops_used=0)
+
+    def worker() -> FakeWorker:
+        call = {
+            "id": "spawn",
+            "type": "function",
+            "function": {"name": "spawn_child-bot", "arguments": '{"task":"work"}'},
+        }
+        return FakeWorker(
+            [
+                _assistant_response(tool_calls=[call], finish="tool_calls"),
+                _assistant_response(content="continued"),
+            ]
+        )
+
+    executor = AgentExecutor(
+        FakeRegistry(),
+        subagent_runner=blocked_runner,
+        subagent_task_manager=manager,
+    )
+    await executor.run(agent, [{"role": "user", "content": "first"}], {}, user, worker())
+    second = await executor.run(agent, [{"role": "user", "content": "second"}], {}, user, worker())
+    assert second.tool_calls[0].error == "subagent_task_owner_limit"
+    assert second.tool_calls[0].status == "mcp_error"
+    blocker.set()
+    await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_subagent_async_inventory_keeps_blocking_delegate_available():
+    agent = _agent(subagent_slugs=["child-bot"])
+    worker = FakeWorker([_assistant_response(content="ok")])
+    manager = SubagentTaskManager(
+        max_tasks=4,
+        max_tasks_per_owner=2,
+        result_ttl_seconds=60,
+    )
+    await AgentExecutor(FakeRegistry(), subagent_task_manager=manager).run(
+        agent, [{"role": "user", "content": "x"}], {}, _user(), worker
+    )
+    advertised = {tool["function"]["name"] for tool in worker.calls[0]["tools"]}
+    assert advertised == {
+        "delegate_child-bot",
+        "spawn_child-bot",
+        "list_subagents",
+        "check_subagent",
+        "cancel_subagent",
+    }
 
 
 @pytest.mark.asyncio
