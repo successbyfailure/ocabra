@@ -16,6 +16,22 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.200.0 — 2026-12-10
+
+- **Realtime: la regla de «sin música si la respuesta llega enseguida» usa lo
+  que de verdad tardan los turnos de voz.** La estimación anterior se basaba
+  en la duración total de todo el tráfico del modelo, sobre todo chats largos,
+  y suponía que el modelo agotaba su presupuesto de razonamiento. Predecía
+  unos 4,5 s para turnos que empezaban a hablar en 0,5–1 s: acertaba por poco
+  y con un modelo algo más lento habría puesto música siempre.
+  - Ahora cada turno guarda cuánto tardó en decir su primera palabra y cuánto
+    razonó antes (`reasoning_tokens` en las estadísticas).
+  - La regla usa el percentil 75 de los últimos turnos de ese modelo y nivel
+    de razonamiento (`low`, `off`…), más la carga en frío y la cola si las
+    hay.
+  - Mientras un modelo no tiene al menos 5 turnos de voz recientes, se usa la
+    estimación anterior.
+
 ## 0.199.0 — 2026-12-09
 
 - **Claves de API limitadas a ciertos endpoints (scopes).** Hasta ahora una

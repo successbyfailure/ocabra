@@ -380,6 +380,20 @@ y un estado 4xx/5xx representativo en error.
 Los sonidos de espera (`thinking_audio`: frases, música, señal de respuesta)
 y el calentamiento de TTS/STT al abrir la sesión no se registran.
 
+#### Primera palabra de los turnos de voz (0.200)
+
+Cada `realtime_chat` con el modelo ya cargado guarda en `request_stats`:
+
+- `reasoning_tokens`: los deltas de razonamiento antes de responder;
+- `work_size_meta.ttft_ms`: hasta el primer texto o la primera tool call;
+- `work_size_meta.reasoning_effort`.
+
+`core/realtime_wait_stats.voice_first_word_s(modelo, nivel)` da el p75 de
+los últimos 200 turnos de 7 días si hay al menos 5. La caché dura 5 min.
+`_estimate_wait_s` lo usa antes que el `DurationEstimator` general, que
+aprende la duración total de todo el tráfico. Al p75 le suma la carga en frío
+si el modelo no está listo y lo que queda en curso si la cola está llena.
+
 #### Espera que cuenta el estado (0.194)
 
 `_WaitStage` guarda qué espera la respuesta y emite `response.stage`:

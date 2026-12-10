@@ -1830,6 +1830,7 @@ async def record_realtime_request(
     input_tokens: int | None = None,
     output_tokens: int | None = None,
     work_size_meta: dict | None = None,
+    reasoning_tokens: int | None = None,
 ) -> None:
     """Persist one Realtime session/backend operation and emit its audit log.
 
@@ -1849,6 +1850,7 @@ async def record_realtime_request(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         work_size_meta=work_size_meta,
+        reasoning_tokens=reasoning_tokens,
     )
 
     state = getattr(websocket, "state", None)

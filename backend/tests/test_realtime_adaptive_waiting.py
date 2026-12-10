@@ -268,3 +268,43 @@ async def test_a_long_expected_answer_and_zero_threshold_play_as_before():
         session._stream_llm = _thinker(1.6)  # noqa: SLF001
         await asyncio.wait_for(session._run_pipeline(), timeout=6)  # noqa: SLF001
         assert any(e.get("filler") for e in _sent(session)), (estimate_s, min_wait)
+
+
+# ── espera estimada con los turnos de voz reales (0.200) ──────
+
+
+@pytest.mark.asyncio
+async def test_first_word_p75_needs_enough_turns_and_is_cached(monkeypatch):
+    from ocabra.core import realtime_wait_stats as w
+
+    monkeypatch.setattr(w, "_cache", {})
+    calls = []
+
+    async def load(model_id, effort):
+        calls.append((model_id, effort))
+        return [0.4, 0.5, 0.6, 0.9, 1.0, 2.8] if effort == "low" else [0.5, 0.6]
+
+    monkeypatch.setattr(w, "_load", load)
+    assert await w.voice_first_word_s("ornith", "low") == 1.0
+    assert await w.voice_first_word_s("ornith", "low") == 1.0  # cached
+    assert await w.voice_first_word_s("ornith", "off") is None  # too few turns
+    assert calls == [("ornith", "low"), ("ornith", "off")]
+
+
+@pytest.mark.asyncio
+async def test_the_wait_uses_the_voice_history_before_the_generic_estimator(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from ocabra.core import realtime_wait_stats as w
+
+    async def first_word(model_id, effort):
+        return 0.8
+
+    monkeypatch.setattr(w, "voice_first_word_s", first_word)
+    session = _thinking_session("on")
+    session._duration_estimator = _Estimator(4.5)  # noqa: SLF001 - the old 4.5 s
+    session._worker_pool.peek_queue_state = MagicMock(return_value=None)  # noqa: SLF001
+    assert await session._estimate_wait_s([]) == 0.8  # noqa: SLF001
+    session._worker_pool.peek_queue_state = MagicMock(return_value={"saturated": True})  # noqa: SLF001
+    # queue full: what is running is added (estimator says nothing → 60 s)
+    assert await session._estimate_wait_s([]) == 60.8  # noqa: SLF001

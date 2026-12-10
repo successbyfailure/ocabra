@@ -235,6 +235,31 @@ async def test_stream_llm_records_realtime_chat_operation() -> None:
 
 
 @pytest.mark.asyncio
+async def test_stream_llm_records_first_word_and_reasoning_for_the_wait_estimate() -> None:
+    import asyncio
+
+    session = _make_session(audio_input_capable=False)
+    session._request_recorder = AsyncMock()
+    session._worker_pool.get_worker.return_value = SimpleNamespace(port=12345)
+    session.reasoning_effort = "low"
+
+    async def _stream(*args, **kwargs):
+        for _ in range(3):
+            yield b'data: {"choices":[{"delta":{"reasoning_content":"mm"}}]}\n\n'
+        await asyncio.sleep(0.05)
+        yield b'data: {"choices":[{"delta":{"content":"hola"}}]}\n\n'
+        yield b"data: [DONE]\n\n"
+
+    session._worker_pool.forward_stream = _stream
+    [chunk async for chunk in session._stream_llm([{"role": "user", "content": "di hola"}])]
+    recorded = session._request_recorder.await_args.kwargs
+    assert recorded["reasoning_tokens"] == 3
+    meta = recorded["work_size_meta"]
+    assert meta["reasoning_effort"] == "low"
+    assert 40 <= meta["ttft_ms"] < 2000
+
+
+@pytest.mark.asyncio
 async def test_synthesize_records_realtime_tts_operation(monkeypatch) -> None:
     session = _make_session(audio_input_capable=False)
     session.tts_model_id = "tts/kokoro"

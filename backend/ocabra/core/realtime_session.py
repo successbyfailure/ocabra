@@ -999,6 +999,7 @@ class RealtimeSession:
         input_tokens: int | None = None,
         output_tokens: int | None = None,
         work_size_meta: dict | None = None,
+        reasoning_tokens: int | None = None,
     ) -> None:
         """Record a Realtime backend operation without disrupting the session.
 
@@ -1020,6 +1021,7 @@ class RealtimeSession:
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 work_size_meta=work_size_meta,
+                **({"reasoning_tokens": reasoning_tokens} if reasoning_tokens is not None else {}),
             )
         except Exception as exc:  # noqa: BLE001 - stats must not break Realtime
             logger.warning(
@@ -2109,11 +2111,39 @@ class RealtimeSession:
         prompt plus thinking (duration estimator, with the reasoning budget
         as output). None = unknown."""
         estimator = self._duration_estimator
-        if estimator is None or not self.llm_model_id:
+        if not self.llm_model_id:
             return None
         try:
             ready = self._llm_ready.is_set()
             key = self.llm_worker_key or self.llm_model_id
+            effort = str(self.reasoning_effort or "default").lower()
+            from ocabra.core.realtime_wait_stats import voice_first_word_s
+
+            # What this model's voice turns at this reasoning level really
+            # took to say their first word (p75), plus a cold load and a
+            # full queue. The generic estimator below is only the fallback:
+            # it learns total durations of all traffic (mostly long coder
+            # chats) and assumed the whole reasoning budget, so it predicted
+            # 4.5 s for turns that started in 0.5-1 s (2026-12-09).
+            voice = await voice_first_word_s(self.llm_model_id, effort)
+            if voice is not None:
+                wait = voice
+                if not ready and estimator is not None:
+                    cold = await estimator.estimate(
+                        self.llm_model_id, currently_loaded=False, input_tokens=0, max_tokens=1
+                    )
+                    wait += float(getattr(cold, "cold_start_s", 0.0) or 0.0)
+                queue = self._worker_pool.peek_queue_state(key)
+                if queue and queue.get("saturated"):
+                    remaining = (
+                        estimator.in_flight_remaining(key, model_id=self.llm_model_id)
+                        if estimator is not None
+                        else None
+                    )
+                    wait += float(remaining if remaining is not None else 60.0)
+                return wait
+            if estimator is None:
+                return None
             state = await self._model_manager.get_state(key)
             chars = sum(
                 len(json.dumps(m.get("content") or "", ensure_ascii=False)) for m in messages
@@ -3526,12 +3556,21 @@ class RealtimeSession:
         error_message: str | None = None
         input_tokens = _message_word_count(messages)
         output_tokens = 0
+        # For the voice wait estimate (core/realtime_wait_stats): how long the
+        # first word took and how much the model reasoned before it, for
+        # turns whose model was already loaded.
+        reasoning_deltas = 0
+        sent_monotonic: float | None = None
+        first_output_ms: int | None = None
+        loaded_here = False
+        effort = "default"
         line_buf = b""
         skip_next_data = False
         tool_call_names: dict[int, str] = {}  # index -> name, for stats/logging only
         try:
             worker = self._worker_pool.get_worker(self.llm_worker_key)
             if not worker:
+                loaded_here = True
                 try:
                     if self.llm_worker_key != self.llm_model_id:
                         from ocabra.core.inference.loading import ensure_worker_loaded
@@ -3580,6 +3619,7 @@ class RealtimeSession:
                 raw_body["reasoning_effort"] = gen["reasoning_effort"]
             if gen.get("reasoning_budget") is not None:
                 raw_body["reasoning_budget"] = gen["reasoning_budget"]
+            effort = str(raw_body.get("reasoning_effort") or "default").lower()
             tools = gen.get("tools")
             if tools:
                 raw_body["tools"] = _realtime_tools_to_chat_format(tools)
@@ -3600,6 +3640,7 @@ class RealtimeSession:
                     **self._gate_args(state),
                 )
 
+            sent_monotonic = time.monotonic()
             async for chunk in source:
                 if self._cancel_event.is_set():
                     status_code = 499
@@ -3641,11 +3682,16 @@ class RealtimeSession:
                         continue
                     delta = choices[0].get("delta", {})
                     if delta.get("reasoning_content") or delta.get("reasoning"):
+                        reasoning_deltas += 1
                         yield {"type": "reasoning"}
                     content = delta.get("content")
                     if content:
                         output_tokens += len(content.split())
+                        if first_output_ms is None and sent_monotonic is not None:
+                            first_output_ms = int((time.monotonic() - sent_monotonic) * 1000)
                         yield {"type": "content", "text": content}
+                    if delta.get("tool_calls") and first_output_ms is None and sent_monotonic:
+                        first_output_ms = int((time.monotonic() - sent_monotonic) * 1000)
                     for tc in delta.get("tool_calls") or []:
                         idx = tc.get("index", 0)
                         fn = tc.get("function") or {}
@@ -3686,6 +3732,12 @@ class RealtimeSession:
                 error_message=error_message,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
+                reasoning_tokens=reasoning_deltas if sent_monotonic is not None else None,
+                work_size_meta=(
+                    {"ttft_ms": first_output_ms, "reasoning_effort": effort}
+                    if first_output_ms is not None and not loaded_here
+                    else None
+                ),
             )
 
     # ── TTS ─────────────────────────────────────────────────────────────
