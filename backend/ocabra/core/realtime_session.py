@@ -197,10 +197,16 @@ class _WaitStage:
 
 
 def _thinking_sound(value: Any) -> str:
+    """``music``/``tone``/``adaptive``/``none``, ``shuffle`` (the music
+    library in a shuffled order) or ``file:<name>`` (one library track)."""
     from ocabra.core.realtime_thinking_sounds import SOUNDS
 
-    text = str(value or "none").strip().lower()
-    return text if text in SOUNDS else "none"
+    raw = str(value or "none").strip()
+    if raw.lower().startswith("file:"):
+        name = raw[5:].strip()
+        return f"file:{name}" if name else "none"
+    text = raw.lower()
+    return text if text in (*SOUNDS, "shuffle") else "none"
 
 
 _OPENAI_TTS_MODELS_FOR_VOICES = ("gpt-4o-mini-tts", "tts-1", "tts-1-hd")
@@ -671,6 +677,17 @@ class RealtimeSession:
         # No waiting sounds when the answer is expected within this many
         # seconds (duration estimator); 0 = always (thinking_min_wait_s).
         self.thinking_min_wait_s: float = _min_wait(settings.realtime_thinking_min_wait_s)
+        # Music under a waiting phrase: dB it drops (None = it pauses, as
+        # before 0.202), and the phrases' own level against the answer.
+        from ocabra.core.realtime_waiting_mix import parse_duck, parse_gain_db
+
+        self.thinking_duck_db: float | None = parse_duck(settings.realtime_thinking_duck_db)
+        self.thinking_phrase_gain_db: float = parse_gain_db(
+            settings.realtime_thinking_phrase_gain_db
+        )
+        # ``thinking_sound="shuffle"``: tracks left in this session's order.
+        self._shuffle_bag: list[str] = []
+        self._shuffle_last: str | None = None
         self._duration_estimator = duration_estimator
         self.status_phrases: dict[str, str] | None = _status_phrases(
             bool(settings.realtime_status_phrases_enabled)
@@ -1668,6 +1685,14 @@ class RealtimeSession:
             self.error_cue = _error_cue(session_cfg["error_cue"])
         if "thinking_min_wait_s" in session_cfg:
             self.thinking_min_wait_s = _min_wait(session_cfg["thinking_min_wait_s"])
+        if "thinking_duck_db" in session_cfg:
+            from ocabra.core.realtime_waiting_mix import parse_duck
+
+            self.thinking_duck_db = parse_duck(session_cfg["thinking_duck_db"])
+        if "thinking_phrase_gain_db" in session_cfg:
+            from ocabra.core.realtime_waiting_mix import parse_gain_db
+
+            self.thinking_phrase_gain_db = parse_gain_db(session_cfg["thinking_phrase_gain_db"])
         if "status_phrases" in session_cfg:
             self.status_phrases = _status_phrases(session_cfg["status_phrases"])
         if "tts_cache" in session_cfg:
@@ -1937,6 +1962,8 @@ class RealtimeSession:
                 "error_cue",
                 "status_phrases",
                 "thinking_min_wait_s",
+                "thinking_duck_db",
+                "thinking_phrase_gain_db",
                 "speed",
             )
             if key in create_cfg
@@ -2637,6 +2664,8 @@ class RealtimeSession:
                 else self.status_phrases
             )
             error_cue = _error_cue(per_response.get("error_cue", self.error_cue))
+            from ocabra.core.realtime_waiting_mix import parse_duck, parse_gain_db
+
             if filler_task is None:
                 filler_task = asyncio.create_task(
                     self._thinking_filler(
@@ -2652,6 +2681,16 @@ class RealtimeSession:
                         speed=speak_speed,
                         stage=stage,
                         status_phrases=wait_status,
+                        duck_db=(
+                            parse_duck(per_response["thinking_duck_db"])
+                            if "thinking_duck_db" in per_response
+                            else "session"
+                        ),
+                        phrase_gain_db=(
+                            parse_gain_db(per_response["thinking_phrase_gain_db"])
+                            if "thinking_phrase_gain_db" in per_response
+                            else None
+                        ),
                         quiet_s=await self._waiting_quiet_s(
                             messages,
                             _min_wait(
@@ -3964,15 +4003,16 @@ class RealtimeSession:
                 )
 
     async def _filler_audio(self, phrase: str, speed: float | None = None) -> bytes | None:
-        """The thinking phrase in the session's voice and output format, cached."""
+        """A waiting phrase in the session's voice as PCM16 mono at the output
+        rate (mixed with the music and encoded by the waiting loop), cached."""
         if speed is None:
             speed = await self._effective_speed()
         key = (
+            "phrase_pcm",
             self.tts_model_id,
             self.voice,
             speed,
             phrase,
-            self.output_audio_format,
             self.output_audio_rate,
         )
         if key in self._filler_cache:
@@ -4009,7 +4049,9 @@ class RealtimeSession:
                 return None
             wav = resp.content
             await shared.put(shared_key, wav, "audio/wav")
-        audio, _ = self._encode_tts_audio(wav)
+        parsed = split_wav(wav)
+        pcm, src_rate = parsed if parsed is not None else (wav, _SAMPLE_RATE)
+        audio = OutputAudioEncoder(PCM16, self.output_audio_rate, src_rate).feed(pcm)
         self._filler_cache[key] = audio
         return audio
 
@@ -4025,17 +4067,77 @@ class RealtimeSession:
         return self._filler_cache[key]
 
     async def _thinking_loop_audio(self, sound: str) -> bytes:
-        """The thinking sound loop in the session's output format, cached."""
+        """The synthetic thinking loop (``music``/``tone``) as PCM16 mono at the
+        output rate, cached; the waiting loop mixes and encodes it."""
         from ocabra.core.realtime_thinking_sounds import thinking_sound_pcm16
 
-        key = ("loop", sound, self.output_audio_format, self.output_audio_rate)
+        key = ("loop_pcm", sound, self.output_audio_rate)
         if key not in self._filler_cache:
-            pcm = await asyncio.to_thread(thinking_sound_pcm16, sound, self.output_audio_rate)
-            encoder = OutputAudioEncoder(
-                self.output_audio_format, self.output_audio_rate, self.output_audio_rate
+            self._filler_cache[key] = await asyncio.to_thread(
+                thinking_sound_pcm16, sound, self.output_audio_rate
             )
-            self._filler_cache[key] = encoder.feed(pcm) if pcm else b""
         return self._filler_cache[key]
+
+    async def _library_track(self, name: str) -> bytes | None:
+        """A music library track at the output rate, or None if it is gone."""
+        from ocabra.core.realtime_music import track_pcm
+
+        return await asyncio.to_thread(track_pcm, name, self.output_audio_rate)
+
+    async def _next_shuffled_track(self) -> bytes | None:
+        """``shuffle``: the next track of this session's shuffled order; no
+        repeats until all have played, then a new order."""
+        import random
+
+        from ocabra.core.realtime_music import track_names
+
+        for _ in range(2):
+            if not self._shuffle_bag:
+                names = await asyncio.to_thread(track_names)
+                if not names:
+                    return None
+                random.shuffle(names)
+                if len(names) > 1 and names[0] == self._shuffle_last:
+                    names.append(names.pop(0))
+                self._shuffle_bag = names
+            while self._shuffle_bag:
+                name = self._shuffle_bag.pop(0)
+                pcm = await self._library_track(name)
+                if pcm:
+                    self._shuffle_last = name
+                    return pcm
+        return None
+
+    async def _waiting_bed(self, sound: str) -> Any:
+        """The background of a wait (``realtime_waiting_mix``), or None."""
+        from ocabra.core.realtime_waiting_mix import LoopBed, StageBed, TrackBed
+
+        if sound == "adaptive":
+            return StageBed(self._adaptive_loop_pcm)
+        if sound == "shuffle":
+            first = await self._next_shuffled_track()
+            if first is None:
+                logger.warning("realtime_music_library_empty", fallback="music")
+                return LoopBed(await self._thinking_loop_audio("music"))
+            queue = [first]
+
+            async def shuffled() -> bytes | None:
+                return queue.pop() if queue else await self._next_shuffled_track()
+
+            return TrackBed(shuffled)
+        if sound.startswith("file:"):
+            name = sound[5:]
+            if not await self._library_track(name):
+                logger.warning("realtime_music_track_missing", track=name, fallback="music")
+                return LoopBed(await self._thinking_loop_audio("music"))
+
+            async def same() -> bytes | None:
+                return await self._library_track(name)
+
+            return TrackBed(same)
+        if sound in ("music", "tone"):
+            return LoopBed(await self._thinking_loop_audio(sound))
+        return None
 
     async def _prepare_waiting_sounds(self) -> None:
         """Synthesize/generate the waiting sounds before they are needed.
@@ -4055,8 +4157,10 @@ class RealtimeSession:
 
                 for stage in STAGES:
                     await self._adaptive_loop_pcm(stage)
-            elif self.thinking_sound != "none":
+            elif self.thinking_sound in ("music", "tone"):
                 await self._thinking_loop_audio(self.thinking_sound)
+            elif self.thinking_sound.startswith("file:"):
+                await self._library_track(self.thinking_sound[5:])
             for phrase in (self.status_phrases or {}).values():
                 await self._filler_audio(phrase)
             if self.answer_cue != "none":
@@ -4089,6 +4193,8 @@ class RealtimeSession:
         status_phrases: dict[str, str] | None = None,
         start_delay_s: float = 1.0,
         quiet_s: float = 0.0,
+        duck_db: float | None | str = "session",
+        phrase_gain_db: float | None = None,
     ) -> None:
         """Waiting sounds while no answer text has come out (``thinking_audio=on``).
 
@@ -4137,35 +4243,43 @@ class RealtimeSession:
         if answer_started.is_set():
             return
 
-        bps = bytes_per_second(self.output_audio_format, self.output_audio_rate)
+        from ocabra.core.realtime_waiting_mix import Ducker, apply_gain, db_to_gain, mix
+
+        rate = self.output_audio_rate
         started = time.monotonic()
         sent_s = 0.0  # audio queued so far, in seconds since ``started``
         pending = list(phrases or [])
         next_phrase_at = 0.0  # in the same timeline as ``sent_s``
         adaptive = sound == "adaptive"
-        loop = await self._thinking_loop_audio(sound) if sound not in ("none", "adaptive") else b""
-        step = max(2, int(bps * 0.25) // 2 * 2)  # 0.25 s, whole samples
-        position = 0
         max_s = float(settings.realtime_thinking_max_s)
-        # Adaptive music: raw PCM16 loops at the output rate, encoded per chunk.
-        raw_step = int(self.output_audio_rate * 0.25) * 2
-        raw_position = 0
-        last_stage: str | None = None
-        encoder = (
-            OutputAudioEncoder(
-                self.output_audio_format, self.output_audio_rate, self.output_audio_rate
-            )
-            if adaptive
-            else None
+        # Everything is mixed as PCM16 mono at the output rate and encoded
+        # last, chunk by chunk: the music can drop under a phrase instead of
+        # stopping, and the phrases can sit below the answer's level.
+        chunk_bytes = int(rate * 0.25) * 2
+        chunk_s = chunk_bytes / 2 / rate
+        encoder = OutputAudioEncoder(self.output_audio_format, rate, rate)
+        bed = await self._waiting_bed(sound)
+        duck = self.thinking_duck_db if duck_db == "session" else duck_db
+        ducker = Ducker(duck) if (bed is not None and duck is not None) else None
+        gain = db_to_gain(
+            self.thinking_phrase_gain_db if phrase_gain_db is None else phrase_gain_db
         )
+        phrase_pcm = b""
+        phrase_pos = 0
         said: set[str] = set()
 
         def stopped() -> bool:
             return answer_started.is_set() or self._cancel_event.is_set()
 
-        def wrap(raw: bytes, at: int) -> bytes:
-            chunk = raw[at : at + raw_step]
-            return chunk + raw[: raw_step - len(chunk)] if len(chunk) < raw_step else chunk
+        async def start_phrase(text: str, at_s: float) -> float:
+            """Queue a phrase; returns when it ends (timeline of ``sent_s``)."""
+            nonlocal phrase_pcm, phrase_pos
+            clip = await self._filler_audio(text, speed)
+            if not clip:
+                return at_s
+            phrase_pcm = apply_gain(clip, gain)
+            phrase_pos = 0
+            return at_s + len(phrase_pcm) / 2 / rate
 
         while not stopped() and time.monotonic() - started < max_s:
             now = time.monotonic() - started
@@ -4177,70 +4291,55 @@ class RealtimeSession:
                     pass
                 continue
             current = (stage.value if stage is not None else None) or "reasoning"
-            if status_phrases and current not in said and status_phrases.get(current):
-                # Entering a state with its own phrase («estoy cargando»).
-                said.add(current)
-                clip = await self._filler_audio(status_phrases[current], speed)
-                if clip and not stopped():
-                    self._filler_played_for = response_id
-                    if played is not None:
-                        played.append(True)
-                    await self._send_audio(clip, response_id, item_id, filler=True)
-                    sent_s = max(sent_s, now) + len(clip) / bps
-                    next_phrase_at = max(next_phrase_at, sent_s + interval_s)
-                continue
-            phrases_ready = not adaptive or current not in ("transcribing", "stt_loading")
-            if pending and phrases_ready and max(sent_s, now) >= next_phrase_at:
-                clip = await self._filler_audio(pending.pop(0), speed)
-                if clip and not stopped():
-                    self._filler_played_for = response_id
-                    if played is not None:
-                        played.append(True)
-                    await self._send_audio(clip, response_id, item_id, filler=True)
-                    sent_s = max(sent_s, now) + len(clip) / bps
-                next_phrase_at = sent_s + interval_s
-                continue
-            if adaptive and encoder is not None:
-                from ocabra.core.realtime_thinking_sounds import crossfade_pcm16
-
-                raw = await self._adaptive_loop_pcm(current)
-                if not raw:
-                    return
-                chunk = wrap(raw, raw_position)
-                if last_stage is not None and last_stage != current:
-                    old = await self._adaptive_loop_pcm(last_stage)
-                    if old:
-                        chunk = crossfade_pcm16(wrap(old, raw_position), chunk)
-                last_stage = current
-                raw_position = (raw_position + raw_step) % len(raw)
-                out = encoder.feed(chunk)
-                self._filler_played_for = response_id
-                if played is not None:
-                    played.append(True)
-                if out:
-                    await self._send_audio(out, response_id, item_id, filler=True)
-                sent_s = max(sent_s, now) + raw_step / (2 * self.output_audio_rate)
-                continue
-            if loop:
-                chunk = loop[position : position + step]
-                if len(chunk) < step:  # wrap around the loop
-                    chunk += loop[: step - len(chunk)]
-                position = (position + step) % len(loop)
-                self._filler_played_for = response_id
-                if played is not None:
-                    played.append(True)
-                await self._send_audio(chunk, response_id, item_id, filler=True)
-                sent_s = max(sent_s, now) + len(chunk) / bps
-                continue
-            if not pending:
-                return  # no sound and no phrases left: nothing more to play
-            # Silence until the next phrase (or the answer).
-            try:
-                await asyncio.wait_for(
-                    answer_started.wait(), timeout=max(0.05, next_phrase_at - now)
-                )
-            except TimeoutError:
-                pass
+            at = max(sent_s, now)
+            if phrase_pos >= len(phrase_pcm):
+                if status_phrases and current not in said and status_phrases.get(current):
+                    # Entering a state with its own phrase («estoy cargando»).
+                    said.add(current)
+                    ends = await start_phrase(status_phrases[current], at)
+                    next_phrase_at = max(next_phrase_at, ends + interval_s)
+                else:
+                    phrases_ready = not adaptive or current not in ("transcribing", "stt_loading")
+                    if pending and phrases_ready and at >= next_phrase_at:
+                        ends = await start_phrase(pending.pop(0), at)
+                        next_phrase_at = ends + interval_s
+                if stopped():
+                    break
+            phrase_active = phrase_pos < len(phrase_pcm)
+            voice = phrase_pcm[phrase_pos : phrase_pos + chunk_bytes] if phrase_active else b""
+            phrase_pos += len(voice)
+            if bed is None:
+                if not voice:
+                    if not pending and not (
+                        status_phrases
+                        and any(k not in said and v for k, v in status_phrases.items())
+                    ):
+                        return  # no sound and no phrases left: nothing more to play
+                    # Silence until the next phrase (or the answer, or a state).
+                    try:
+                        await asyncio.wait_for(
+                            answer_started.wait(),
+                            timeout=max(0.05, min(0.5, next_phrase_at - now)),
+                        )
+                    except TimeoutError:
+                        pass
+                    continue
+                chunk = voice
+            elif voice and ducker is None:
+                # ``thinking_duck_db="pause"``: the music waits for the phrase.
+                chunk = voice
+            else:
+                music = await bed.next(chunk_bytes, current)
+                if ducker is not None:
+                    music = ducker.apply(music, bool(voice), chunk_s)
+                chunk = mix(music, voice) if voice else music
+            out = encoder.feed(chunk)
+            self._filler_played_for = response_id
+            if played is not None:
+                played.append(True)
+            if out:
+                await self._send_audio(out, response_id, item_id, filler=True)
+            sent_s = at + len(chunk) / 2 / rate
 
     async def _send_answer_cue(self, cue: str, response_id: str, item_id: str) -> None:
         """The ``answer_cue`` sound right before the first words of the answer."""
@@ -4289,7 +4388,17 @@ class RealtimeSession:
                 if phrase:
                     clip = await self._filler_audio(phrase)
                     if clip:
-                        await self._send_audio(clip, response_id, item_id, filler=True)
+                        from ocabra.core.realtime_waiting_mix import apply_gain, db_to_gain
+
+                        clip = apply_gain(clip, db_to_gain(self.thinking_phrase_gain_db))
+                        encoder = OutputAudioEncoder(
+                            self.output_audio_format,
+                            self.output_audio_rate,
+                            self.output_audio_rate,
+                        )
+                        await self._send_audio(
+                            encoder.feed(clip), response_id, item_id, filler=True
+                        )
         await self._send_event(
             "response.done",
             response={"id": response_id, "status": "failed", "output": []},
@@ -4417,6 +4526,8 @@ class RealtimeSession:
             "error_cue": self.error_cue,
             "status_phrases": self.status_phrases or False,
             "thinking_min_wait_s": self.thinking_min_wait_s,
+            "thinking_duck_db": "pause" if self.thinking_duck_db is None else self.thinking_duck_db,
+            "thinking_phrase_gain_db": self.thinking_phrase_gain_db,
             "tts_cache": self.tts_cache,
             "input_audio_routing": self._input_audio_routing,
             "transcribe_user_audio": self._transcribe_user_audio,

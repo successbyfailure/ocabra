@@ -571,6 +571,11 @@ TRELLIS.2, ComfyUI, A1111, ACE-Step y Unsloth Studio. Los propios servicios llam
 | DELETE | `/ocabra/jobs/{job_id}` | Cancel or delete a Playground job | `user` |
 | GET | `/ocabra/tts-cache` | TTS cache status | `system_admin` |
 | DELETE | `/ocabra/tts-cache` | Empty the TTS cache | `system_admin` |
+| GET | `/ocabra/realtime/music` | List the Realtime waiting music library | `user` |
+| GET | `/ocabra/realtime/music/{name}/audio` | Listen to a library track (WAV) | `user` |
+| POST | `/ocabra/realtime/music` | Upload a track (mp3/ogg/wav/flac/m4a, ≤ 20 MB; converted) | `system_admin` |
+| PATCH | `/ocabra/realtime/music/{name}` | Rename a track | `system_admin` |
+| DELETE | `/ocabra/realtime/music/{name}` | Delete a track | `system_admin` |
 
 ## Estadísticas
 

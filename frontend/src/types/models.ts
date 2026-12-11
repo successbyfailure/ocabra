@@ -575,6 +575,8 @@ export interface ServerConfig {
   realtimeThinkingSound?: string;
   realtimeErrorCue?: string;
   realtimeThinkingMinWaitS?: number;
+  realtimeThinkingDuckDb?: number | "pause";
+  realtimeThinkingPhraseGainDb?: number;
   realtimeStatusPhrasesEnabled?: boolean;
   realtimeStatusPhrases?: Record<string, string>;
   federationEnabled: boolean;

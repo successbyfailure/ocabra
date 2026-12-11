@@ -1,10 +1,11 @@
 import secrets
+from typing import Literal
 
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.201.0"
+APP_VERSION = "0.202.0"
 
 
 class Settings(BaseSettings):
@@ -631,6 +632,24 @@ class Settings(BaseSettings):
         "expected to start within this many seconds (duration estimator); they "
         "still start if the wait turns out longer or the model is loading or "
         "queued. 0 = always play. Per session/response: thinking_min_wait_s.",
+    )
+    realtime_music_dir: str = Field(
+        default="/data/realtime/music",
+        description="Waiting music library (thinking_sound file:<name> / shuffle), "
+        "managed from the panel; stored converted (mono WAV, 24 kHz).",
+    )
+    realtime_thinking_duck_db: float | Literal["pause"] = Field(
+        default=-14.0,
+        description="dB the waiting music drops under a waiting phrase (<= 0; 0 = "
+        "it does not drop) or 'pause' (it stops while the phrase plays). Per "
+        "session/response: thinking_duck_db.",
+    )
+    realtime_thinking_phrase_gain_db: float = Field(
+        default=-6.0,
+        ge=-30,
+        le=6,
+        description="Level of the waiting and status phrases against the answer's "
+        "voice, in dB. Per session/response: thinking_phrase_gain_db.",
     )
     realtime_error_cue: str = Field(
         default="descend",

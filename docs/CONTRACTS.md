@@ -380,6 +380,25 @@ y un estado 4xx/5xx representativo en error.
 Los sonidos de espera (`thinking_audio`: frases, música, señal de respuesta)
 y el calentamiento de TTS/STT al abrir la sesión no se registran.
 
+#### Mezcla de los sonidos de espera (0.202)
+
+`_thinking_filler` arma cada trozo de 0,25 s en PCM16 mono a la tasa de salida
+y lo codifica al final.
+
+- **El fondo** («cama», `core/realtime_waiting_mix`):
+  - `LoopBed`: `music`/`tone`;
+  - `StageBed`: `adaptive`, por estado;
+  - `TrackBed`: `file:`/`shuffle`, pistas de `core/realtime_music` con fundido
+    de entrada y salida.
+- **La frase de espera o de estado** va con la ganancia de
+  `thinking_phrase_gain_db` y se mezcla con el fondo limitando la suma.
+- **El fondo bajo la frase** baja con `Ducker` (`thinking_duck_db`: 0,15 s para
+  bajar y 0,4 s para subir) y su posición sigue avanzando. Con `"pause"` deja
+  de sonar y no avanza.
+- **La biblioteca** está en `realtime_music_dir` (montaje `./data/realtime`):
+  WAV mono de 24 kHz con el RMS de la música sintética. Si falta una pista,
+  suena `music` y queda un aviso en el log.
+
 #### Primera palabra de los turnos de voz (0.200)
 
 Cada `realtime_chat` con el modelo ya cargado guarda en `request_stats`:

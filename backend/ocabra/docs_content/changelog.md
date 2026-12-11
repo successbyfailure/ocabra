@@ -16,6 +16,27 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.202.0 — 2026-12-11
+
+- **Realtime: música de espera propia.** Los administradores suben pistas en
+  Ajustes → General (mp3, ogg, wav, flac o m4a, hasta 20 MB). Se convierten a
+  mono, con el mismo volumen que la música sintética.
+  - Se eligen con `thinking_sound`: `"file:<nombre>"` para una pista en bucle,
+    o `"shuffle"` para una distinta en cada espera, sin repetir hasta
+    agotarlas.
+  - `GET /ocabra/realtime/music` lista las pistas.
+  - Si una pista ya no existe, suena la música de siempre.
+- **La música baja bajo la frase de espera, en vez de cortarse.** Antes la
+  frase («Déjame pensar…») sustituía a la música. Ahora la música baja
+  (`thinking_duck_db`, −14 dB por defecto), sigue sonando y vuelve a subir al
+  acabar la frase. `0` no la baja; `"pause"` la para como antes.
+- **Las frases de espera suenan más bajas que la respuesta**
+  (`thinking_phrase_gain_db`, −6 dB por defecto). Afecta a las genéricas y a
+  las de estado, no a la respuesta.
+- Los tres ajustes se cambian en el panel, por sesión (`session.update`) o por
+  respuesta (`response.create`). Para el cliente sigue siendo un solo flujo de
+  audio con `filler: true`.
+
 ## 0.201.0 — 2026-12-10
 
 - **Un agente puede encargar trabajo a un subagente sin quedarse esperando.**

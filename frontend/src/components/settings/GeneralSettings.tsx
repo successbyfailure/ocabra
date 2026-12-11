@@ -7,6 +7,8 @@ import type { ServerConfig } from "@/types"
 interface GeneralSettingsProps {
   config: ServerConfig
   onSave: (patch: Partial<ServerConfig>) => Promise<void>
+  /** Pistas de la biblioteca de música de espera (Ajustes → General). */
+  musicTracks?: string[]
 }
 
 interface ModelOption {
@@ -32,7 +34,7 @@ const STATUS_STAGES: { key: string; label: string }[] = [
   { key: "error", label: "Error" },
 ]
 
-export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
+export function GeneralSettings({ config, onSave, musicTracks = [] }: GeneralSettingsProps) {
   const [logLevel, setLogLevel] = useState(config.logLevel)
   const [energyCostEurKwh, setEnergyCostEurKwh] = useState(config.energyCostEurKwh)
   const [idleTimeoutSeconds, setIdleTimeoutSeconds] = useState(config.idleTimeoutSeconds)
@@ -55,6 +57,11 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
   const [rtThinkingSound, setRtThinkingSound] = useState(config.realtimeThinkingSound ?? "music")
   const [rtErrorCue, setRtErrorCue] = useState(config.realtimeErrorCue ?? "descend")
   const [rtMinWait, setRtMinWait] = useState(decimalText(config.realtimeThinkingMinWaitS ?? 5))
+  const [rtDuckPause, setRtDuckPause] = useState(config.realtimeThinkingDuckDb === "pause")
+  const [rtDuckDb, setRtDuckDb] = useState(
+    decimalText(typeof config.realtimeThinkingDuckDb === "number" ? config.realtimeThinkingDuckDb : -14),
+  )
+  const [rtPhraseGain, setRtPhraseGain] = useState(decimalText(config.realtimeThinkingPhraseGainDb ?? -6))
   const [rtStatusOn, setRtStatusOn] = useState(config.realtimeStatusPhrasesEnabled ? "on" : "off")
   const [rtStatusPhrases, setRtStatusPhrases] = useState<Record<string, string>>(
     config.realtimeStatusPhrases ?? {},
@@ -80,6 +87,11 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     setRtThinkingSound(config.realtimeThinkingSound ?? "music")
     setRtErrorCue(config.realtimeErrorCue ?? "descend")
     setRtMinWait(decimalText(config.realtimeThinkingMinWaitS ?? 5))
+    setRtDuckPause(config.realtimeThinkingDuckDb === "pause")
+    setRtDuckDb(
+      decimalText(typeof config.realtimeThinkingDuckDb === "number" ? config.realtimeThinkingDuckDb : -14),
+    )
+    setRtPhraseGain(decimalText(config.realtimeThinkingPhraseGainDb ?? -6))
     setRtStatusOn(config.realtimeStatusPhrasesEnabled ? "on" : "off")
     setRtStatusPhrases(config.realtimeStatusPhrases ?? {})
     setRtTtsSpeed(decimalText(config.realtimeTtsSpeed ?? 1))
@@ -99,6 +111,8 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
     config.realtimeThinkingSound,
     config.realtimeErrorCue,
     config.realtimeThinkingMinWaitS,
+    config.realtimeThinkingDuckDb,
+    config.realtimeThinkingPhraseGainDb,
     config.realtimeStatusPhrasesEnabled,
     config.realtimeStatusPhrases,
     config.realtimeTtsSpeed,
@@ -161,6 +175,16 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
       toast.error("Sin sonidos si la respuesta llega antes de: un número entre 0 y 120.")
       return
     }
+    const duckDb = parseDecimal(rtDuckDb)
+    if (!rtDuckPause && !(duckDb >= -60 && duckDb <= 0)) {
+      toast.error("La música baja: un número entre -60 y 0 dB (0 = no baja).")
+      return
+    }
+    const phraseGain = parseDecimal(rtPhraseGain)
+    if (!(phraseGain >= -30 && phraseGain <= 6)) {
+      toast.error("Volumen de las frases: un número entre -30 y 6 dB.")
+      return
+    }
     const speed = parseDecimal(rtTtsSpeed)
     if (!(speed >= 0.25 && speed <= 4)) {
       toast.error("Velocidad de la voz: un número entre 0,25 y 4 (1 = normal).")
@@ -186,6 +210,8 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
         realtimeThinkingSound: rtThinkingSound,
         realtimeErrorCue: rtErrorCue,
         realtimeThinkingMinWaitS: minWait,
+        realtimeThinkingDuckDb: rtDuckPause ? "pause" : duckDb,
+        realtimeThinkingPhraseGainDb: phraseGain,
         realtimeStatusPhrasesEnabled: rtStatusOn === "on",
         realtimeStatusPhrases: Object.fromEntries(
           STATUS_STAGES.map(({ key }) => [key, (rtStatusPhrases[key] ?? "").trim()]),
@@ -353,6 +379,14 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
               { value: "adaptive", label: "Música que cuenta el estado (por capas)" },
               { value: "music", label: "Música suave (ascensor)" },
               { value: "tone", label: "Tono suave cada 2,5 s" },
+              ...(musicTracks.length
+                ? [{ value: "shuffle", label: "Mezcla aleatoria de la biblioteca" }]
+                : []),
+              ...musicTracks.map((name) => ({ value: `file:${name}`, label: `Pista: ${name}` })),
+              ...(rtThinkingSound.startsWith("file:") &&
+              !musicTracks.includes(rtThinkingSound.slice(5))
+                ? [{ value: rtThinkingSound, label: `Pista: ${rtThinkingSound.slice(5)} (no existe)` }]
+                : []),
               { value: "none", label: "Ninguno (silencio)" },
             ]}
           />
@@ -379,6 +413,47 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
           <p className="text-xs text-muted-foreground">
             Según la estimación de cuánto tardará en empezar a contestar. Si al final tarda más, o el
             modelo está cargando o en cola, suenan igual. 0 = siempre.
+          </p>
+        </div>
+        <div className="space-y-1">
+          <span className="text-sm text-muted-foreground">La música bajo una frase de espera</span>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label="Cuánto baja la música (dB)"
+              disabled={rtDuckPause}
+              value={rtDuckDb}
+              onChange={(e) => setRtDuckDb(e.target.value)}
+              className="w-24 rounded-md border border-border bg-background px-3 py-2 text-sm disabled:opacity-50"
+            />
+            <span className="text-xs text-muted-foreground">dB</span>
+            <label className="flex items-center gap-1 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={rtDuckPause}
+                onChange={(e) => setRtDuckPause(e.target.checked)}
+              />
+              Pararla
+            </label>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Baja y sigue sonando mientras se dice la frase (0 = no baja); «Pararla» la detiene como
+            antes.
+          </p>
+        </div>
+        <div className="space-y-1">
+          <span className="text-sm text-muted-foreground">Volumen de las frases de espera (dB)</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            aria-label="Volumen de las frases de espera (dB)"
+            value={rtPhraseGain}
+            onChange={(e) => setRtPhraseGain(e.target.value)}
+            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+          />
+          <p className="text-xs text-muted-foreground">
+            Respecto a la voz de la respuesta: −6 = más bajas, 0 = igual.
           </p>
         </div>
         <div className="space-y-1">
@@ -470,7 +545,8 @@ export function GeneralSettings({ config, onSave }: GeneralSettingsProps) {
         <code>response.create</code>): <code>reasoning_effort</code>, <code>thinking_audio</code>,{" "}
         <code>thinking_phrases</code>, <code>thinking_phrase_interval_s</code>,{" "}
         <code>thinking_sound</code>, <code>answer_cue</code>, <code>error_cue</code>,{" "}
-        <code>status_phrases</code>, <code>thinking_min_wait_s</code>, <code>tts_cache</code>,{" "}
+        <code>status_phrases</code>, <code>thinking_min_wait_s</code>,{" "}
+        <code>thinking_duck_db</code>, <code>thinking_phrase_gain_db</code>, <code>tts_cache</code>,{" "}
         <code>speed</code>.
       </p>
 

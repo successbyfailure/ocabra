@@ -20,6 +20,7 @@ import { PrivacySettings } from "@/components/settings/PrivacySettings"
 import { ApiAccessSettings } from "@/components/settings/ApiAccessSettings"
 import { GenerationServicesSettings } from "@/components/settings/GenerationServicesSettings"
 import { GeneralSettings } from "@/components/settings/GeneralSettings"
+import { RealtimeMusicLibrary } from "@/components/settings/RealtimeMusicLibrary"
 import { GlobalSchedules } from "@/components/settings/GlobalSchedules"
 import { GPUSettings } from "@/components/settings/GPUSettings"
 import { MultiGpuLoadSettings } from "@/components/settings/MultiGpuLoadSettings"
@@ -217,6 +218,7 @@ function LocalSettings() {
     setSearchParams(next === "general" ? {} : { tab: next }, { replace: true })
   const [loading, setLoading] = useState(true)
   const [config, setConfig] = useState<ServerConfig>(EMPTY_CONFIG)
+  const [musicTracks, setMusicTracks] = useState<string[]>([])
   const [gpus, setGpus] = useState<GPUState[]>([])
   const [localModels, setLocalModels] = useState<LocalModel[]>([])
 
@@ -338,7 +340,8 @@ function LocalSettings() {
 
           <Tabs.Content value="general">
             <div className="grid gap-4">
-              <GeneralSettings config={config} onSave={savePatch} />
+              <GeneralSettings config={config} onSave={savePatch} musicTracks={musicTracks} />
+              <RealtimeMusicLibrary onChange={setMusicTracks} />
               <ApiAccessSettings config={config} onSave={savePatch} />
               <PrivacySettings config={config} onSave={savePatch} />
               <SelfUpdateSettings />

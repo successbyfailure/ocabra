@@ -230,6 +230,18 @@ class ServerConfigPatch(BaseModel):
         le=120,
         description="No waiting sounds when the answer is expected within this many seconds.",
     )
+    realtime_thinking_duck_db: float | str | None = Field(
+        default=None,
+        alias="realtimeThinkingDuckDb",
+        description="dB the waiting music drops under a phrase (<= 0) or 'pause'.",
+    )
+    realtime_thinking_phrase_gain_db: float | None = Field(
+        default=None,
+        alias="realtimeThinkingPhraseGainDb",
+        ge=-30,
+        le=6,
+        description="Level of the waiting phrases against the answer, in dB.",
+    )
     realtime_error_cue: str | None = Field(
         default=None,
         alias="realtimeErrorCue",
@@ -490,6 +502,8 @@ def _build_config_response(request: Request) -> dict[str, Any]:
         "realtimeTtsSpeed": settings.realtime_default_tts_speed,
         "realtimeThinkingSound": settings.realtime_thinking_sound,
         "realtimeErrorCue": settings.realtime_error_cue,
+        "realtimeThinkingDuckDb": settings.realtime_thinking_duck_db,
+        "realtimeThinkingPhraseGainDb": settings.realtime_thinking_phrase_gain_db,
         "realtimeThinkingMinWaitS": settings.realtime_thinking_min_wait_s,
         "realtimeStatusPhrasesEnabled": settings.realtime_status_phrases_enabled,
         "realtimeStatusPhrases": settings.realtime_status_phrases,
@@ -901,16 +915,45 @@ async def patch_config(
         await _persist("realtime_answer_cue", value)
     if "realtime_thinking_sound" in payload:
         value = str(payload["realtime_thinking_sound"] or "none").strip().lower()
-        if value not in ("music", "tone", "adaptive", "none"):
+        raw_sound = str(payload["realtime_thinking_sound"] or "none").strip()
+        if raw_sound.lower().startswith("file:") and raw_sound[5:].strip():
+            value = "file:" + raw_sound[5:].strip()
+        elif value not in ("music", "tone", "adaptive", "shuffle", "none"):
             raise HTTPException(
                 status_code=422,
-                detail="realtimeThinkingSound must be music, tone, adaptive or none",
+                detail="realtimeThinkingSound must be music, tone, adaptive, shuffle, "
+                "file:<track> or none",
             )
         settings.realtime_thinking_sound = value
         await _persist("realtime_thinking_sound", value)
     if payload.get("realtime_thinking_min_wait_s") is not None:
         settings.realtime_thinking_min_wait_s = float(payload["realtime_thinking_min_wait_s"])
         await _persist("realtime_thinking_min_wait_s", settings.realtime_thinking_min_wait_s)
+    if payload.get("realtime_thinking_duck_db") is not None:
+        raw = payload["realtime_thinking_duck_db"]
+        if isinstance(raw, str) and raw.strip().lower() == "pause":
+            duck: float | str = "pause"
+        else:
+            try:
+                duck = float(raw)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail="realtimeThinkingDuckDb must be a number <= 0 or 'pause'",
+                ) from exc
+            if not -60 <= duck <= 0:
+                raise HTTPException(
+                    status_code=422, detail="realtimeThinkingDuckDb must be between -60 and 0"
+                )
+        settings.realtime_thinking_duck_db = duck
+        await _persist("realtime_thinking_duck_db", duck)
+    if payload.get("realtime_thinking_phrase_gain_db") is not None:
+        settings.realtime_thinking_phrase_gain_db = float(
+            payload["realtime_thinking_phrase_gain_db"]
+        )
+        await _persist(
+            "realtime_thinking_phrase_gain_db", settings.realtime_thinking_phrase_gain_db
+        )
     if "realtime_error_cue" in payload:
         value = str(payload["realtime_error_cue"] or "none").strip().lower()
         if value not in ("descend", "none"):
