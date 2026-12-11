@@ -187,8 +187,43 @@ class ModelLoadStat(Base):
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     gpu_count: Mapped[int | None] = mapped_column(Integer)
     gpu_indices: Mapped[str | None] = mapped_column(Text)
+    # 0071: «ok» or «failed» (with ``error``); size of the weights loaded,
+    # bytes the worker read from disk while loading (page-cache hits excluded),
+    # VRAM it took and what triggered it (request / background / system).
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="ok", server_default="ok")
+    error: Mapped[str | None] = mapped_column(Text)
+    weights_bytes: Mapped[int | None] = mapped_column(sa.BigInteger)
+    disk_read_bytes: Mapped[int | None] = mapped_column(sa.BigInteger)
+    vram_mb: Mapped[int | None] = mapped_column(Integer)
+    trigger: Mapped[str | None] = mapped_column(String(32))
 
     __table_args__ = (Index("ix_model_load_stats_started_at_model", "started_at", "model_id"),)
+
+
+class ModelUnloadStat(Base):
+    """One row per model unload: why, for whom, how long it stayed and how
+    much it served (0071)."""
+
+    __tablename__ = "model_unload_stats"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    model_id: Mapped[str] = mapped_column(String(512), nullable=False)
+    backend_type: Mapped[str | None] = mapped_column(String(64))
+    unloaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    loaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    residency_s: Mapped[float | None] = mapped_column(Float)
+    requests_served: Mapped[int | None] = mapped_column(Integer)
+    # vram_pressure, pressure, idle, background_make_room, vision_release,
+    # manual, busy_timeout, runtime_context_switch…
+    reason: Mapped[str] = mapped_column(String(64), nullable=False)
+    # The model whose load made room by evicting this one, when known.
+    evicted_for: Mapped[str | None] = mapped_column(String(512))
+    gpu_indices: Mapped[str | None] = mapped_column(Text)
+    vram_mb: Mapped[int | None] = mapped_column(Integer)
+
+    __table_args__ = (
+        Index("ix_model_unload_stats_unloaded_at_model", "unloaded_at", "model_id"),
+    )
 
 
 class ServiceGenerationStat(Base):

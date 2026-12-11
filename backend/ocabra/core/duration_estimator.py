@@ -752,6 +752,7 @@ class DurationEstimator:
                         FROM model_load_stats
                         WHERE started_at > :cutoff
                           AND duration_ms IS NOT NULL
+                          AND status = 'ok'
                         GROUP BY split_part(model_id, '::', 1)
                         """
                     ),

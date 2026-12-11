@@ -380,6 +380,31 @@ y un estado 4xx/5xx representativo en error.
 Los sonidos de espera (`thinking_audio`: frases, música, señal de respuesta)
 y el calentamiento de TTS/STT al abrir la sesión no se registran.
 
+#### Cargas y expulsiones de modelos (0.203)
+
+**Cargas** (`model_load_stats`): cada carga, también las que fallan
+(`status`: `ok`, `failed`, o `rejected` si la admisión no encontró sitio).
+Guarda `weights_bytes` (`core/model_churn.weights_bytes`: GGUF con sus trozos o
+la carpeta de Hugging Face), `disk_read_bytes` (`/proc/<pid>/io`), `vram_mb` y
+`trigger` (`request`, `background` o `system`). Los consumidores del tiempo de
+carga filtran `status = 'ok'`.
+
+**Descargas** (`model_unload_stats`): una fila por descarga con su `reason`,
+`evicted_for` (el modelo para el que se hizo sitio), `residency_s` y
+`requests_served` (`ModelManager._served_since_load`).
+`GET /ocabra/stats/model-churn` (`stats/model_churn.py`) agrega todo esto.
+Cuenta como intercambio una expulsión seguida de otra carga del mismo modelo
+en 10 minutos.
+
+**Gracia de recién cargado:** `ModelManager._fresh_until`
+(`eviction_fresh_load_grace_s`). `claim_for_eviction` la respeta y
+`_evict_one` la espera, salvo el vigilante, que salta el modelo. La primera
+petición (`try_begin_request`/`rebind_request`) la cierra.
+
+**GPU retenida por voz:** `_raise_if_session_blocks` lanza
+`GPUHeldBySessionError` antes de expulsar si ni vaciando lo expulsable cabe la
+carga. `ensure_loaded` lo convierte en 503 `gpu_held_by_session`.
+
 #### Mezcla de los sonidos de espera (0.202)
 
 `_thinking_filler` arma cada trozo de 0,25 s en PCM16 mono a la tasa de salida

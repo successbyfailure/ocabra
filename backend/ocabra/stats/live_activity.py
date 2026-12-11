@@ -1112,6 +1112,7 @@ async def typical_load_ms() -> dict[str, int]:
             .where(
                 ModelLoadStat.started_at > sa.func.now() - sa.text("interval '30 days'"),
                 ModelLoadStat.duration_ms > 0,
+                ModelLoadStat.status == "ok",
             )
             .group_by(canonical)
         )

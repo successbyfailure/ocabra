@@ -648,6 +648,16 @@ async def _do_ensure_loaded_inner(
                     "background requests wait until there is.",
                     RETRY_AFTER_NO_VRAM_S,
                 ) from exc
+            from ocabra.core.scheduler import GPUHeldBySessionError
+
+            if isinstance(exc, GPUHeldBySessionError):
+                raise _openai_error(
+                    str(exc),
+                    "server_error",
+                    code="gpu_held_by_session",
+                    status_code=503,
+                    headers={"Retry-After": "30"},
+                ) from exc
             if isinstance(exc, InsufficientVRAMError):
                 retried_state = await _wait_for_service_gpu_and_retry_load(
                     model_manager, model_id, state

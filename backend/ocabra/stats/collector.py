@@ -1356,6 +1356,7 @@ def _stream_error_status(code: str | None) -> int:
     """Map an in-band streaming error to the status recorded in request stats."""
     return {
         "insufficient_vram": 409,
+        "gpu_held_by_session": 503,
         "model_at_capacity": 429,
         "model_load_failed": 503,
         "model_load_timeout": 503,

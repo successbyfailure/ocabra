@@ -5,7 +5,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.202.1"
+APP_VERSION = "0.203.0"
 
 
 class Settings(BaseSettings):
@@ -783,6 +783,13 @@ class Settings(BaseSettings):
     # Before evicting a model another one is waiting for, keep it this long
     # after its last request ends in case its client sends the next one
     # (agents chain them 0.1-0.6 s apart). 0 disables it.
+    # /rerank and /score on vLLM: cut each query+document pair to the model's
+    # context instead of a 400 for one long document (truncate_prompt_tokens).
+    rerank_auto_truncate: bool = True
+    # A model that just loaded is not evicted until the requests that waited
+    # for it reach it, or this many seconds pass (a load queued behind used to
+    # evict it in that gap: «All connection attempts failed», 2026-12-11).
+    eviction_fresh_load_grace_s: float = 15.0
     eviction_followup_grace_s: float = 4.0
     # ...but only for this long since the eviction started: a client that
     # never stops would otherwise keep the GPU from the waiting model.

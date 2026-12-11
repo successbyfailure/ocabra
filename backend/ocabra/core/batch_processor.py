@@ -40,7 +40,12 @@ _TRANSIENT_BATCH_ERROR_CODES = frozenset({"insufficient_vram"})
 # already evicted and retried once; a requeued line gets another go once the
 # card frees up (2026-11-12: a diarized batch failed line after line).
 _TRANSIENT_BATCH_503_CODES = frozenset(
-    {"diarization_out_of_memory", "transcription_out_of_memory", "worker_unloaded"}
+    {
+        "diarization_out_of_memory",
+        "transcription_out_of_memory",
+        "worker_unloaded",
+        "gpu_held_by_session",
+    }
 )
 
 

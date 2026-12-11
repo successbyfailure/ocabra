@@ -56,7 +56,7 @@ Consulta `GET /v1/models` para ver los modelos disponibles.
 | **Escalado de fotos** | `/v1/images/upscale` (multipart; devuelve la imagen o `b64_json`) | upscaler (Real-ESRGAN, UltraSharp, Remacri…) |
 | **Generacion de musica** | `/v1/audio/generate` | acestep |
 | **Generacion de video (con audio)** | `/v1/videos` (asincrono) | comfyui_video (LTX-2.5) |
-| **Reranking** | `/v1/rerank` | vllm |
+| **Reranking** | `/v1/rerank` (cada par consulta+documento se recorta al contexto del modelo en vez de dar 400; manda un `truncate_prompt_tokens` explícito para otro tope) | vllm |
 | **Scoring de pares** | `/v1/score` | vllm |
 | **Pooling** | `/v1/pooling` | vllm |
 | **Clasificacion de texto** | `/v1/classify` | vllm |
@@ -233,6 +233,9 @@ Los modelos se cargan **bajo demanda**. Una petición a un modelo frío mantiene
 - La respuesta incluye los headers `X-Ocabra-Model-Status`, `X-Ocabra-Model-Id` y, si aún no está cargado, `X-Ocabra-Expected-Wait-Seconds`.
 - Durante la carga, el stream SSE emite **comentarios** (`: {...}`) como keepalive y pista de estado. Las líneas SSE que empiezan por `:` son comentarios y las ignora todo parser conforme (el SDK de OpenAI incluido) — **no las parsees como chunks**.
 - Para consultar el estado sin lanzar la petición: `GET /v1/models/{id}` → el campo `ocabra` incluye `status`, `loaded` y `expected_wait_seconds`.
+- **Sin sitio en la GPU:** `409 insufficient_vram` con `Retry-After`; la memoria se libera cuando otros modelos quedan ociosos.
+- **La GPU la retiene una sesión de voz:** `503 gpu_held_by_session` con `Retry-After: 30`, al momento, en vez de intentar una carga que no cabe. El mensaje dice qué modelo retiene la sesión; reintenta cuando acabe. Las líneas de Batches lo reintentan solas.
+- **Un modelo recién cargado** no se expulsa hasta que le llegan las peticiones que esperaban su carga.
 
 ## Transcripción (STT)
 

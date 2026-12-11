@@ -64,7 +64,54 @@ export type RoutingDecisionsResponse = {
 };
 
 
+export interface ModelChurnModel {
+  model: string;
+  loads: number;
+  failedLoads: number;
+  rejectedLoads: number;
+  loadSeconds: number | null;
+  avgLoadSeconds: number | null;
+  weightsGb: number | null;
+  diskReadGb: number | null;
+  unloads: number;
+  evicted: number;
+  evictedOthers: number;
+  swaps: number;
+  avgResidencyMin: number | null;
+  avgRequestsPerLoad: number | null;
+  medianRequestsPerLoad: number | null;
+  shortStays: number;
+}
+
+export interface ModelChurnStats {
+  bucket: "hour" | "day";
+  swapWindowMin: number;
+  shortResidencyS: number;
+  totals: {
+    loads: number;
+    failedLoads: number;
+    rejectedLoads: number;
+    loadSeconds: number | null;
+    weightsGb: number | null;
+    diskReadGb: number | null;
+    unloads: number;
+    evictions: number;
+    swaps: number;
+    shortStays: number;
+    avgRequestsPerLoad: number | null;
+  };
+  unloadReasons: { reason: string; count: number }[];
+  pairs: { by: string; victim: string; count: number }[];
+  models: ModelChurnModel[];
+  series: { t: string; loads: number; failedLoads: number; loadSeconds: number | null; evictions: number }[];
+}
+
 export const statsApiModule = {
+  modelChurn: (params: StatsParams) => {
+    const query = buildQuery({ from: params.from, to: params.to });
+    return request<ModelChurnStats>("GET", `/ocabra/stats/model-churn${query}`);
+  },
+
   routingStats: (params: StatsParams) => {
     const query = buildQuery({ from: params.from, to: params.to });
     return request<unknown>("GET", `/ocabra/stats/routing${query}`).then(

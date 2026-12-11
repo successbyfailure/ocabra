@@ -17,6 +17,18 @@ class InsufficientVRAMError(Exception):
     pass
 
 
+class GPUHeldBySessionError(InsufficientVRAMError):
+    """The card cannot make room because a live Realtime session holds a
+    model on it (never evicted) and the rest would not be enough. Raised at
+    once instead of after ~25 s of trying (2026-12-11): the request gets a
+    503 with ``Retry-After`` saying why."""
+
+    def __init__(self, message: str, *, gpu_index: int, held: list[str]) -> None:
+        super().__init__(message)
+        self.gpu_index = gpu_index
+        self.held = held
+
+
 class GPUScheduler:
     def __init__(self, gpu_manager, model_manager=None) -> None:
         self._gpu_manager = gpu_manager

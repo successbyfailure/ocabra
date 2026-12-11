@@ -18,6 +18,7 @@ import { ApiKeyPanel } from "@/components/stats/ApiKeyPanel"
 import { FederationPanel } from "@/components/stats/FederationPanel"
 import { AgentsPanel } from "@/components/stats/AgentsPanel"
 import { RoutingPanel } from "@/components/stats/RoutingPanel"
+import { ModelChurnPanel } from "@/components/stats/ModelChurnPanel"
 import { BatchPriorityPanel } from "@/components/stats/BatchPriorityPanel"
 import { ZeroDataNotice } from "@/components/common/ZeroDataNotice"
 import type {
@@ -622,6 +623,11 @@ export function Stats() {
               </Tabs.Trigger>
             )}
             {isManagerOrAdmin && (
+              <Tabs.Trigger value="loads" className={tabTriggerClass("loads")}>
+                Cargas
+              </Tabs.Trigger>
+            )}
+            {isManagerOrAdmin && (
               <Tabs.Trigger value="routing" className={tabTriggerClass("routing")}>
                 Routing
               </Tabs.Trigger>
@@ -705,6 +711,12 @@ export function Stats() {
             {isManagerOrAdmin && (
               <Tabs.Content value="batches">
                 <BatchPriorityPanel from={params.from} to={params.to} />
+              </Tabs.Content>
+            )}
+
+            {isManagerOrAdmin && (
+              <Tabs.Content value="loads">
+                <ModelChurnPanel from={params.from} to={params.to} />
               </Tabs.Content>
             )}
 

@@ -1343,7 +1343,9 @@ class TestPoolingEndpoints:
 
         assert resp.status_code == 200
         app.state.worker_pool.forward_request.assert_called_once_with(
-            "e5-base", "/score", {"model": "e5-base", "queries": "a", "documents": "b"}
+            "e5-base",
+            "/score",
+            {"model": "e5-base", "queries": "a", "documents": "b", "truncate_prompt_tokens": -1},
         )
 
     def test_score_accepts_batch_queries_and_documents(self):
@@ -1369,7 +1371,9 @@ class TestPoolingEndpoints:
         resp = client.post("/v1/score", json=payload)
 
         assert resp.status_code == 200
-        app.state.worker_pool.forward_request.assert_called_once_with("e5-base", "/score", payload)
+        app.state.worker_pool.forward_request.assert_called_once_with(
+            "e5-base", "/score", {**payload, "truncate_prompt_tokens": -1}
+        )
 
     def test_score_rejects_mismatched_batch_lengths(self):
         from ocabra.backends.base import BackendCapabilities
@@ -1443,7 +1447,7 @@ class TestPoolingEndpoints:
 
         assert resp.status_code == 200
         app.state.worker_pool.forward_request.assert_called_once_with(
-            "bge-reranker", "/rerank", payload
+            "bge-reranker", "/rerank", {**payload, "truncate_prompt_tokens": -1}
         )
 
     def test_rerank_uses_profile_id_advertised_by_warm_peer(self):
@@ -1542,6 +1546,7 @@ class TestPoolingEndpoints:
                 "query": "best retrieval model",
                 "documents": ["alpha", "beta"],
                 "top_n": 1,
+                "truncate_prompt_tokens": -1,
             },
         )
 

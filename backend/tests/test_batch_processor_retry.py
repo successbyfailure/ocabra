@@ -106,3 +106,8 @@ def test_without_preemptions_the_window_does_not_move() -> None:
     assert not deadline.passed()
     now[0] = 360.0
     assert deadline.passed()
+
+
+def test_a_card_held_by_a_voice_session_is_transient() -> None:
+    assert _is_transient_batch_error(503, {"code": "gpu_held_by_session"}) is True
+

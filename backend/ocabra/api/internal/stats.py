@@ -37,6 +37,38 @@ async def request_stats(
 
 
 @router.get(
+    "/stats/model-churn",
+    summary="Model loads and evictions",
+    description=(
+        "Loads (ok, failed, rejected for lack of VRAM), time spent loading, GB of "
+        "weights loaded and read from disk, unloads by reason, evictions, swaps "
+        "(evicted and reloaded within 10 min), requests served per load, who "
+        "evicts whom, and an hourly (daily beyond 72 h) series."
+    ),
+)
+async def model_churn_stats(
+    from_dt: datetime | None = Query(None, alias="from"),
+    to_dt: datetime | None = Query(None, alias="to"),
+    _user: UserContext = Depends(require_role("user")),
+) -> dict:
+    """Return model load/eviction statistics for the window (default: last 24 h).
+
+    Any authenticated user (role ``user``); global data, nothing per user.
+
+    Args:
+        from_dt: Window start (query ``from``, ISO 8601).
+        to_dt: Window end (query ``to``, ISO 8601).
+
+    Returns:
+        ``totals``, ``unloadReasons``, ``pairs`` (``by`` evicted ``victim``),
+        ``models`` (per model) and ``series``.
+    """
+    from ocabra.stats.model_churn import get_model_churn_stats
+
+    return await get_model_churn_stats(from_dt, to_dt)
+
+
+@router.get(
     "/stats/gpu",
     summary="GPU usage statistics",
     description=(

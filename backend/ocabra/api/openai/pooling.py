@@ -185,6 +185,25 @@ def _normalize_score_request(body: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def auto_truncate_pairs(state: Any, forward_path: str, body: dict[str, Any]) -> dict[str, Any]:
+    """``/rerank`` and ``/score`` on vLLM: cut each query+document pair to the
+    model's context (``truncate_prompt_tokens: -1``, with its own tokenizer)
+    instead of answering 400 for one long document — what other rerank APIs
+    do (2026-12-10: bge-reranker-v2-m3, «maximum context length is 4096
+    tokens»). The client keeps control: an explicit ``truncate_prompt_tokens``
+    is left alone, and ``rerank_auto_truncate=false`` turns it off."""
+    from ocabra.config import settings
+
+    if (
+        forward_path not in ("/rerank", "/score")
+        or getattr(state, "backend_type", None) != "vllm"
+        or not settings.rerank_auto_truncate
+        or "truncate_prompt_tokens" in body
+    ):
+        return body
+    return {**body, "truncate_prompt_tokens": -1}
+
+
 def _normalize_rerank_documents(documents: list[Any]) -> list[str]:
     normalized: list[str] = []
     for index, item in enumerate(documents):
@@ -290,6 +309,7 @@ async def _resolve_and_forward(
     check_capability(state, capability, endpoint_label)
 
     merged_body = merge_profile_defaults(profile, body)
+    merged_body = auto_truncate_pairs(state, forward_path, merged_body)
     # El worker que resolve_profile ha cargado: su clave incluye el preset de
     # runtime, que compute_worker_key(base, load_overrides) no ve.
     worker_key = state.model_id

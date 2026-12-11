@@ -857,6 +857,7 @@ async def get_performance_stats(
                 GREATEST(COALESCE(duration_ms, 0), 0) AS dur
             FROM model_load_stats
             WHERE started_at BETWEEN :from_dt AND :to_dt
+              AND status = 'ok'
         ),
         keyed AS (
             SELECT

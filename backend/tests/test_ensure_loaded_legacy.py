@@ -128,3 +128,27 @@ def test_ollama_paths_reject_a_non_object_body_with_400(path):
         path, content=b"[]", headers={"content-type": "application/json"}
     )
     assert resp.status_code == 400, resp.text
+
+
+@pytest.mark.asyncio
+async def test_a_card_held_by_a_voice_session_is_a_503_that_says_why():
+    from ocabra.core.inference import loading as _loading
+    from ocabra.core.scheduler import GPUHeldBySessionError
+
+    mm = MagicMock()
+    mm.get_state = AsyncMock(return_value=_state(ModelStatus.UNLOADED))
+    mm.load = AsyncMock(
+        side_effect=GPUHeldBySessionError("GPU 1 is busy with a voice", gpu_index=1, held=["g"])
+    )
+    with (
+        patch.object(_loading, "_wait_for_eviction_claim", AsyncMock(side_effect=lambda m, i, s: s)),
+        patch.object(
+            _loading, "_wait_for_unloading_transition", AsyncMock(side_effect=lambda m, i, s: s)
+        ),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await _loading._do_ensure_loaded(mm, "ollama/qwen3:8b")
+    assert exc.value.status_code == 503
+    assert exc.value.detail["error"]["code"] == "gpu_held_by_session"
+    assert exc.value.headers.get("Retry-After") == "30"
+

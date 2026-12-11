@@ -472,6 +472,13 @@ class ModelManager:
         # model_id -> time.monotonic() when its last request ended; the
         # follow-up grace (``_followup_grace``) counts from there.
         self._went_idle_at: dict[str, float] = {}
+        # A model just loaded, until its first request arrives or
+        # ``eviction_fresh_load_grace_s`` pass: not claimable for eviction.
+        self._fresh_until: dict[str, float] = {}
+        # Model churn statistics (core/model_churn.py): requests served since
+        # the model loaded, and the model an eviction made room for.
+        self._served_since_load: dict[str, int] = {}
+        self._evicted_for: dict[str, str] = {}
         self._active_requests: dict[str, ActiveRequest] = {}  # request_id -> ActiveRequest
         # model_id -> blocking service_id, for requests parked in
         # _wait_for_service_gpu_and_retry_load (see _deps.py). Surfaced via
@@ -749,6 +756,9 @@ class ModelManager:
             else:
                 self._in_flight[old_model_id] = old_count - 1
             self._in_flight[new_model_id] = self._in_flight.get(new_model_id, 0) + 1
+            self._fresh_until.pop(new_model_id, None)
+            if new_model_id in self._served_since_load:
+                self._served_since_load[new_model_id] += 1
             active.model_id = new_model_id
 
     def cancel_request(self, request_id: str) -> dict | None:
@@ -914,6 +924,9 @@ class ModelManager:
                 self._background_only.discard(self._canonical_runtime_model_id(model_id))
             request_id = str(uuid.uuid4())
             self._in_flight[model_id] = current + 1
+            self._fresh_until.pop(model_id, None)
+            if model_id in self._served_since_load:
+                self._served_since_load[model_id] += 1
             # Capture the asyncio task owning this request so a later
             # ``cancel_request`` can abort it. Safe when called from a
             # synchronous admission path (returns None).
@@ -1243,10 +1256,40 @@ class ModelManager:
         Always pair with :meth:`release_eviction_claim`.
         """
         with self._in_flight_lock:
-            if self._in_flight.get(model_id, 0) > 0:
+            if self._in_flight.get(model_id, 0) > 0 or self.is_fresh(model_id):
                 return False
             self._eviction_claims.add(model_id)
             return True
+
+    def is_fresh(self, model_id: str) -> bool:
+        """Loaded a moment ago and no request has reached it yet."""
+        until = self._fresh_until.get(model_id)
+        if until is None:
+            return False
+        if time.monotonic() >= until:
+            self._fresh_until.pop(model_id, None)
+            return False
+        return True
+
+    async def _wait_fresh(self, requesting_model_id: str, candidate_id: str) -> None:
+        """Before evicting a model that just loaded, give the requests that
+        waited for it the chance to reach it (``eviction_fresh_load_grace_s``):
+        then it is busy and goes through the normal drain."""
+        if not self.is_fresh(candidate_id):
+            return
+        logger.info(
+            "pressure_eviction_fresh_wait",
+            requested_model_id=requesting_model_id,
+            evicting_model_id=candidate_id,
+        )
+        self._eviction_wait_for[requesting_model_id] = candidate_id
+        try:
+            for _ in range(int(float(settings.eviction_fresh_load_grace_s) * 10) + 1):
+                if not self.is_fresh(candidate_id) or self.is_busy(candidate_id):
+                    break
+                await asyncio.sleep(0.1)
+        finally:
+            self._eviction_wait_for.pop(requesting_model_id, None)
 
     def release_eviction_claim(self, model_id: str) -> None:
         with self._in_flight_lock:
@@ -1512,6 +1555,50 @@ class ModelManager:
         except Exception:  # noqa: BLE001 — never break the scheduler
             return False
 
+    def _session_held_on_gpu(self, gpu_index: int) -> list[str]:
+        """Loaded models on ``gpu_index`` that a live Realtime session holds."""
+        return [
+            model_id
+            for model_id, state in self._states.items()
+            if state.status == ModelStatus.LOADED
+            and gpu_index in (state.current_gpu or [])
+            and self._is_reserved_by_realtime_session(model_id)
+        ]
+
+    def _raise_if_session_blocks(
+        self, requesting_model_id: str, gpu_index: int, needed_mb: int, available_mb: int
+    ) -> None:
+        """Fail at once when ``gpu_index`` cannot reach ``needed_mb`` even after
+        evicting everything evictable because a voice session holds the rest."""
+        held = self._session_held_on_gpu(gpu_index)
+        if not held:
+            return
+        evictable = sum(
+            self._physical_mb_on_gpu(candidate, gpu_index)
+            for candidate in self._get_pressure_eviction_candidates(
+                requesting_model_id, gpu_indices=[gpu_index]
+            )
+        )
+        if available_mb + evictable >= needed_mb:
+            return
+        from ocabra.core.scheduler import GPUHeldBySessionError
+
+        logger.info(
+            "load_blocked_by_realtime_session",
+            requested_model_id=requesting_model_id,
+            gpu_index=gpu_index,
+            needed_mb=needed_mb,
+            reachable_mb=available_mb + evictable,
+            held=held,
+        )
+        raise GPUHeldBySessionError(
+            f"GPU {gpu_index} is busy with a voice (Realtime) session holding "
+            f"{', '.join(held)}; '{requesting_model_id}' needs {needed_mb} MB there and "
+            f"only {available_mb + evictable} MB can be freed. Retry when the session ends.",
+            gpu_index=gpu_index,
+            held=held,
+        )
+
     def set_session_registry(self, registry) -> None:
         """Late-bind the SessionRegistry so ``main.py`` can wire it after
         construction. Making it an attribute rather than a constructor arg
@@ -1748,6 +1835,10 @@ class ModelManager:
         """
         if self._background_refuses("evict", candidate_id):
             return None
+        if self.is_fresh(candidate_id):
+            if not drain:
+                return None  # the watchdog never waits: leave it alone
+            await self._wait_fresh(requesting_model_id, candidate_id)
         chain_deadline = time.monotonic() + max(0.0, float(settings.eviction_followup_max_chain_s))
         while True:
             if self.is_busy(candidate_id):
@@ -1809,6 +1900,7 @@ class ModelManager:
             # Baseline before the unload: taken after it, a release already
             # published made the wait below last its full bound.
             before = await self._get_vram_free_snapshot(released_gpus) if wait_release else None
+            self._evicted_for[candidate_id] = requesting_model_id
             await self.unload(candidate_id, reason=reason)
         finally:
             self.release_eviction_claim(candidate_id)
@@ -3030,6 +3122,14 @@ class ModelManager:
         self._live_context_unsupported.discard(state.model_id)
         state.loaded_at = datetime.now(UTC)
         state.error_message = None
+        # The requests that waited for this load have not reached it yet: a
+        # load queued behind this one used to evict it in that gap and they
+        # died with «All connection attempts failed» (rpdcst, gemma4:26b,
+        # 2026-12-11 05:14 and 06:11).
+        grace = float(settings.eviction_fresh_load_grace_s)
+        if grace > 0:
+            self._fresh_until[state.model_id] = time.monotonic() + grace
+        self._served_since_load[state.model_id] = 0
 
         if gpu_managed and self._gpu_manager:
             fallback_per_gpu = effective_vram_mb // max(1, len(actual_gpu_indices))
@@ -3322,6 +3422,8 @@ class ModelManager:
                     started_at=load_started_at,
                     finished_at=state.loaded_at,
                     gpu_indices=actual_gpu_indices,
+                    state=state,
+                    pid=getattr(self._worker_pool.get_worker(model_id), "pid", None),
                 )
 
                 if background_load:
@@ -3422,6 +3524,18 @@ class ModelManager:
                 # so the log always names *something*.
                 _err_text = str(e) or f"{type(e).__name__}"
                 logger.error("model_load_failed", model_id=model_id, error=_err_text)
+                from ocabra.core.scheduler import InsufficientVRAMError as _NoRoom
+
+                if "load_started_at" in locals():
+                    await self._record_model_load_stat(
+                        model_id=model_id,
+                        backend_type=state.backend_type,
+                        started_at=load_started_at,
+                        finished_at=datetime.now(UTC),
+                        gpu_indices=[],
+                        status="rejected" if isinstance(e, _NoRoom) else "failed",
+                        error=_err_text[:500],
+                    )
                 if "cudaMalloc failed" in _err_text or "CUDA error: out of memory" in _err_text:
                     await self._log_cuda_oom_snapshot(model_id)
                 from ocabra.core.scheduler import InsufficientVRAMError
@@ -3537,7 +3651,16 @@ class ModelManager:
         started_at: datetime,
         finished_at: datetime | None,
         gpu_indices: list[int],
+        *,
+        state: "ModelState | None" = None,
+        pid: int | None = None,
+        status: str = "ok",
+        error: str | None = None,
     ) -> None:
+        from ocabra.core.background_requests import is_background
+        from ocabra.core.model_churn import disk_read_bytes, weights_bytes
+        from ocabra.core.request_telemetry import current_inflight_request_id
+
         duration_ms = None
         if finished_at is not None:
             duration_ms = max(0, int((finished_at - started_at).total_seconds() * 1000))
@@ -3555,6 +3678,24 @@ class ModelManager:
                         gpu_indices=",".join(str(idx) for idx in gpu_indices)
                         if gpu_indices
                         else None,
+                        status=status,
+                        error=error,
+                        weights_bytes=(
+                            await asyncio.to_thread(weights_bytes, state)
+                            if state is not None and status == "ok"
+                            else None
+                        ),
+                        disk_read_bytes=disk_read_bytes(pid),
+                        vram_mb=int(state.vram_used_mb or 0) or None
+                        if state is not None and status == "ok"
+                        else None,
+                        trigger=(
+                            "background"
+                            if is_background()
+                            else "request"
+                            if current_inflight_request_id.get()
+                            else "system"
+                        ),
                     )
                 )
                 await session.commit()
@@ -3590,6 +3731,7 @@ class ModelManager:
                         ModelLoadStat.model_id == model_id,
                         ModelLoadStat.duration_ms.isnot(None),
                         ModelLoadStat.finished_at.isnot(None),
+                        ModelLoadStat.status == "ok",
                     )
                     .order_by(ModelLoadStat.started_at.desc())
                     .limit(max(1, sample_size))
@@ -3867,6 +4009,7 @@ class ModelManager:
                     for_model=state.model_id,
                     vram_needed_mb=vram_needed,
                 )
+                self._evicted_for[victim.model_id] = state.model_id
                 await self.unload(victim.model_id, reason="background_make_room")
                 unloaded.append(victim.model_id)
         except Exception as exc:  # noqa: BLE001 - the no-eviction path still applies
@@ -4028,6 +4171,7 @@ class ModelManager:
                 available = await admission_free_vram(gpu_idx)
                 deficit = max(0, needed_mb - available)
                 if deficit and allow_pressure_eviction:
+                    self._raise_if_session_blocks(model_id, gpu_idx, needed_mb, available)
                     await reconcile_physical_residents()
                     if await self._relieve_gpu_cheaply(model_id, gpu_idx, needed_mb):
                         available = await admission_free_vram(gpu_idx)
@@ -5190,6 +5334,7 @@ class ModelManager:
                 try:
                     released = self._physical_mb_on_gpu(c, gpu_index)
                     snapshot = await self._get_vram_free_snapshot([gpu_index])
+                    self._evicted_for[c] = requesting_id
                     await self.unload(c, reason="vram_pressure")
                 finally:
                     self.release_eviction_claim(c)
@@ -5593,6 +5738,7 @@ class ModelManager:
                     gpu_index=gpu,
                     needed_mb=needed,
                 )
+                self._evicted_for[candidate] = model_id
                 await self.unload(candidate, reason="pressure")
             finally:
                 self.release_eviction_claim(candidate)
@@ -6459,6 +6605,13 @@ class ModelManager:
         """Body of :meth:`unload`; the caller holds ``model_id``'s load lock."""
         released_vram_mb = state.vram_used_mb
         released_gpu_indices = list(state.current_gpu)
+        churn = {
+            "loaded_at": state.loaded_at,
+            "served": self._served_since_load.pop(model_id, None),
+            "evicted_for": self._evicted_for.pop(model_id, None),
+            "gpus": list(state.current_gpu or []),
+            "vram_mb": int(state.vram_used_mb or 0) or None,
+        }
         if self._gpu_manager:
             locked_gpu_indices_result = getattr(
                 self._gpu_manager, "locked_gpu_indices", lambda _model_id: []
@@ -6506,6 +6659,22 @@ class ModelManager:
             await self._publish_event(model_id, "status_changed")
             self._notify_event_listeners("unload", state)
             logger.info("model_unloaded", model_id=model_id, reason=reason)
+            if churn["loaded_at"] is not None:
+                from ocabra.core.model_churn import record_unload
+
+                spawn(
+                    record_unload(
+                        model_id=model_id,
+                        backend_type=state.backend_type,
+                        reason=reason,
+                        loaded_at=churn["loaded_at"],
+                        requests_served=churn["served"],
+                        evicted_for=churn["evicted_for"],
+                        gpu_indices=churn["gpus"],
+                        vram_mb=churn["vram_mb"],
+                    ),
+                    name=f"unload-stat:{model_id}",
+                )
 
             # The backend process has exited, but hw-monitor publishes physical
             # VRAM on a slower cadence. Do not let a caller issue an immediate

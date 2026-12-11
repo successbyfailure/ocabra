@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 429 variables, pero una instalación solo necesita las de la
+oCabra lee 431 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -198,6 +198,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `PREFERRED_GPU_REPLACEMENT_MIN_RESIDENCY_S` | `180` | .env (avanzado; casi nunca hace falta) | Devolver un modelo a su GPU preferida cuando esta queda libre (solo si está ocioso, no hay otra carga y cabe sin expulsar nada), con residencia mínima y enfriamiento para que no rebote. |
 | `PREFERRED_GPU_REPLACEMENT_COOLDOWN_S` | `900` | .env (avanzado; casi nunca hace falta) | Devolver un modelo a su GPU preferida cuando esta queda libre (solo si está ocioso, no hay otra carga y cabe sin expulsar nada), con residencia mínima y enfriamiento para que no rebote. |
 | `PRESSURE_EVICTION_DRAIN_TIMEOUT_S` | `60` | Ajustes → GPUs | Espera máxima a que terminen las peticiones antes de expulsar por presión, y tope absoluto de cualquier espera de drenaje. |
+| `EVICTION_FRESH_LOAD_GRACE_S` | `15.0` | .env (avanzado; casi nunca hace falta) | Un modelo recién cargado no se expulsa hasta que le llegan las peticiones que esperaban su carga, o pasan estos segundos (antes, una carga en cola detrás lo expulsaba en ese hueco y sus peticiones fallaban). |
 | `EVICTION_FOLLOWUP_GRACE_S` | `4.0` | Ajustes → GPUs | Si otro modelo espera la GPU, el cargado aguarda esto tras su última petición por si llega la siguiente (los agentes encadenan); 0 = sin gracia. |
 | `EVICTION_FOLLOWUP_MAX_CHAIN_S` | `60.0` | Ajustes → GPUs | Tope de esa gracia desde que empieza el desalojo. |
 | `MAX_DRAIN_TIMEOUT_S` | `600` | Ajustes → Routing | Tope de esa gracia desde que empieza el desalojo. |
@@ -364,6 +365,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `VLLM_LIMIT_MM_PER_PROMPT_IMAGE` | `4` | PATCH /ocabra/config (sin control en el panel) | Imágenes por prompt en modelos multimodales (vLLM rechaza imágenes sin esto). |
 | `VLLM_TRUST_REMOTE_CODE` | `false` | .env (avanzado; casi nunca hace falta) | Imágenes por prompt en modelos multimodales (vLLM rechaza imágenes sin esto). |
 | `VLLM_DISABLE_LOG_REQUESTS` | `true` | .env (avanzado; casi nunca hace falta) | Imágenes por prompt en modelos multimodales (vLLM rechaza imágenes sin esto). |
+| `RERANK_AUTO_TRUNCATE` | `true` | .env (avanzado; casi nunca hace falta) | /v1/rerank y /v1/score en vLLM: recortar cada par consulta+documento al contexto del modelo (truncate_prompt_tokens) en vez de responder 400 por un documento largo. Un truncate_prompt_tokens del cliente manda. |
 
 ### SGLang
 

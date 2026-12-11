@@ -16,6 +16,35 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.203.0 — 2026-12-11
+
+- **Peticiones que fallaban con «All connection attempts failed» justo al
+  cargar el modelo.** Si varias peticiones esperaban a que un modelo cargase
+  y otra carga estaba en cola detrás, esa carga podía expulsar el modelo nada
+  más terminar, antes de que sus peticiones lo alcanzasen. Pasó dos veces el
+  11/12 con gemma4:26b. Ahora un modelo recién cargado no se expulsa hasta
+  que le llegan las peticiones que lo esperaban (o pasan 15 s:
+  `EVICTION_FRESH_LOAD_GRACE_S`).
+- **GPU ocupada por una sesión de voz: respuesta inmediata.** Si la tarjeta que
+  necesita un modelo la retiene una sesión Realtime y no cabe ni vaciando lo
+  demás, la petición recibe al momento `503` con `code: "gpu_held_by_session"`,
+  `Retry-After: 30` y un mensaje que dice qué modelo la retiene. Antes daba
+  `409 insufficient_vram` tras ~25 s intentando una carga imposible.
+  **Acción:** trata `gpu_held_by_session` como reintentable. Las líneas de
+  Batches ya lo hacen.
+- **`/v1/rerank` y `/v1/score` ya no fallan con un documento largo.** Antes, si
+  un par consulta+documento pasaba del contexto del modelo (4.096 tokens en
+  bge-reranker-v2-m3), la petición entera daba 400. Ahora cada par se recorta
+  al contexto del modelo. Si quieres otro tope, manda tu propio
+  `truncate_prompt_tokens`.
+- **Estadísticas nuevas de cargas y expulsiones** (`GET
+  /ocabra/stats/model-churn`, pestaña Estadísticas → Cargas):
+  - cargas correctas, fallidas y rechazadas por falta de sitio;
+  - tiempo cargando, GB de pesos cargados y GB leídos de disco;
+  - expulsiones por motivo y quién expulsa a quién;
+  - intercambios (un modelo expulsado y recargado en menos de 10 min);
+  - cuántas peticiones sirve cada carga.
+
 ## 0.202.1 — 2026-12-11
 
 - **Realtime: la música de espera no falla aunque falte la pista.** Con
