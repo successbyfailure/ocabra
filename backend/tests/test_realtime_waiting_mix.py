@@ -64,9 +64,9 @@ async def test_tracks_start_with_a_fade_in_and_chain_one_after_another():
 @pytest.fixture
 def lib(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "realtime_music_dir", str(tmp_path / "music"))
-    library.track_pcm.cache_clear()
+    library.clear_cache()
     yield tmp_path / "music"
-    library.track_pcm.cache_clear()
+    library.clear_cache()
 
 
 def _stereo_wav(seconds: float = 1.0, rate: int = 44100, amp: int = 20000) -> bytes:
@@ -198,10 +198,10 @@ async def test_pause_stops_the_music_while_the_phrase_plays():
 async def test_a_missing_library_track_falls_back_to_the_synthetic_music(lib):
     session = _thinking_session("on")
     bed = await session._waiting_bed("file:no-existe")  # noqa: SLF001
-    assert isinstance(bed, wm.LoopBed)
+    assert isinstance(bed._primary, wm.LoopBed)  # noqa: SLF001
     assert await bed.next(480)
     shuffled = await session._waiting_bed("shuffle")  # noqa: SLF001 - empty library
-    assert isinstance(shuffled, wm.LoopBed)
+    assert isinstance(shuffled._primary, wm.LoopBed)  # noqa: SLF001
 
 
 def test_thinking_sound_accepts_library_values():
@@ -211,3 +211,71 @@ def test_thinking_sound_accepts_library_values():
     assert _thinking_sound("SHUFFLE") == "shuffle"
     assert _thinking_sound("file:") == "none"
     assert _thinking_sound("otra") == "none"
+
+
+def _mono_wav(path, seconds: float = 0.5, amp: int = 8000, rate: int = 24000) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(_tone(int(rate * seconds), amp))
+
+
+def test_track_cache_follows_the_files_on_disk(lib):
+    """Asked before it exists, replaced or deleted by hand: never stale."""
+    assert library.track_pcm("radio", 24000) is None
+    _mono_wav(lib / "radio.wav", amp=8000)
+    first = library.track_pcm("radio", 24000)
+    assert first and library.track_pcm("radio", 24000) is first  # cached
+    _mono_wav(lib / "radio.wav", seconds=0.7, amp=4000)
+    second = library.track_pcm("radio", 24000)
+    assert second and len(second) != len(first)
+    (lib / "radio.wav").unlink()
+    assert library.track_pcm("radio", 24000) is None
+    (lib / "roto.wav").write_bytes(b"no es un wav")
+    assert library.track_pcm("roto", 24000) is None
+
+
+@pytest.mark.asyncio
+async def test_a_track_gone_mid_wait_switches_to_the_synthetic_music():
+    served = [_tone(240)]
+
+    async def nxt():
+        return served.pop() if served else None
+
+    async def music():
+        return _tone(480, amp=3000)
+
+    bed = wm.TrackBed(nxt, music)
+    out = await bed.next(2000)
+    assert len(out) == 2000 and out[480:] != b"\x00" * (2000 - 480)
+    assert _peak(await bed.next(960)) > 0  # still the music, not silence
+
+
+@pytest.mark.asyncio
+async def test_a_failing_bed_never_breaks_the_wait(monkeypatch):
+    class Broken:
+        async def next(self, n, stage=None):
+            raise RuntimeError("disco roto")
+
+    async def music():
+        return wm.LoopBed(_tone(480, amp=3000))
+
+    bed = wm.GuardedBed(Broken(), music)
+    assert _peak(await bed.next(960)) > 0
+
+    async def no_music():
+        raise RuntimeError("tampoco")
+
+    silent = wm.GuardedBed(Broken(), no_music)
+    assert await silent.next(100) == b"\x00" * 100
+
+    session = _thinking_session("on")
+
+    async def boom(sound):
+        raise OSError("biblioteca ilegible")
+
+    monkeypatch.setattr(session, "_build_waiting_bed", boom)
+    fallback = await session._waiting_bed("file:radio")  # noqa: SLF001
+    assert isinstance(fallback._primary, wm.LoopBed)  # noqa: SLF001

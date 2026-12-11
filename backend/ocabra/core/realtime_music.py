@@ -16,8 +16,10 @@ import asyncio
 import math
 import os
 import re
+import threading
 import wave
 from array import array
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 
@@ -177,7 +179,7 @@ async def import_track(name: str, data: bytes, filename: str = "") -> dict:
     pcm = await _decode(data)
     pcm = await asyncio.to_thread(_normalize, pcm)
     await asyncio.to_thread(_write_wav, target, pcm)
-    track_pcm.cache_clear()
+    clear_cache()
     logger.info("realtime_music_imported", name=target.stem, seconds=len(pcm) / 2 / STORE_RATE)
     return next(t for t in list_tracks() if t["name"] == target.stem)
 
@@ -189,7 +191,7 @@ def rename_track(old: str, new: str) -> dict:
     if target.exists() and target != source:
         raise MusicLibraryError(f"Ya hay una pista llamada «{target.stem}»")
     os.replace(source, target)
-    track_pcm.cache_clear()
+    clear_cache()
     return next(t for t in list_tracks() if t["name"] == target.stem)
 
 
@@ -198,22 +200,58 @@ def delete_track(name: str) -> None:
     if not path.exists():
         raise FileNotFoundError(name)
     path.unlink()
-    track_pcm.cache_clear()
+    clear_cache()
 
 
-@lru_cache(maxsize=16)
+#: Decoded tracks, keyed by (name, rate, mtime, size): a file replaced,
+#: renamed or deleted on disk (also by hand) is never served stale, and a
+#: missing one is not remembered as missing. Bounded by bytes (a 15 min track
+#: at 24 kHz is ~43 MB).
+_PCM_CACHE: OrderedDict[tuple, bytes] = OrderedDict()
+_PCM_CACHE_MAX_BYTES = 128 * 1024 * 1024
+_pcm_cache_lock = threading.Lock()
+
+
+def clear_cache() -> None:
+    with _pcm_cache_lock:
+        _PCM_CACHE.clear()
+
+
 def track_pcm(name: str, rate: int) -> bytes | None:
-    """PCM16 mono of a track at ``rate`` (with its fades), or None if missing."""
+    """PCM16 mono of a track at ``rate`` (with its fades), or None if missing
+    or unreadable (the caller falls back to the synthetic ``music``)."""
     from ocabra.core.realtime_audio import PCM16, OutputAudioEncoder
     from ocabra.core.realtime_waiting_mix import faded_track
 
     try:
         path = track_path(name)
+        stat = path.stat()
+    except (MusicLibraryError, OSError):
+        return None
+    key = (path.name, rate, stat.st_mtime_ns, stat.st_size)
+    with _pcm_cache_lock:
+        if key in _PCM_CACHE:
+            _PCM_CACHE.move_to_end(key)
+            return _PCM_CACHE[key]
+    try:
         with wave.open(str(path), "rb") as wav:
             src_rate = wav.getframerate()
             pcm = wav.readframes(wav.getnframes())
-    except (MusicLibraryError, OSError, wave.Error, EOFError):
+        if src_rate != rate:
+            pcm = OutputAudioEncoder(PCM16, rate, src_rate).feed(pcm)
+        pcm = faded_track(pcm, rate)
+    except Exception as exc:  # noqa: BLE001 - a bad file must not break a wait
+        logger.warning("realtime_music_track_unreadable", track=name, error=str(exc)[:200])
         return None
-    if src_rate != rate:
-        pcm = OutputAudioEncoder(PCM16, rate, src_rate).feed(pcm)
-    return faded_track(pcm, rate)
+    if not pcm:
+        return None
+    with _pcm_cache_lock:
+        # Older versions of the same track (same name and rate) go first.
+        for old in [k for k in _PCM_CACHE if k[:2] == key[:2]]:
+            del _PCM_CACHE[old]
+        _PCM_CACHE[key] = pcm
+        total = sum(len(v) for v in _PCM_CACHE.values())
+        while total > _PCM_CACHE_MAX_BYTES and len(_PCM_CACHE) > 1:
+            _, dropped = _PCM_CACHE.popitem(last=False)
+            total -= len(dropped)
+    return pcm

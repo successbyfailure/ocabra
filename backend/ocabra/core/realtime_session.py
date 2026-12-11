@@ -4109,8 +4109,34 @@ class RealtimeSession:
         return None
 
     async def _waiting_bed(self, sound: str) -> Any:
-        """The background of a wait (``realtime_waiting_mix``), or None."""
+        """The background of a wait (``realtime_waiting_mix``), or None.
+
+        Never fails the turn: a missing or broken library track (or any error
+        building the bed) falls back to the synthetic ``music``, and if that
+        fails too, to no background (phrases only).
+        """
+        from ocabra.core.realtime_waiting_mix import GuardedBed, LoopBed
+
+        async def music_bed() -> Any:
+            pcm = await self._thinking_loop_audio("music")
+            return LoopBed(pcm) if pcm else None
+
+        try:
+            bed = await self._build_waiting_bed(sound)
+        except Exception as exc:  # noqa: BLE001 - the wait must go on
+            logger.warning("realtime_waiting_bed_failed", sound=sound, error=str(exc)[:200])
+            try:
+                bed = await music_bed()
+            except Exception as exc2:  # noqa: BLE001
+                logger.warning("realtime_waiting_fallback_failed", error=str(exc2)[:200])
+                return None
+        return GuardedBed(bed, music_bed) if bed is not None else None
+
+    async def _build_waiting_bed(self, sound: str) -> Any:
         from ocabra.core.realtime_waiting_mix import LoopBed, StageBed, TrackBed
+
+        async def music_pcm() -> bytes:
+            return await self._thinking_loop_audio("music")
 
         if sound == "adaptive":
             return StageBed(self._adaptive_loop_pcm)
@@ -4124,7 +4150,7 @@ class RealtimeSession:
             async def shuffled() -> bytes | None:
                 return queue.pop() if queue else await self._next_shuffled_track()
 
-            return TrackBed(shuffled)
+            return TrackBed(shuffled, music_pcm)
         if sound.startswith("file:"):
             name = sound[5:]
             if not await self._library_track(name):
@@ -4134,7 +4160,7 @@ class RealtimeSession:
             async def same() -> bytes | None:
                 return await self._library_track(name)
 
-            return TrackBed(same)
+            return TrackBed(same, music_pcm)
         if sound in ("music", "tone"):
             return LoopBed(await self._thinking_loop_audio(sound))
         return None

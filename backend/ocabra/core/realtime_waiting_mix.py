@@ -15,6 +15,11 @@ from __future__ import annotations
 import math
 from array import array
 from collections.abc import Awaitable, Callable
+from typing import Any
+
+import structlog
+
+logger = structlog.get_logger(__name__)
 
 #: Fundido de entrada de cada pista de la biblioteca y de salida al acabar.
 TRACK_FADE_IN_S = 0.3
@@ -138,12 +143,20 @@ class TrackBed:
     session's shuffle for ``shuffle``), each starting from the beginning with
     its fade-in and ending with a fade-out."""
 
-    def __init__(self, next_track: Callable[[], Awaitable[bytes | None]]) -> None:
+    def __init__(
+        self,
+        next_track: Callable[[], Awaitable[bytes | None]],
+        fallback: Callable[[], Awaitable[bytes]] | None = None,
+    ) -> None:
         self._next_track = next_track
+        self._fallback = fallback
+        self._fallback_bed: LoopBed | None = None
         self._pcm: bytes = b""
         self._pos = 0
 
     async def next(self, n: int, stage: str | None = None) -> bytes:
+        if self._fallback_bed is not None:
+            return await self._fallback_bed.next(n, stage)
         out = bytearray()
         empty_turns = 0
         while len(out) < n:
@@ -153,13 +166,54 @@ class TrackBed:
                 if not self._pcm:
                     empty_turns += 1
                     if empty_turns > 1:
-                        out += b"\x00" * (n - len(out))
+                        # The track (or the whole library) is gone mid-wait:
+                        # the synthetic loop from here on, not silence.
+                        if self._fallback is not None:
+                            logger.warning("realtime_music_track_gone", fallback="music")
+                            self._fallback_bed = LoopBed(await self._fallback())
+                            out += await self._fallback_bed.next(n - len(out), stage)
+                        else:
+                            out += b"\x00" * (n - len(out))
                         break
                     continue
             take = self._pcm[self._pos : self._pos + (n - len(out))]
             out += take
             self._pos += len(take)
         return bytes(out)
+
+
+class GuardedBed:
+    """Any bed that cannot fail the wait: if it raises, the ``fallback`` bed
+    (the synthetic ``music``) takes over; if that fails too, silence."""
+
+    def __init__(self, primary: Any, fallback: Callable[[], Awaitable[Any]]) -> None:
+        self._primary = primary
+        self._fallback = fallback
+        self._fallback_bed: Any = None
+        self._fallback_tried = False
+
+    async def next(self, n: int, stage: str | None = None) -> bytes:
+        if self._primary is not None:
+            try:
+                return await self._primary.next(n, stage)
+            except Exception as exc:  # noqa: BLE001 - the wait must go on
+                logger.warning(
+                    "realtime_waiting_bed_failed", error=str(exc)[:200], fallback="music"
+                )
+                self._primary = None
+        if not self._fallback_tried:
+            self._fallback_tried = True
+            try:
+                self._fallback_bed = await self._fallback()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("realtime_waiting_fallback_failed", error=str(exc)[:200])
+        if self._fallback_bed is not None:
+            try:
+                return await self._fallback_bed.next(n, stage)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("realtime_waiting_fallback_failed", error=str(exc)[:200])
+                self._fallback_bed = None
+        return b"\x00" * n
 
 
 class Ducker:

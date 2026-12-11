@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.202.1 — 2026-12-11
+
+- **Realtime: la música de espera no falla aunque falte la pista.** Con
+  `thinking_sound: "file:<nombre>"` o `"shuffle"`:
+  - Si la pista no existe, no se puede leer o desaparece a mitad de una
+    espera, suena la música sintética (`music`) en vez de silencio. Si eso
+    también fallara, siguen las frases sin fondo; el turno nunca falla por la
+    música.
+  - Antes, una pista pedida antes de subirla seguía «sin existir» hasta el
+    siguiente cambio en la biblioteca, y una cambiada o borrada a mano en el
+    disco seguía sonando con la versión vieja. Ahora siempre suena lo que hay
+    en el disco.
+- `/docs` lista las pistas de música de espera que hay en el servidor
+  (`file:<nombre>`), siempre al día.
+
 ## 0.202.0 — 2026-12-11
 
 - **Realtime: música de espera propia.** Los administradores suben pistas en
