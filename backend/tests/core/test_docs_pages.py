@@ -262,3 +262,17 @@ def test_los_enlaces_no_ejecutan_javascript_ni_rompen_el_atributo():
     assert 'href="/docs/changelog"' in _inline("[x](/docs/changelog)")
     assert 'href="#acciones"' in _inline("[x](#acciones)")
     assert 'href="changelog.md"' in _inline("[x](changelog.md)")
+
+
+def test_docs_lista_las_pistas_de_musica_de_espera_al_dia(tmp_path, monkeypatch):
+    from ocabra.config import settings
+    from ocabra.openapi_docs import _API_DESCRIPTION, MUSIC_TRACKS_MARK, describe
+
+    assert MUSIC_TRACKS_MARK in _API_DESCRIPTION
+    monkeypatch.setattr(settings, "realtime_music_dir", str(tmp_path))
+    assert "no hay ninguna pista" in describe(_API_DESCRIPTION)
+    (tmp_path / "Ascensor.wav").write_bytes(b"")
+    text = describe(_API_DESCRIPTION)
+    assert "`file:Ascensor`" in text and MUSIC_TRACKS_MARK not in text
+    monkeypatch.setattr(settings, "realtime_music_dir", str(tmp_path / "no-existe"))
+    assert MUSIC_TRACKS_MARK not in describe(_API_DESCRIPTION)

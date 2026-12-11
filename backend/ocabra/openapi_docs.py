@@ -286,7 +286,7 @@ Los modelos con id `agent/<slug>` ejecutan un bucle de herramientas en el servid
 - **Frases de estado** (`status_phrases`): `true` usa las del servidor, un objeto `{estado: texto}` las cambia (texto vacío = sin frase) y `false` las apaga. Se dicen una vez al entrar en cada estado; `error` se dice si la respuesta falla.
 - **Si la respuesta falla** (el modelo no cabe, error del backend): llega `error` y `response.done` con `status: "failed"`, y con audio suena `error_cue` (`descend`, dos notas descendentes, o `none`).
 - **Latencia:** el primer trozo de voz sale en la primera pausa de la respuesta (coma, etc.) sin esperar al punto; el texto sigue llegando mientras suena el audio.
-- **Música propia** (`thinking_sound`): además de `music`, `tone`, `adaptive` y `none`, `"file:<nombre>"` suena una pista de la biblioteca en bucle, y `"shuffle"` las mezcla, una distinta en cada espera y sin repetir hasta agotarlas. Las pistas las suben los administradores en Ajustes → General; `GET /ocabra/realtime/music` las lista. Si la pista ya no existe, suena `music`. Con una pista no hay capas por estado, pero `response.stage` y las frases de estado siguen igual.
+- **Música propia** (`thinking_sound`): además de `music`, `tone`, `adaptive` y `none`, `"file:<nombre>"` suena una pista de la biblioteca en bucle, y `"shuffle"` las mezcla, una distinta en cada espera y sin repetir hasta agotarlas. Las pistas las suben los administradores en Ajustes → General; `GET /ocabra/realtime/music` las lista. Si la pista ya no existe, suena `music`. {{REALTIME_MUSIC_TRACKS}} Con una pista no hay capas por estado, pero `response.stage` y las frases de estado siguen igual.
 - **La música baja bajo la frase:** `thinking_duck_db` (−14 por defecto) baja la música mientras suena una frase de espera, en vez de cortarla; `0` no la baja y `"pause"` la para como antes. `thinking_phrase_gain_db` (−6 por defecto) pone las frases de espera y de estado por debajo de la voz de la respuesta. Para el cliente sigue siendo un solo flujo de audio con `filler: true`.
 - **Caché de frases:** con `tts_cache: true` la sesión reutiliza el audio de frases cortas que ya dijo («Hecho.», «Voy a pensarlo.») y guarda las nuevas (≤ 6 palabras). Las frases de espera se cachean siempre.
 
@@ -296,9 +296,47 @@ Los modelos con id `agent/<slug>` ejecutan un bucle de herramientas en el servid
 """
 
 
+MUSIC_TRACKS_MARK = "{{REALTIME_MUSIC_TRACKS}}"
+
+
+def _music_tracks_text() -> str:
+    """The waiting music tracks on this server right now, for ``/docs``."""
+    try:
+        from ocabra.core.realtime_music import music_dir
+
+        # Only the file names: opening every WAV header on each /openapi.json
+        # (what list_tracks() does) is not needed here.
+        directory = music_dir()
+        names = (
+            sorted((p.stem for p in directory.glob("*.wav")), key=str.lower)
+            if directory.is_dir()
+            else []
+        )
+    except Exception:  # noqa: BLE001 - the docs must render without the library
+        return ""
+    if not names:
+        return "Ahora mismo no hay ninguna pista subida en este servidor."
+    listed = ", ".join(f"`file:{name}`" for name in names)
+    return (
+        f"Pistas de este servidor ahora mismo: {listed} "
+        "(cambian al subir, renombrar o borrar; la lista al día es `GET /ocabra/realtime/music`)."
+    )
+
+
+def describe(description: str | None) -> str:
+    """The API description with the parts that change at runtime filled in."""
+    text = description or ""
+    if MUSIC_TRACKS_MARK in text:
+        text = text.replace(MUSIC_TRACKS_MARK, _music_tracks_text())
+    return text
+
+
 def build_openapi_schema(app: FastAPI) -> dict:
     """Enrich the auto-generated OpenAPI spec with typed request schemas."""
     if app.openapi_schema:
+        # The waiting music library changes at runtime (uploads, renames):
+        # refresh only the description, the rest of the spec stays cached.
+        app.openapi_schema["info"]["description"] = describe(app.description)
         return app.openapi_schema
 
     from fastapi.openapi.utils import get_openapi
@@ -306,7 +344,7 @@ def build_openapi_schema(app: FastAPI) -> dict:
     schema = get_openapi(
         title=app.title,
         version=app.version,
-        description=app.description,
+        description=describe(app.description),
         routes=app.routes,
     )
 
