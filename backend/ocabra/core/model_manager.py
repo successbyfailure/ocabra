@@ -391,6 +391,10 @@ class _LoadPlacement:
     split_rebalance: dict | None = None
 
 
+#: Headroom on top of the vision projector's cost when making room for it:
+#: the encoder's compute buffers for the first image.
+_VISION_ROOM_MARGIN_MB = 512
+
 class ModelManager:
     def __init__(self, worker_pool, gpu_manager=None, gpu_scheduler=None) -> None:
         self._worker_pool = worker_pool
@@ -4179,6 +4183,16 @@ class ModelManager:
                 if not deficit:
                     return
                 if allow_pressure_eviction:
+                    # External services on the card (ComfyUI, A1111…) first, as
+                    # the scheduler's path does: a ComfyUI that had just
+                    # generated held 22 GB of GPU 1 and gemma4 (placed on that
+                    # card) failed for 12 min with only the model cascade.
+                    async for _service_id in self._evict_services_on_gpu(model_id, gpu_idx):
+                        available = await admission_free_vram(gpu_idx)
+                        deficit = max(0, needed_mb - available)
+                        if not deficit:
+                            return
+                if allow_pressure_eviction:
                     # The one cascade order (on-demand < warm < soft pin), as
                     # the scheduler's path: the forced placement used to run a
                     # pure-LRU pass over warm/on-demand first.
@@ -4432,56 +4446,18 @@ class ModelManager:
 
             # First: try stopping external services (ACE-Step, ComfyUI, etc.) on the
             # preferred GPU — they often hold large amounts of VRAM and can be restarted.
-            if self._service_manager:
-                # Never the service asking (ensure_vram_free for itself):
-                # stopping it would free its own memory for nobody, after
-                # waiting out its own generation.
-                requesting_service = (
-                    model_id.removeprefix("service:") if model_id.startswith("service:") else None
-                )
-                service_candidates = [
-                    service_id
-                    for service_id in self._service_manager.get_pressure_eviction_candidates(
-                        preferred_gpu
+            async for _service_id in self._evict_services_on_gpu(model_id, preferred_gpu):
+                try:
+                    return await self._gpu_scheduler.find_gpu_for_model(
+                        vram_needed,
+                        preferred_gpu,
+                        enforce_vllm_headroom=enforce_vllm_headroom,
+                        vllm_gpu_memory_utilization=vllm_gpu_memory_utilization,
+                        **placement_kwargs,
                     )
-                    if service_id != requesting_service
-                ]
-                if service_candidates:
-                    logger.info(
-                        "pressure_eviction_service_candidates",
-                        requested_model_id=model_id,
-                        candidates=service_candidates,
-                    )
-                for service_id in service_candidates:
-                    logger.info(
-                        "pressure_eviction_service_attempt",
-                        requested_model_id=model_id,
-                        evicting_service_id=service_id,
-                    )
-                    # pressure_evict can wait out the service's generation; if
-                    # that service is the one asking ensure_vram_free (waiting
-                    # for this arbiter), it gives up instead of waiting for us.
-                    # Baseline before the stop: taken after it, a release
-                    # already visible made the wait below last its full bound.
-                    before = await self._get_vram_free_snapshot()
-                    with self._arbiter.waiting_on(f"service:{service_id}"):
-                        evicted = await self._service_manager.pressure_evict(service_id)
-                    if not evicted:
-                        continue
-                    await self._wait_for_vram_released(
-                        0, baseline_free_mb=before[0] if before is not None else None
-                    )
-                    try:
-                        return await self._gpu_scheduler.find_gpu_for_model(
-                            vram_needed,
-                            preferred_gpu,
-                            enforce_vllm_headroom=enforce_vllm_headroom,
-                            vllm_gpu_memory_utilization=vllm_gpu_memory_utilization,
-                            **placement_kwargs,
-                        )
-                    except InsufficientVRAMError as exc:
-                        last_exc = exc
-                        continue
+                except InsufficientVRAMError as exc:
+                    last_exc = exc
+                    continue
 
             # Then: evict model workers (on-demand first, then warm, then
             # pinned). Try each GPU's resident models as the eviction pool,
@@ -4841,6 +4817,53 @@ class ModelManager:
         await wait_for_reading(
             read, target=needed_mb, max_s=timeout_s, poll_s=poll_s, settle_s=settle_s
         )
+
+    async def _evict_services_on_gpu(self, model_id: str, gpu_index: int | None):
+        """Stop the external services (ComfyUI, A1111, ACE-Step…) holding
+        ``gpu_index`` one by one (``None`` = any GPU), yielding each one once
+        its memory is back so the caller can re-check whether the load fits.
+        ``pressure_evict`` waits out a generation in progress (≤ 30 s). Never
+        the service asking (``ensure_vram_free`` for itself): stopping it
+        would free its own memory for nobody."""
+        if not self._service_manager:
+            return
+        requesting_service = (
+            model_id.removeprefix("service:") if model_id.startswith("service:") else None
+        )
+        service_candidates = [
+            service_id
+            for service_id in self._service_manager.get_pressure_eviction_candidates(gpu_index)
+            if service_id != requesting_service
+        ]
+        if service_candidates:
+            logger.info(
+                "pressure_eviction_service_candidates",
+                requested_model_id=model_id,
+                gpu_index=gpu_index,
+                candidates=service_candidates,
+            )
+        for service_id in service_candidates:
+            logger.info(
+                "pressure_eviction_service_attempt",
+                requested_model_id=model_id,
+                evicting_service_id=service_id,
+            )
+            # If that service is the one asking ensure_vram_free (waiting for
+            # this arbiter), it gives up instead of waiting for us. Baseline
+            # before the stop: taken after it, a release already visible made
+            # the wait below last its full bound.
+            gpus = [gpu_index] if gpu_index is not None else None
+            before = await self._get_vram_free_snapshot(gpus)
+            with self._arbiter.waiting_on(f"service:{service_id}"):
+                evicted = await self._service_manager.pressure_evict(service_id)
+            if not evicted:
+                continue
+            await self._wait_for_vram_released(
+                0,
+                baseline_free_mb=before[0] if before is not None else None,
+                gpu_indices=gpus,
+            )
+            yield service_id
 
     async def _wait_for_vram_released(
         self,
@@ -5879,7 +5902,13 @@ class ModelManager:
         from ocabra.core.worker_pool import VisionNoRoomError
 
         cost = await asyncio.to_thread(self._vision_cost_estimate, state, path)
-        for gpu, needed in cost.items():
+        for gpu, projector_mb in cost.items():
+            # The projector's figure leaves no room for the encode buffers of
+            # the first image (~150 MB ×2 + ~290 MB on gemma4): made room to
+            # the exact MB, the first image OOMed in the encoder (500 «failed
+            # to process mtmd chunk») and the next one crashed the worker
+            # (2026-12-12).
+            needed = projector_mb + _VISION_ROOM_MARGIN_MB
             free = await self._fresh_free_vram(gpu)
             if free >= needed:
                 continue

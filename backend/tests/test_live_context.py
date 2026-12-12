@@ -17,7 +17,13 @@ from ocabra.backends.llama_cpp_backend import (
     LlamaCppBackend,
 )
 from ocabra.backends.llamacpp_mks_backend import LlamaCppMksBackend
-from ocabra.core.model_manager import LoadPolicy, ModelManager, ModelState, ModelStatus
+from ocabra.core.model_manager import (
+    _VISION_ROOM_MARGIN_MB,
+    LoadPolicy,
+    ModelManager,
+    ModelState,
+    ModelStatus,
+)
 from ocabra.core.model_manager_helpers import resolve_worker_slots
 from ocabra.core.runtime_coordinator import RuntimePlan
 from ocabra.core.worker_pool import WorkerPool
@@ -1011,7 +1017,10 @@ async def test_with_a_probe_vision_takes_just_the_context_it_needs(monkeypatch, 
 
     assert active["on"] is True
     assert ctx["n"] > 131072  # halving would have stopped at 131072
-    assert ctx["n"] >= 262144 - (1500 / (2000 / 64) * 1024) - 2 * 4096
+    # Projector + the encoder's headroom (_VISION_ROOM_MARGIN_MB), no more.
+    needed = 1500 + _VISION_ROOM_MARGIN_MB
+    assert ctx["n"] >= 262144 - (needed / (2000 / 64) * 1024) - 2 * 4096
+    assert ctx["n"] <= 262144 - (needed / (2000 / 64) * 1024)
 
 
 def test_a_probe_from_before_the_pin_follows_the_projector_card(monkeypatch):

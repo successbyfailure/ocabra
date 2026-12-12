@@ -16,6 +16,24 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.204.0 — 2026-12-12
+
+- **Modelos que no cargaban porque ComfyUI o A1111 seguían ocupando su
+  tarjeta.** Los servicios interactivos se quedan con la memoria de la GPU un
+  rato después de generar. Un modelo con tarjeta fija (gemma4:26b va siempre
+  a la GPU 1) no los paraba para hacerse sitio: el 12/12, entre las 11:58 y
+  las 12:16, gemma4:26b y ornith-1.5:35b devolvieron `409 insufficient_vram`
+  («need … MB, only … MB available after eviction») durante ~18 minutos.
+  Ahora esa carga para el servicio igual que ya lo hacían las demás: si está
+  generando, espera a que acabe (como mucho 30 s).
+- **Imágenes a gemma4:26b: fallaban con `500 failed to process mtmd chunk` y
+  la siguiente tumbaba el modelo** (`502 All connection attempts failed` para
+  todo lo que estaba en curso). Al activar la visión con la tarjeta llena, el
+  servidor hacía hueco solo para el proyector, sin dejar margen para procesar
+  la imagen. Ahora deja 512 MB más, a costa de recortar algo más el
+  contexto (unos 25k tokens menos en gemma4:26b mientras la visión está
+  activa).
+
 ## 0.203.0 — 2026-12-11
 
 - **Peticiones que fallaban con «All connection attempts failed» justo al

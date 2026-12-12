@@ -124,3 +124,48 @@ async def test_an_eviction_is_recorded_with_its_reason_requester_and_requests(en
     assert row["evicted_for"] == "ornith"
     assert row["requests_served"] == 3
     assert row["loaded_at"] is not None
+
+
+class _Services:
+    """ComfyUI holding the card after generating (outside the model manager)."""
+
+    def __init__(self, world, gpu: int, mb: int) -> None:
+        self.world = world
+        self.gpu = gpu
+        self.pid = world.new_pid()
+        world.allocate(self.pid, {gpu: mb})
+        self.evicted: list[str] = []
+
+    def get_pressure_eviction_candidates(self, preferred_gpu=None):
+        if self.evicted or preferred_gpu not in (None, self.gpu):
+            return []
+        return ["comfyui"]
+
+    async def pressure_evict(self, service_id: str) -> bool:
+        self.evicted.append(service_id)
+        self.world.release(self.pid)
+        return True
+
+
+async def test_a_load_placed_on_a_card_stops_the_service_that_holds_it(env):
+    """2026-12-12 11:58–12:11: ComfyUI had just generated on GPU 1 and kept
+    22 GB; gemma4 (placed on that card) failed 12 times with «need 22398 MB,
+    only 1311 MB available after eviction»: the forced-placement admission
+    only tried model workers, never the services."""
+    services = _Services(env.world, GPU_3090, 22_000)
+    env.mm.set_service_manager(services)
+    _forced_on_3090(env, "gemma", 20_000)
+    await asyncio.wait_for(env.mm.load("gemma"), 10)
+    assert services.evicted == ["comfyui"]
+    assert env.status("gemma") == ModelStatus.LOADED
+
+
+async def test_a_service_on_another_card_is_left_alone(env):
+    from tests.core.vram_world import TOTALS
+
+    other = next(g for g in TOTALS if g != GPU_3090)
+    services = _Services(env.world, other, 4_000)
+    env.mm.set_service_manager(services)
+    _forced_on_3090(env, "gemma", 20_000)
+    await asyncio.wait_for(env.mm.load("gemma"), 10)
+    assert services.evicted == []
