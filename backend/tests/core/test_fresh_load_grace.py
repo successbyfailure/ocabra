@@ -169,3 +169,24 @@ async def test_a_service_on_another_card_is_left_alone(env):
     _forced_on_3090(env, "gemma", 20_000)
     await asyncio.wait_for(env.mm.load("gemma"), 10)
     assert services.evicted == []
+
+
+async def test_a_polite_load_that_finds_no_room_leaves_the_model_as_it_was(env, monkeypatch):
+    """2026-12-12 13:57: the soft-pin watcher saw GPU 1 free while an image
+    model was still loading there; its load (not allowed to evict) failed,
+    left gemma4 in ERROR (which also stopped the watcher) and the chat request
+    that had joined it got a 500. Now the model goes back to how it was and
+    the waiting request knows to start its own load, which may evict."""
+    from ocabra.core.scheduler import InsufficientVRAMError
+
+    monkeypatch.setattr(settings, "eviction_fresh_load_grace_s", 0.0)
+    await env.resident("image", 22_000, [GPU_3090], last_used_s_ago=60)
+    state = _forced_on_3090(env, "gemma", 20_000)
+    status_before = state.status
+    with pytest.raises(InsufficientVRAMError):
+        await env.mm._load_model("gemma", allow_pressure_eviction=False)
+    assert env.status("gemma") == status_before  # not ERROR
+    assert env.mm.background_load_gave_up("gemma")
+    # the request's own load evicts as usual
+    await asyncio.wait_for(env.mm.load("gemma"), 10)
+    assert env.backend.unloads == ["image"]

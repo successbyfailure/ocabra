@@ -5,7 +5,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.205.0"
+APP_VERSION = "0.205.1"
 
 
 class Settings(BaseSettings):
@@ -324,6 +324,10 @@ class Settings(BaseSettings):
     llama_cpp_live_context_enabled: bool = False
     # How long resize_context waits for the worker's requests to finish.
     llama_cpp_live_context_drain_timeout_s: float = 30.0
+    # Una imagen a un modelo cuyo proyector de visión no cabe sin recortar el
+    # contexto espera hasta esto a que acaben las demás peticiones del modelo
+    # (sin bloquear otras cargas) antes de rendirse con vision_no_room.
+    vision_room_busy_wait_s: float = 120.0
     # Before evicting an idle llama.cpp fork worker to free VRAM, shrink its
     # context (halving it, measuring what each step frees on that GPU) and keep
     # it loaded when that is enough. Needs llama_cpp_live_context_enabled.

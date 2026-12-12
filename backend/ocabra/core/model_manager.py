@@ -3485,11 +3485,17 @@ class ModelManager:
             except Exception as e:
                 from ocabra.core.scheduler import InsufficientVRAMError as _NoRoom
 
-                if background_load and isinstance(e, _NoRoom):
-                    # Expected for a background load (it never makes room): put
-                    # the model back as it was, no ERROR and no system alert,
-                    # and let an interactive request waiting on this load try
-                    # its own (``background_load_gave_up``).
+                if (background_load or not allow_pressure_eviction) and isinstance(e, _NoRoom):
+                    # Expected for a load that never makes room (a background
+                    # request, the soft-pin watcher, a peer not allowed to
+                    # evict): put the model back as it was, no ERROR and no
+                    # system alert, and let an interactive request waiting on
+                    # this load try its own (``background_load_gave_up``).
+                    # 2026-12-12 13:57: the watcher saw GPU 1 free while an
+                    # image model was still loading there, its polite gemma4
+                    # load failed, and the chat request that had joined it got
+                    # a 500 while its own retry, allowed to evict, worked. The
+                    # ERROR also stopped the watcher for good.
                     await self._rollback_failed_load(
                         state,
                         model_id,
@@ -5883,17 +5889,48 @@ class ModelManager:
         # worker meanwhile (BUG-23). This request is in flight on the model:
         # if the arbiter's owner is draining it, give up at once (503, a
         # router retries elsewhere) instead of holding both until timeouts.
-        async with self._arbiter_for_request(model_id, "vision_room") as held:
-            if not held:
-                raise VisionNoRoomError(
-                    f"Another model's load is changing the memory of the card '{model_id}' "
-                    "runs on; the vision projector cannot be loaded right now. Retry shortly."
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, float(settings.vision_room_busy_wait_s))
+        while True:
+            # Making room shrinks the context, which needs the worker idle
+            # (but for this request). With others generating, wait for them
+            # here, outside the arbiter, instead of holding it through the
+            # drain: 2026-12-12 15:30 an image to gemma4 failed after 30 s
+            # while a 63k-token request finished 30 s later.
+            if self._on_worker_count(model_id) > 1 and await self._vision_needs_room(state, path):
+                logger.info(
+                    "vision_room_waiting_for_idle",
+                    model_id=model_id,
+                    in_flight=self._on_worker_count(model_id),
                 )
-            if state.status != ModelStatus.LOADED or backend.vision_is_active(
-                state.backend_model_id
-            ):
+                while self._on_worker_count(model_id) > 1 and loop.time() < deadline:  # noqa: ASYNC110 - the in-flight count has no event to wait on
+                    await asyncio.sleep(0.5)
+            try:
+                async with self._arbiter_for_request(model_id, "vision_room") as held:
+                    if not held:
+                        raise VisionNoRoomError(
+                            f"Another model's load is changing the memory of the card "
+                            f"'{model_id}' runs on; the vision projector cannot be loaded "
+                            "right now. Retry shortly."
+                        )
+                    if state.status != ModelStatus.LOADED or backend.vision_is_active(
+                        state.backend_model_id
+                    ):
+                        return
+                    await self._make_room_for_vision_held(model_id, state, backend, path)
                 return
-            await self._make_room_for_vision_held(model_id, state, backend, path)
+            except VisionNoRoomError:
+                # Busy again (a request arrived meanwhile): wait more, bounded.
+                if loop.time() >= deadline or self._on_worker_count(model_id) <= 1:
+                    raise
+
+    async def _vision_needs_room(self, state: ModelState, path: str) -> bool:
+        """Whether loading the projector needs a context shrink right now."""
+        cost = await asyncio.to_thread(self._vision_cost_estimate, state, path)
+        for gpu, projector_mb in cost.items():
+            if await self._fresh_free_vram(gpu) < projector_mb + _VISION_ROOM_MARGIN_MB:
+                return True
+        return False
 
     async def _make_room_for_vision_held(
         self, model_id: str, state: ModelState, backend: Any, path: str

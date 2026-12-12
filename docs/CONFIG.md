@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 433 variables, pero una instalación solo necesita las de la
+oCabra lee 434 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -328,7 +328,8 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `LLAMA_CPP_OBSERVED_VRAM_APPLY` | `true` | .env (avanzado; casi nunca hace falta) | Usar la VRAM medida de un worker para ajustar la próxima admisión. |
 | `LLAMA_CPP_LIVE_CONTEXT_ENABLED` | `false` | .env (avanzado; casi nunca hace falta) | Contexto en vivo (solo el fork): cambiar el contexto sin recargar, encoger antes de expulsar y volver a crecer en reposo. |
 | `LLAMA_CPP_LIVE_CONTEXT_DRAIN_TIMEOUT_S` | `30.0` | .env (avanzado; casi nunca hace falta) | Contexto en vivo (solo el fork): cambiar el contexto sin recargar, encoger antes de expulsar y volver a crecer en reposo. |
-| `LLAMA_CPP_SHRINK_BEFORE_EVICT` | `true` | .env (avanzado; casi nunca hace falta) | Contexto en vivo (solo el fork): cambiar el contexto sin recargar, encoger antes de expulsar y volver a crecer en reposo. |
+| `VISION_ROOM_BUSY_WAIT_S` | `120.0` | .env (avanzado; casi nunca hace falta) | Una imagen a un modelo que tiene que recortar contexto para cargar su proyector de visión espera hasta estos segundos a que acaben sus otras peticiones (sin bloquear otras cargas) antes de dar vision_no_room. |
+| `LLAMA_CPP_SHRINK_BEFORE_EVICT` | `true` | .env (avanzado; casi nunca hace falta) | Una imagen a un modelo que tiene que recortar contexto para cargar su proyector de visión espera hasta estos segundos a que acaben sus otras peticiones (sin bloquear otras cargas) antes de dar vision_no_room. |
 | `LLAMA_CPP_AUTO_SPLIT_REBALANCE` | `true` | .env (avanzado; casi nunca hace falta) | Un reparto entre varias GPUs calculado por oCabra (preset con reparto automático) se adapta al cargar si una tarjeta no puede liberar su parte y las otras tienen sitio. Uno puesto a mano no se toca nunca. |
 | `LLAMA_CPP_SHRINK_MIN_CONTEXT` | `32768` | .env (avanzado; casi nunca hace falta) | Un reparto entre varias GPUs calculado por oCabra (preset con reparto automático) se adapta al cargar si una tarjeta no puede liberar su parte y las otras tienen sitio. Uno puesto a mano no se toca nunca. |
 | `LLAMA_CPP_REGROW_WHEN_IDLE` | `true` | .env (avanzado; casi nunca hace falta) | Un reparto entre varias GPUs calculado por oCabra (preset con reparto automático) se adapta al cargar si una tarjeta no puede liberar su parte y las otras tienen sitio. Uno puesto a mano no se toca nunca. |

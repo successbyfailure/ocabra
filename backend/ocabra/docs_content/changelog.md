@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.205.1 — 2026-12-12
+
+- **Una petición que llegaba justo mientras el modelo se recargaba solo podía
+  fallar con `503 model_unavailable` («status: error … need … MB, only … MB
+  available after eviction»).** Los modelos que se recargan solos después de
+  ser expulsados (gemma4:26b) lo hacen sin expulsar a nadie. Si en ese momento
+  la tarjeta estaba ocupada, tu petición, que se había sumado a esa recarga,
+  heredaba su fallo, aunque ella sí podía hacer sitio. Ahora, si esa recarga
+  no encuentra sitio, tu petición lanza su propia carga.
+- **Imágenes a gemma4:26b mientras atendía otra petición larga: `vision_no_room`
+  a los ~30 s.** Para cargar la visión hay que recortar el contexto, y eso solo
+  se puede hacer con el modelo libre. Ahora la petición con imagen espera a
+  que terminen las demás (hasta 2 min: `VISION_ROOM_BUSY_WAIT_S`) en vez de
+  rendirse a los 30 s.
+
 ## 0.205.0 — 2026-12-12
 
 - **Registro de accesos.** El servidor guarda quién hizo qué y desde qué IP

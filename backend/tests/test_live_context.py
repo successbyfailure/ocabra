@@ -1071,3 +1071,45 @@ async def test_requests_waiting_for_the_claim_do_not_block_a_context_change(monk
     finally:
         mm.end_claim_wait(state.model_id)
     assert mm._on_worker_count(state.model_id) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_image_waits_for_the_model_to_be_idle_instead_of_failing(monkeypatch, tmp_path):
+    """2026-12-12 15:30: an image to gemma4 needed a context shrink while a
+    63k-token request was generating; the drain gave up at 30 s and the image
+    got 500, though the other request finished 30 s later. Now it waits for
+    it (outside the arbiter), bounded by ``vision_room_busy_wait_s``."""
+    mm, state, backend, ctx, free_mb = _elastic_manager(
+        monkeypatch, free={0: 0, 1: 0}, kv_mb_per_64k=(2000, 1000)
+    )
+    active, _ = _with_vision(mm, state, backend, free_mb, tmp_path, measured={"0": 1500})
+    state.extra_config["_runtime"]["context_probe_kv_mb_per_1k"] = {"0": 2000 / 64, "1": 1000 / 64}
+    monkeypatch.setattr("ocabra.core.model_manager.settings.vision_room_busy_wait_s", 5.0)
+    mm._in_flight[state.model_id] = 2  # this image + another request generating
+
+    async def other_request_finishes():
+        await asyncio.sleep(0.4)  # longer than the drain timeout (0.05 s)
+        mm._in_flight[state.model_id] = 1
+
+    finisher = asyncio.create_task(other_request_finishes())
+    await mm.make_room_for_vision(state.model_id, IMAGE)
+    await finisher
+
+    assert active["on"] is True
+    assert ctx["n"] < 262144
+
+
+@pytest.mark.asyncio
+async def test_an_image_still_gives_up_when_the_model_never_frees(monkeypatch, tmp_path):
+    from ocabra.core.worker_pool import VisionNoRoomError
+
+    mm, state, backend, ctx, free_mb = _elastic_manager(
+        monkeypatch, free={0: 0, 1: 0}, kv_mb_per_64k=(2000, 1000)
+    )
+    active, _ = _with_vision(mm, state, backend, free_mb, tmp_path, measured={"0": 1500})
+    monkeypatch.setattr("ocabra.core.model_manager.settings.vision_room_busy_wait_s", 0.3)
+    mm._in_flight[state.model_id] = 2
+
+    with pytest.raises(VisionNoRoomError):
+        await mm.make_room_for_vision(state.model_id, IMAGE)
+    assert active["on"] is False
