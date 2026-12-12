@@ -61,3 +61,13 @@ for _sid, _ui_var, _base_var, _name in _SERVICE_DEFS:
 
 # Reverse map: service_id → host (for cross-linking from directory page)
 SERVICE_ID_TO_HOST: dict[str, str] = {v["service_id"]: k for k, v in SERVICE_BY_HOST.items()}
+
+# Proxies in front of the gateway (openresty on the hub) whose X-Real-IP /
+# X-Forwarded-For carry the real client address. From anyone else those
+# headers are ignored (they could be forged): the peer address is used.
+# Space- or comma-separated CIDRs; defaults to Caddy's list.
+TRUSTED_PROXIES: str = (
+    os.getenv("GATEWAY_TRUSTED_PROXIES", "").strip()
+    or os.getenv("CADDY_TRUSTED_PROXIES", "").strip()
+    or "127.0.0.1/32"
+)

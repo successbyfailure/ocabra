@@ -211,7 +211,11 @@ from ocabra.core.federation import FederationHopMiddleware  # noqa: E402
 app.add_middleware(FederationHopMiddleware)
 app.add_middleware(BenchmarkSamplingMiddleware)
 
+from ocabra.core.access_log import AccessLogMiddleware  # noqa: E402
 from ocabra.core.privacy import PrivacyHeaderMiddleware  # noqa: E402
+
+# Who did what in the panel and from which IP (access_log, 0072).
+app.add_middleware(AccessLogMiddleware)
 
 # X-Ocabra-Privacy on every response: which privacy mode served it.
 app.add_middleware(PrivacyHeaderMiddleware)
@@ -236,6 +240,7 @@ from ocabra.api.docs_pages import router as docs_pages_router  # noqa: E402
 app.include_router(docs_pages_router)
 
 # ── Internal routers (hidden from /docs — admin dashboard only) ──
+from ocabra.api.internal.access_log import router as access_log_router  # noqa: E402
 from ocabra.api.internal.downloads import router as downloads_router  # noqa: E402
 from ocabra.api.internal.gpus import router as gpus_router  # noqa: E402
 from ocabra.api.internal.host import router as host_router  # noqa: E402
@@ -254,6 +259,7 @@ from ocabra.api.internal.tts_cache import router as tts_cache_router  # noqa: E4
 from ocabra.api.internal.video import router as video_router  # noqa: E402
 from ocabra.api.internal.ws import router as ws_router  # noqa: E402
 
+app.include_router(access_log_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(gpus_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(status_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(video_router, prefix="/ocabra", include_in_schema=False)

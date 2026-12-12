@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from ocabra.api._deps_auth import UserContext, check_key_max_role, require_role
+from ocabra.core import access_log
 
 logger = structlog.get_logger(__name__)
 
@@ -196,9 +197,27 @@ async def login(body: LoginRequest, request: Request, response: Response) -> dic
         request.client.host if request.client else None
     )
 
+    # The gateway of the interactive services forwards its logins here with
+    # the client's real IP; the access log says where the login came from.
+    via = "gateway" if request.headers.get("x-ocabra-login-via") == "gateway" else "panel"
+
+    def log_access(event: str, status: int, user_id: Any = None) -> None:
+        access_log.record(
+            source=via,
+            event=event,
+            user_id=user_id,
+            username=identifier,
+            client_ip=client_ip,
+            method="POST",
+            path="/ocabra/auth/login",
+            status=status,
+            user_agent=request.headers.get("user-agent"),
+        )
+
     retry_after = await login_guard.blocked_for_seconds(identifier, client_ip)
     if retry_after is not None:
         logger.warning("auth_login_throttled", username=identifier[:80], ip=client_ip)
+        log_access("login_failed", 429)
         raise HTTPException(
             status_code=429,
             detail="Too many failed login attempts; try again later",
@@ -220,13 +239,16 @@ async def login(body: LoginRequest, request: Request, response: Response) -> dic
         # Same cost as a real check, so timing does not reveal valid usernames.
         await burn_password_check(body.password)
         await login_guard.record_failure(identifier, client_ip)
+        log_access("login_failed", 401)
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
     if not await verify_password_async(body.password, user.hashed_password):
         await login_guard.record_failure(identifier, client_ip)
+        log_access("login_failed", 401, user.id)
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
     await login_guard.clear_user(identifier)
+    log_access("login", 200, user.id)
     if password_problem(body.password, user.username):
         # The account works, but its password is the default, too short or
         # its own username. Logged on every login until it is changed.
@@ -276,9 +298,11 @@ async def logout(
     from ocabra.core.auth_manager import AuthError, decode_access_token
 
     cookie_token = request.cookies.get("ocabra_session")
+    logged_out_user: Any = None
     if cookie_token:
         try:
             payload = decode_access_token(cookie_token)
+            logged_out_user = payload.get("sub")
             jti = payload.get("jti")
             exp = payload.get("exp")
             if jti and exp:
@@ -295,6 +319,17 @@ async def logout(
             pass  # Expired/invalid token — nothing to revoke.
 
     _delete_session_cookie(response)
+    access_log.record(
+        source="gateway" if request.headers.get("x-ocabra-login-via") == "gateway" else "panel",
+        event="logout",
+        user_id=logged_out_user,
+        client_ip=request.headers.get("x-real-ip")
+        or (request.client.host if request.client else None),
+        method="POST",
+        path="/ocabra/auth/logout",
+        status=200,
+        user_agent=request.headers.get("user-agent"),
+    )
     return {"ok": True}
 
 

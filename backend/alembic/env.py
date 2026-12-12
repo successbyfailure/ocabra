@@ -3,6 +3,8 @@ from logging.config import fileConfig
 
 from sqlalchemy.ext.asyncio import create_async_engine
 
+import ocabra.db.access_log  # noqa: F401  (AccessLogEntry)
+
 # Import all models so Alembic can detect them. Without auth (users, groups)
 # the metadata had foreign keys to tables it didn't know and
 # `alembic check` / autogenerate died with NoReferencedTableError (INF-12).

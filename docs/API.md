@@ -586,6 +586,8 @@ Las rutas `my*` devuelven solo lo del propio usuario; las agregadas por usuario,
 | GET | `/ocabra/stats/requests` | Request statistics | `user` |
 | GET | `/ocabra/stats/gpu` | GPU usage statistics | `user` |
 | GET | `/ocabra/stats/model-churn` | Model loads and evictions | `user` |
+| GET | `/ocabra/access-log` | Access log: who did what, from which real IP (panel + services gateway) | `system_admin` |
+| POST | `/ocabra/access-log/gateway` | Ingest the services gateway's access events | gateway service token |
 | GET | `/ocabra/stats/energy` | Energy statistics | `user` |
 | GET | `/ocabra/stats/performance` | Performance statistics | `model_manager` |
 | GET | `/ocabra/stats/tokens` | Token statistics | `user` |

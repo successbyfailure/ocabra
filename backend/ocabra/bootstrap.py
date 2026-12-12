@@ -620,6 +620,9 @@ async def _startup(app: FastAPI, teardown: _Teardown) -> None:
         "service-health-loop", lambda stop: _loops._service_health_loop(service_manager, stop)
     )
     teardown.loop("image-outputs-cleanup-loop", _loops._image_outputs_cleanup_loop)
+    from ocabra.core.access_log import access_log_loop
+
+    teardown.loop("access-log-loop", access_log_loop)
     # Batch/upload files: deleted once their retention passes (core/files_retention.py).
     from ocabra.core.files_retention import retention_loop as _files_retention_loop
     from ocabra.database import AsyncSessionLocal as _files_session_factory

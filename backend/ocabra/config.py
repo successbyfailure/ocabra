@@ -5,7 +5,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.204.0"
+APP_VERSION = "0.205.0"
 
 
 class Settings(BaseSettings):
@@ -1010,6 +1010,10 @@ class Settings(BaseSettings):
     # Batch input/output files and loose uploads are deleted this long after
     # their batch finishes (or after upload, if no batch uses them). 0 = keep.
     openai_files_retention_hours: int = 168
+    # Registro de accesos (core/access_log.py): usuario + IP real de las
+    # acciones del panel y del gateway de servicios (ComfyUI, A1111…). Se
+    # borra a los tantos días; 0 = no registrar. Sin IP en zero_data.
+    access_log_retention_days: int = 90
 
     # /v1/videos (core/video_jobs.py). Los MP4 van a <openai_files_dir>/videos
     # y se borran a las ``video_retention_hours`` de terminar, como en OpenAI.

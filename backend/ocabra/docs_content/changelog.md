@@ -16,6 +16,19 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.205.0 — 2026-12-12
+
+- **Registro de accesos.** El servidor guarda quién hizo qué y desde qué IP
+  real: logins (también los fallidos), logouts, acciones del panel y el uso de
+  los servicios interactivos (ComfyUI, A1111, TRELLIS.2…: páginas abiertas,
+  acciones como lanzar un prompt, conexiones y arranques). Nunca el contenido
+  de las peticiones. Se borra a los 90 días (`ACCESS_LOG_RETENTION_DAYS`; 0 lo
+  desactiva) y en modo `zero_data` se guarda sin IP. Lo consultan los
+  administradores en Estadísticas → Accesos o en `GET /ocabra/access-log`.
+- **Logins desde los servicios interactivos: el límite de intentos fallidos
+  va por la IP real.** Antes todos esos logins llegaban con la IP del
+  gateway, así que los fallos de una persona contaban para todas.
+
 ## 0.204.0 — 2026-12-12
 
 - **Modelos que no cargaban porque ComfyUI o A1111 seguían ocupando su

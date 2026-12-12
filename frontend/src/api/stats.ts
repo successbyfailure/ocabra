@@ -106,7 +106,44 @@ export interface ModelChurnStats {
   series: { t: string; loads: number; failedLoads: number; loadSeconds: number | null; evictions: number }[];
 }
 
+export interface AccessLogItem {
+  id: string;
+  at: string;
+  source: "panel" | "gateway";
+  event: string;
+  userId: string | null;
+  username: string | null;
+  clientIp: string | null;
+  method: string | null;
+  path: string | null;
+  service: string | null;
+  status: number | null;
+  userAgent: string | null;
+}
+
+export interface AccessLogPage {
+  total: number;
+  items: AccessLogItem[];
+}
+
+export interface AccessLogParams {
+  from?: string;
+  to?: string;
+  username?: string;
+  ip?: string;
+  source?: string;
+  service?: string;
+  event?: string;
+  limit?: number;
+  offset?: number;
+}
+
 export const statsApiModule = {
+  accessLog: (params: AccessLogParams) => {
+    const query = buildQuery({ ...params });
+    return request<AccessLogPage>("GET", `/ocabra/access-log${query}`);
+  },
+
   modelChurn: (params: StatsParams) => {
     const query = buildQuery({ from: params.from, to: params.to });
     return request<ModelChurnStats>("GET", `/ocabra/stats/model-churn${query}`);

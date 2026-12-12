@@ -5,7 +5,7 @@ import * as Tabs from "@radix-ui/react-tabs"
 import { api } from "@/api/client"
 import { usePolling } from "@/hooks/usePolling"
 import { StyledSelect } from "@/components/common/StyledSelect"
-import { useIsModelManager } from "@/hooks/useAuth"
+import { useIsAdmin, useIsModelManager } from "@/hooks/useAuth"
 import { DateRangePicker, defaultDateRange, type DateRangeValue } from "@/components/stats/DateRangePicker"
 import { EnergyPanel } from "@/components/stats/EnergyPanel"
 import { GpuUsagePanel } from "@/components/stats/GpuUsagePanel"
@@ -18,6 +18,7 @@ import { ApiKeyPanel } from "@/components/stats/ApiKeyPanel"
 import { FederationPanel } from "@/components/stats/FederationPanel"
 import { AgentsPanel } from "@/components/stats/AgentsPanel"
 import { RoutingPanel } from "@/components/stats/RoutingPanel"
+import { AccessLogPanel } from "@/components/stats/AccessLogPanel"
 import { ModelChurnPanel } from "@/components/stats/ModelChurnPanel"
 import { BatchPriorityPanel } from "@/components/stats/BatchPriorityPanel"
 import { ZeroDataNotice } from "@/components/common/ZeroDataNotice"
@@ -426,6 +427,7 @@ function RequestLogPanel({ data }: { data: RecentRequestsData }) {
 
 export function Stats() {
   const isManagerOrAdmin = useIsModelManager()
+  const isAdmin = useIsAdmin()
 
   const [loading, setLoading] = useState(true)
   const [range, setRange] = useState<DateRangeValue>(defaultDateRange)
@@ -642,6 +644,11 @@ export function Stats() {
                 Log
               </Tabs.Trigger>
             )}
+            {isAdmin && (
+              <Tabs.Trigger value="access" className={tabTriggerClass("access")}>
+                Accesos
+              </Tabs.Trigger>
+            )}
           </Tabs.List>
 
           <div className="pt-4">
@@ -735,6 +742,12 @@ export function Stats() {
             {isManagerOrAdmin && (
               <Tabs.Content value="log">
                 <RequestLogPanel data={recent} />
+              </Tabs.Content>
+            )}
+
+            {isAdmin && (
+              <Tabs.Content value="access">
+                <AccessLogPanel from={params.from} to={params.to} />
               </Tabs.Content>
             )}
           </div>

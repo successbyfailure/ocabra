@@ -652,6 +652,10 @@ services:
       DIRECTORY_UI_URL: ${DIRECTORY_UI_URL:-}
       GATEWAY_STARTUP_TIMEOUT_S: ${GATEWAY_STARTUP_TIMEOUT_S:-180}
       GATEWAY_TOUCH_INTERVAL_S: ${GATEWAY_TOUCH_INTERVAL_S:-30}
+      # Proxies whose X-Real-IP/X-Forwarded-For give the real client IP (the
+      # access log); by default the same as Caddy's.
+      GATEWAY_TRUSTED_PROXIES: ${GATEWAY_TRUSTED_PROXIES:-}
+      CADDY_TRUSTED_PROXIES: ${CADDY_TRUSTED_PROXIES:-127.0.0.1/32}
       # The services it routes by Host (gateway/config.py _SERVICE_DEFS).
       # Missing since v0.108.0 (SEG-09 dropped env_file): the host map was
       # empty and the gateway routed nothing.

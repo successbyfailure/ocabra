@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 431 variables, pero una instalación solo necesita las de la
+oCabra lee 433 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -134,6 +134,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 |---|---|---|---|
 | `PRIVACY_MODE` | `functional` | Ajustes → General | functional (metadatos por petición y ficheros temporales que se limpian) \| zero_data (no se guarda nada). |
 | `OPENAI_FILES_RETENTION_HOURS` | `168` | Ajustes → General | Horas tras terminar su batch (o tras subirse, si ninguno lo usa) antes de borrar un fichero de /v1/files. 0 = conservar. |
+| `ACCESS_LOG_RETENTION_DAYS` | `90` | .env (avanzado; casi nunca hace falta) | Registro de accesos (Estadísticas → Accesos): usuario e IP real de cada acción del panel y del gateway de servicios (ComfyUI, A1111…). Días que se guarda; 0 = no registrar. En PRIVACY_MODE=zero_data se guarda sin IP. |
 | `VIDEO_RETENTION_HOURS` | `24` | .env (avanzado; casi nunca hace falta) | /v1/videos: horas que se guarda un MP4 tras generarse (en OPENAI_FILES_DIR/videos), duración por defecto y tope en segundos, tamaño por defecto y tope de píxeles por fotograma (1280x704 cabe en 24 GB). |
 | `VIDEO_DEFAULT_SECONDS` | `5` | .env (avanzado; casi nunca hace falta) | /v1/videos: horas que se guarda un MP4 tras generarse (en OPENAI_FILES_DIR/videos), duración por defecto y tope en segundos, tamaño por defecto y tope de píxeles por fotograma (1280x704 cabe en 24 GB). |
 | `VIDEO_MAX_SECONDS` | `10` | .env (avanzado; casi nunca hace falta) | /v1/videos: horas que se guarda un MP4 tras generarse (en OPENAI_FILES_DIR/videos), duración por defecto y tope en segundos, tamaño por defecto y tope de píxeles por fotograma (1280x704 cabe en 24 GB). |
@@ -583,6 +584,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `DIRECTORY_UI_URL` | — | .env (avanzado; casi nunca hace falta) | Gateway de servicios: puerto del host, URL pública del directorio de servicios y tiempos de arranque / aviso de actividad. |
 | `GATEWAY_STARTUP_TIMEOUT_S` | `180` | .env (avanzado; casi nunca hace falta) | Gateway de servicios: puerto del host, URL pública del directorio de servicios y tiempos de arranque / aviso de actividad. |
 | `GATEWAY_TOUCH_INTERVAL_S` | `30` | .env (avanzado; casi nunca hace falta) | Gateway de servicios: puerto del host, URL pública del directorio de servicios y tiempos de arranque / aviso de actividad. |
+| `GATEWAY_TRUSTED_PROXIES` | — | .env (avanzado; casi nunca hace falta) | Proxies delante del gateway (CIDR) cuyo X-Real-IP / X-Forwarded-For dan la IP real del cliente en el registro de accesos. Vacío = los de Caddy. |
 
 ### Interno — los fija docker-compose.yml o la imagen; no hace falta tocarlos
 

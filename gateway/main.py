@@ -18,10 +18,8 @@ import asyncio
 import ipaddress
 import logging
 
+import audit
 import httpx
-from fastapi import FastAPI, Request, WebSocket
-from fastapi.responses import HTMLResponse, JSONResponse, Response
-
 from config import (
     AUTH_COOKIE_DOMAIN,
     DIRECTORY_HOST,
@@ -31,6 +29,8 @@ from config import (
     SERVICE_BY_HOST,
     STARTUP_TIMEOUT_S,
 )
+from fastapi import FastAPI, Request, WebSocket
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pages import directory_page, disabled_page, loading_page, not_found_page
 from proxy import proxy_http, proxy_websocket
 
@@ -38,6 +38,36 @@ logger = logging.getLogger("gateway")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.on_event("startup")
+async def _start_audit() -> None:
+    app.state.audit_task = asyncio.create_task(audit.flush_loop())
+
+
+@app.on_event("shutdown")
+async def _stop_audit() -> None:
+    task = getattr(app.state, "audit_task", None)
+    if task is not None:
+        task.cancel()
+    await audit.flush()
+
+
+def _ip(conn: Request | WebSocket) -> str | None:
+    return audit.client_ip(conn.headers, conn.client.host if conn.client else None)
+
+
+def _api_identity_headers(conn: Request) -> dict[str, str]:
+    """Headers telling the api the client's real IP (login throttling and the
+    access log) and that the login came through the gateway."""
+    headers = {"X-Ocabra-Login-Via": "gateway"}
+    ip = _ip(conn)
+    if ip:
+        headers["X-Real-IP"] = ip
+    ua = conn.headers.get("user-agent")
+    if ua:
+        headers["User-Agent"] = ua
+    return headers
 
 # ---------------------------------------------------------------------------
 # Helpers — talk to the ocabra API
@@ -152,6 +182,35 @@ async def _require_gateway_user(request: Request) -> dict | None:
     return await _check_user_auth(request)
 
 
+def _audit(
+    conn: Request | WebSocket,
+    event: str,
+    user: dict | None,
+    service_id: str | None,
+    status: int | None,
+) -> None:
+    """One access-log entry (sent to the api in the background) and the same
+    line in the container log."""
+    ip = _ip(conn)
+    method = getattr(conn, "method", "WS")
+    path = conn.url.path + (f"?{conn.url.query}" if conn.url.query else "")
+    username = (user or {}).get("username")
+    logger.info(
+        "access event=%s user=%s ip=%s service=%s %s %s -> %s",
+        event, username or "-", ip or "-", service_id or "-", method, path[:200], status,
+    )
+    audit.record(
+        event,
+        user=user,
+        ip=ip,
+        method=method,
+        path=path,
+        service=service_id,
+        status=status,
+        user_agent=conn.headers.get("user-agent"),
+    )
+
+
 _ROLE_LEVEL = {"user": 0, "model_manager": 1, "system_admin": 2}
 
 
@@ -185,7 +244,11 @@ async def gw_auth_login(request: Request) -> JSONResponse:
         return JSONResponse({"detail": "Invalid JSON"}, status_code=400)
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            r = await client.post(f"{OCABRA_API_URL}/ocabra/auth/login", json=body)
+            r = await client.post(
+                f"{OCABRA_API_URL}/ocabra/auth/login",
+                json=body,
+                headers=_api_identity_headers(request),
+            )
         if r.status_code == 200:
             data = r.json()
             response = JSONResponse(
@@ -213,7 +276,7 @@ async def gw_auth_me(request: Request) -> JSONResponse:
 
 @app.post("/_gw/auth/logout")
 async def gw_auth_logout(request: Request) -> JSONResponse:
-    headers: dict[str, str] = {}
+    headers: dict[str, str] = _api_identity_headers(request)
     auth = request.headers.get("authorization", "")
     if auth:
         headers["Authorization"] = auth
@@ -270,10 +333,12 @@ async def gw_list_services(request: Request) -> JSONResponse:
 
 @app.post("/_gw/services/{service_id}/start")
 async def gw_start(service_id: str, request: Request) -> JSONResponse:
-    if await _require_gateway_user(request) is None:
+    user = await _require_gateway_user(request)
+    if user is None:
         return JSONResponse({"detail": "Unauthorized"}, status_code=401)
     try:
         r = await _ocabra("POST", f"/ocabra/services/{service_id}/start")
+        _audit(request, "service_start", user, service_id, r.status_code)
         return JSONResponse(r.json(), status_code=r.status_code)
     except Exception as exc:
         return JSONResponse({"detail": str(exc)}, status_code=502)
@@ -285,6 +350,7 @@ async def gw_unload(service_id: str, request: Request) -> JSONResponse:
         return denied
     try:
         r = await _ocabra("POST", f"/ocabra/services/{service_id}/unload")
+        _audit(request, "action", await _check_user_auth(request), service_id, r.status_code)
         return JSONResponse(r.json(), status_code=r.status_code)
     except Exception as exc:
         return JSONResponse({"detail": str(exc)}, status_code=502)
@@ -297,6 +363,7 @@ async def gw_enable(service_id: str, request: Request) -> JSONResponse:
     body = await request.json()
     try:
         r = await _ocabra("PATCH", f"/ocabra/services/{service_id}", json={"enabled": body.get("enabled", True)})
+        _audit(request, "action", await _check_user_auth(request), service_id, r.status_code)
         return JSONResponse(r.json(), status_code=r.status_code)
     except Exception as exc:
         return JSONResponse({"detail": str(exc)}, status_code=502)
@@ -317,6 +384,7 @@ async def ws_catch_all(websocket: WebSocket, path: str) -> None:
 
     # Auth check for WebSocket: verify cookie from upgrade headers
     cookie = websocket.cookies.get("ocabra_session", "")
+    ws_user: dict | None = None
     if cookie:
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
@@ -327,8 +395,10 @@ async def ws_catch_all(websocket: WebSocket, path: str) -> None:
                     headers={"Cookie": f"ocabra_session={cookie}"},
                 )
                 if r.status_code != 200:
+                    _audit(websocket, "denied", None, service["service_id"], r.status_code)
                     await websocket.close(code=4401, reason="Unauthorized")
                     return
+                ws_user = r.json()
         except Exception:
             pass  # If API unreachable, allow (same as HTTP blind proxy)
     else:
@@ -340,6 +410,7 @@ async def ws_catch_all(websocket: WebSocket, path: str) -> None:
         await websocket.close(code=4503, reason="Service not ready — load the page first")
         return
 
+    _audit(websocket, "websocket", ws_user, service["service_id"], 101)
     await proxy_websocket(websocket, service["upstream"], service["service_id"])
 
 
@@ -362,8 +433,13 @@ async def http_catch_all(request: Request, path: str) -> Response:
 
     # ── Auth check: user must be logged in to access services ──
     user = await _check_user_auth(request)
+    kind = audit.is_page_or_action(
+        request.method, request.url.path, request.headers.get("accept", "")
+    )
     if user is None:
         from pages import login_page
+        if kind is not None:
+            _audit(request, "denied", None, service["service_id"], 401)
         return HTMLResponse(login_page(service.get("display_name", "servicio")), status_code=401)
 
     service_id = service["service_id"]
@@ -387,14 +463,19 @@ async def http_catch_all(request: Request, path: str) -> Response:
     # Service alive → proxy transparently
     if state.get("service_alive", False):
         try:
-            return await proxy_http(
+            response = await proxy_http(
                 request,
                 service["upstream"],
                 service_id,
                 public_url=service["ui_url"],
             )
+            if kind is not None:
+                _audit(request, kind, user, service_id, response.status_code)
+            return response
         except Exception as exc:
             logger.error("proxy_error service=%s error=%s", service_id, exc)
+            if kind is not None:
+                _audit(request, kind, user, service_id, 502)
             return HTMLResponse(f"<h1>Proxy error</h1><p>{exc}</p>", status_code=502)
 
     # ── Service is DOWN → trigger start, show loading page ─────────────────
@@ -405,6 +486,7 @@ async def http_catch_all(request: Request, path: str) -> Response:
 
     if is_browser_nav:
         logger.info("service_down_starting service=%s", service_id)
+        _audit(request, "service_start", user, service_id, 503)
         asyncio.create_task(_start_service_bg(service_id))
         return HTMLResponse(
             loading_page(service_id, service["display_name"], STARTUP_TIMEOUT_S),
