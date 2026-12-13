@@ -109,6 +109,16 @@ class ApiKey(Base):
         JSONB(none_as_null=True), nullable=True, default=None
     )
 
+    # Key that created this one (core/api_key_tree.py): NULL for keys made
+    # from a panel session (root keys). Revoking a key revokes its whole
+    # subtree; deleting the row deletes the subtree. Migration 0073.
+    parent_key_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("api_keys.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+
     user: Mapped[User] = relationship("User", back_populates="api_keys")
     group: Mapped[Group | None] = relationship("Group", foreign_keys=[group_id])
 

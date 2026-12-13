@@ -595,6 +595,12 @@ vacían.
   (una clave sin el scope no ocupa hueco). Un endpoint nuevo queda cubierto
   sin hacer nada; si es de inferencia, añádelo al scope con nombre que le
   toque para que las claves «solo inferencia» lo vean.
+- Jerarquía (`api_keys.parent_key_id`, `core/api_key_tree.py`): una clave
+  creada con otra cuelga de ella. Toda revocación pasa por
+  `revoke_key_tree` (cascada al subárbol); no pongas `is_revoked = True` a
+  mano. Con API key, listar/revocar/purgar se limita a la descendencia
+  (`descendant_ids`), y una clave hija necesita `keys:manage` explícito
+  (`require_key_management`); `keys:manage` nunca se hereda.
 
 ### 5.6 Servicios interactivos
 

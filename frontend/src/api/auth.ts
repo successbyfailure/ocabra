@@ -86,6 +86,7 @@ export function toApiKey(raw: unknown): ApiKey {
     requestClass: (d.request_class ?? d.requestClass) === "background" ? "background" : "interactive",
     maxRole: toMaxRole(d.max_role ?? d.maxRole),
     scopes: toScopes(d.scopes),
+    parentKeyId: (d.parent_key_id ?? d.parentKeyId ?? null) as string | null,
   };
 }
 

@@ -4,6 +4,7 @@ import * as Select from "@radix-ui/react-select"
 import { ChevronDown, ChevronUp, Plus, X, KeyRound, RotateCcw, Pencil, Trash2, ShieldOff, ShieldCheck } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
+import { keySubtreeIds, orderKeysAsTree } from "@/lib/apiKeyTree"
 import { formatDate } from "@/lib/format"
 import type { AdminUser, ApiKey, ApiKeyRequestClass, UserRole } from "@/types"
 import { RequestClassPicker } from "@/components/auth/RequestClassPicker"
@@ -470,11 +471,17 @@ function ApiKeysModal({ user, onClose }: ApiKeysModalProps) {
 
   async function handleRevoke(keyId: string) {
     if (!user) return
-    if (!confirm("¿Revocar esta API key?")) return
+    const children = keySubtreeIds(keys, keyId).size - 1
+    const extra = children > 0 ? ` También se revocarán las ${children} key(s) creadas con ella.` : ""
+    if (!confirm(`¿Revocar esta API key?${extra}`)) return
     setRevoking(keyId)
     try {
       await api.users.revokeKey(user.id, keyId)
-      setKeys((prev) => prev.filter((k) => k.id !== keyId))
+      // En cascada: desaparecen también sus descendientes.
+      setKeys((prev) => {
+        const gone = keySubtreeIds(prev, keyId)
+        return prev.filter((k) => !gone.has(k.id))
+      })
       toast.success("API key revocada.")
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Error al revocar.")
@@ -506,11 +513,21 @@ function ApiKeysModal({ user, onClose }: ApiKeysModalProps) {
             <p className="text-sm text-muted-foreground text-center py-6">No hay API keys.</p>
           ) : (
             <div className="space-y-2 max-h-[60vh] overflow-y-auto">
-              {keys.map((k) => (
-                <div key={k.id} className={`flex items-start justify-between rounded-md border border-border p-3 text-sm gap-3 ${k.isRevoked ? "opacity-50" : ""}`}>
+              {orderKeysAsTree(keys).map(({ key: k, depth, descendants }) => (
+                <div
+                  key={k.id}
+                  className={`flex items-start justify-between rounded-md border border-border p-3 text-sm gap-3 ${k.isRevoked ? "opacity-50" : ""}`}
+                  style={depth > 0 ? { marginLeft: `${depth * 1.25}rem` } : undefined}
+                >
                   <div className="min-w-0">
                     <p className="font-medium truncate">
+                      {depth > 0 && <span className="mr-1 text-muted-foreground" title="Creada con la key de encima">↳</span>}
                       {k.name || "(sin nombre)"}
+                      {descendants > 0 && (
+                        <span className="ml-2 rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] font-normal text-sky-300">
+                          {descendants} hija{descendants === 1 ? "" : "s"}
+                        </span>
+                      )}
                       <MaxRoleBadge value={k.maxRole} />
                       <ScopesBadge value={k.scopes} />
                     </p>

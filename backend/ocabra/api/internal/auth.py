@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -68,10 +69,12 @@ def resolve_new_key_scopes(requested: list[str] | None, creator: UserContext) ->
     """Validated scopes for a key being created or edited by ``creator``.
 
     400 for an invalid list. A key created with a scoped key cannot get more
-    than the creating key: without explicit scopes it inherits them, and
-    wider ones are refused with 403.
+    than the creating key: without explicit scopes it inherits them (except
+    ``keys:manage``, which is never inherited), and wider ones are refused
+    with 403.
     """
     from ocabra.core.api_key_scopes import ScopeError, normalize_scopes, scopes_within
+    from ocabra.core.api_key_tree import inherited_scopes
 
     try:
         scopes = normalize_scopes(requested)
@@ -81,7 +84,9 @@ def resolve_new_key_scopes(requested: list[str] | None, creator: UserContext) ->
     if parent is None:
         return scopes
     if scopes is None:
-        return list(parent)
+        # Inherit the creating key's scopes, but never keys:manage: a child
+        # must be granted the right to mint keys on purpose.
+        return inherited_scopes(parent)
     if not scopes_within(scopes, parent):
         raise HTTPException(
             status_code=403,
@@ -91,6 +96,23 @@ def resolve_new_key_scopes(requested: list[str] | None, creator: UserContext) ->
 
 
 # ── Helper ────────────────────────────────────────────────────────────────────
+
+
+def api_key_dict(k) -> dict:
+    """Public view of an API key row (never the raw key or its hash)."""
+    return {
+        "id": str(k.id),
+        "name": k.name,
+        "key_prefix": k.key_prefix,
+        "expires_at": k.expires_at.isoformat() if k.expires_at else None,
+        "last_used_at": k.last_used_at.isoformat() if k.last_used_at else None,
+        "is_revoked": k.is_revoked,
+        "created_at": k.created_at.isoformat() if k.created_at else None,
+        "request_class": k.request_class,
+        "max_role": k.max_role,
+        "scopes": k.scopes,
+        "parent_key_id": str(k.parent_key_id) if k.parent_key_id else None,
+    }
 
 
 def _is_https(request: Request | None) -> bool:
@@ -369,7 +391,15 @@ async def me(
         "role": db_user.role,
         "created_at": db_user.created_at.isoformat(),
         # Only when called with an API key: its scopes (null = unrestricted).
-        **({"key_scopes": user.key_scopes} if user.via_api_key else {}),
+        **(
+            {
+                "key_scopes": user.key_scopes,
+                "key_id": user.api_key_id,
+                "parent_key_id": user.api_key_parent_id,
+            }
+            if user.via_api_key
+            else {}
+        ),
     }
 
 
@@ -495,7 +525,11 @@ def _session_was_remembered(token: str) -> bool:
 @router.get(
     "/auth/keys",
     summary="List own API keys",
-    description="Return all API keys belonging to the authenticated user, ordered by creation date.",
+    description=(
+        "With a panel session: every API key of the authenticated user. With an API key: "
+        "only the keys that hang from it (its descendants), never the user's other keys. "
+        "Newest first."
+    ),
     responses={401: {"description": "Not authenticated"}},
 )
 async def list_api_keys(
@@ -503,39 +537,38 @@ async def list_api_keys(
 ) -> list[dict]:
     """List the authenticated user's own API keys.
 
+    Called with an API key, only that key's descendants are returned (keys it
+    created, and the keys those created…), so an integrator sees its own keys
+    and nothing else. A descendant key needs the ``keys:manage`` scope.
+
     Returns:
         List of ``{ id, name, key_prefix, expires_at, last_used_at, is_revoked,
-        created_at, request_class }``
+        created_at, request_class, max_role, scopes, parent_key_id }`` —
+        ``parent_key_id`` is the key that created it (null for keys made from
+        the panel).
 
     Raises:
         HTTP 401: If the caller is not authenticated.
+        HTTP 403: A descendant key without ``keys:manage``.
     """
     from sqlalchemy import select
 
+    from ocabra.core.api_key_tree import descendant_ids, require_key_management
     from ocabra.database import AsyncSessionLocal
     from ocabra.db.auth import ApiKey
 
+    require_key_management(user)
     async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(ApiKey).where(ApiKey.user_id == user.user_id).order_by(ApiKey.created_at.desc())
-        )
+        query = select(ApiKey).where(ApiKey.user_id == user.user_id)
+        if user.via_api_key:
+            ids = await descendant_ids(session, user.api_key_id) if user.api_key_id else []
+            if not ids:
+                return []
+            query = query.where(ApiKey.id.in_(ids))
+        result = await session.execute(query.order_by(ApiKey.created_at.desc()))
         keys = result.scalars().all()
 
-    return [
-        {
-            "id": str(k.id),
-            "name": k.name,
-            "key_prefix": k.key_prefix,
-            "expires_at": k.expires_at.isoformat() if k.expires_at else None,
-            "last_used_at": k.last_used_at.isoformat() if k.last_used_at else None,
-            "is_revoked": k.is_revoked,
-            "created_at": k.created_at.isoformat(),
-            "request_class": k.request_class,
-            "max_role": k.max_role,
-            "scopes": k.scopes,
-        }
-        for k in keys
-    ]
+    return [api_key_dict(k) for k in keys]
 
 
 @router.post(
@@ -568,22 +601,30 @@ async def create_api_key(
             scopes such as ``read`` or ``chat``, or ``"METHOD /path"`` rules;
             see ``GET /ocabra/auth/scopes``) — null means everything the role
             allows. A key created with another key never gets more than the
-            creating key: neither a higher role nor wider scopes.
+            creating key: neither a higher role nor wider scopes, and it
+            becomes its child (``parent_key_id``): revoking the creating key
+            revokes it too, and it never expires after the creating key. A
+            child created without ``scopes`` inherits the creating key's
+            scopes except ``keys:manage``; ask for ``keys:manage`` explicitly
+            if the child must manage keys itself.
 
     Returns:
         ``{ id, name, key_prefix, expires_at, key, group_id, request_class,
-        max_role, scopes }``
+        max_role, scopes, parent_key_id }``
 
     Raises:
         HTTP 400: If ``max_role`` is above the caller's role, or ``scopes`` has
             an unknown scope or a malformed rule.
         HTTP 401: If the caller is not authenticated.
-        HTTP 403: If a key tries to create a key wider than itself.
+        HTTP 403: If a key tries to create a key wider than itself, or a
+            descendant key without ``keys:manage`` tries to create one.
     """
+    from ocabra.core.api_key_tree import require_key_management
     from ocabra.core.auth_manager import generate_api_key
     from ocabra.database import AsyncSessionLocal
     from ocabra.db.auth import ApiKey
 
+    require_key_management(user)
     # A key may create keys (Coder makes one per workspace this way), but only
     # ones that expire: a leaked key must not leave permanent replacements
     # behind (SEG-19).
@@ -613,8 +654,19 @@ async def create_api_key(
         expires_at = now + timedelta(days=body.expires_in_days)
 
     raw_key, key_hash, prefix = generate_api_key()
+    parent_key_id = None
 
     async with AsyncSessionLocal() as session:
+        if user.via_api_key and user.api_key_id:
+            parent = await session.get(ApiKey, uuid.UUID(user.api_key_id))
+            if parent is None or parent.is_revoked:
+                raise HTTPException(status_code=401, detail="API key no longer valid")
+            parent_key_id = parent.id
+            # A child never outlives its parent.
+            if parent.expires_at is not None and (
+                expires_at is None or expires_at > parent.expires_at
+            ):
+                expires_at = parent.expires_at
         api_key = ApiKey(
             user_id=user.user_id,
             name=body.name,
@@ -627,12 +679,18 @@ async def create_api_key(
             request_class=body.request_class,
             max_role=max_role,
             scopes=scopes,
+            parent_key_id=parent_key_id,
         )
         session.add(api_key)
         await session.commit()
         await session.refresh(api_key)
 
-    logger.info("auth_api_key_created", username=user.username, key_prefix=prefix)
+    logger.info(
+        "auth_api_key_created",
+        username=user.username,
+        key_prefix=prefix,
+        parent_key_id=str(parent_key_id) if parent_key_id else None,
+    )
 
     return {
         "id": str(api_key.id),
@@ -644,13 +702,17 @@ async def create_api_key(
         "request_class": api_key.request_class,
         "max_role": api_key.max_role,
         "scopes": api_key.scopes,
+        "parent_key_id": str(api_key.parent_key_id) if api_key.parent_key_id else None,
     }
 
 
 @router.delete(
     "/auth/keys/revoked",
     summary="Delete own revoked API keys",
-    description="Permanently remove all of the authenticated user's revoked API keys.",
+    description=(
+        "Permanently remove the authenticated user's revoked API keys. With an API key, only "
+        "its own revoked descendants."
+    ),
     responses={401: {"description": "Not authenticated"}},
 )
 async def purge_own_revoked_api_keys(
@@ -658,21 +720,30 @@ async def purge_own_revoked_api_keys(
 ) -> dict:
     """Hard-delete every revoked API key owned by the caller.
 
+    With an API key only its revoked descendants are deleted (needs
+    ``keys:manage`` for a descendant key).
+
     Returns:
         ``{ deleted: int }`` — number of keys removed.
     """
     from sqlalchemy import delete
 
+    from ocabra.core.api_key_tree import descendant_ids, require_key_management
     from ocabra.database import AsyncSessionLocal
     from ocabra.db.auth import ApiKey
 
+    require_key_management(user)
     async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            delete(ApiKey).where(
-                ApiKey.user_id == user.user_id,
-                ApiKey.is_revoked.is_(True),
-            )
+        query = delete(ApiKey).where(
+            ApiKey.user_id == user.user_id,
+            ApiKey.is_revoked.is_(True),
         )
+        if user.via_api_key:
+            ids = await descendant_ids(session, user.api_key_id) if user.api_key_id else []
+            if not ids:
+                return {"deleted": 0}
+            query = query.where(ApiKey.id.in_(ids))
+        result = await session.execute(query)
         await session.commit()
     return {"deleted": result.rowcount or 0}
 
@@ -721,8 +792,6 @@ async def update_api_key(
         HTTP 403: If called with an API key.
         HTTP 404: If the key does not exist or does not belong to the caller.
     """
-    import uuid
-
     from sqlalchemy import select
 
     from ocabra.api._deps_auth import require_session
@@ -760,6 +829,7 @@ async def update_api_key(
             "request_class": api_key.request_class,
             "max_role": api_key.max_role,
             "scopes": api_key.scopes,
+            "parent_key_id": str(api_key.parent_key_id) if api_key.parent_key_id else None,
         }
 
     logger.info(
@@ -776,29 +846,39 @@ async def update_api_key(
     "/auth/keys/{key_id}",
     status_code=204,
     summary="Revoke API key",
-    description="Revoke one of the authenticated user's API keys. The key can no longer be used for authentication.",
+    description=(
+        "Revoke one of the authenticated user's API keys and every key that hangs from it. "
+        "With an API key, only the calling key itself or one of its descendants can be revoked."
+    ),
     responses={
         401: {"description": "Not authenticated"},
-        404: {"description": "Key not found or does not belong to the caller"},
+        403: {"description": "Descendant key without the keys:manage scope"},
+        404: {"description": "Key not found or out of the caller's reach"},
     },
 )
 async def revoke_api_key(
     key_id: str,
     user: Annotated[UserContext, Depends(require_role("user"))],
 ) -> None:
-    """Revoke one of the authenticated user's own API keys.
+    """Revoke one of the authenticated user's own API keys, in cascade.
+
+    Revoking a key revokes all its descendants (the keys it created, and so
+    on). With an API key the target must be the calling key itself or one of
+    its descendants; anything else answers 404, as if it did not exist.
 
     Args:
         key_id: UUID of the API key to revoke.
 
     Raises:
         HTTP 401: If the caller is not authenticated.
-        HTTP 404: If the key does not exist or does not belong to the caller.
+        HTTP 403: A descendant key without ``keys:manage`` revoking a key
+            other than itself.
+        HTTP 404: If the key does not exist, does not belong to the caller or
+            (with an API key) is neither the calling key nor a descendant.
     """
-    import uuid
-
     from sqlalchemy import select
 
+    from ocabra.core.api_key_tree import descendant_ids, require_key_management, revoke_key_tree
     from ocabra.database import AsyncSessionLocal
     from ocabra.db.auth import ApiKey
 
@@ -817,8 +897,20 @@ async def revoke_api_key(
         api_key: ApiKey | None = result.scalar_one_or_none()
         if api_key is None:
             raise HTTPException(status_code=404, detail="Key not found")
+        if user.via_api_key and str(api_key.id) != user.api_key_id:
+            # Revoking itself is always allowed; anything else is managing keys.
+            require_key_management(user)
+            reach = await descendant_ids(session, user.api_key_id) if user.api_key_id else []
+            if api_key.id not in reach:
+                raise HTTPException(status_code=404, detail="Key not found")
 
-        api_key.is_revoked = True
+        revoked = await revoke_key_tree(session, api_key.id)
         await session.commit()
 
-    logger.info("auth_api_key_revoked", username=user.username, key_id=key_id)
+    logger.info(
+        "auth_api_key_revoked",
+        username=user.username,
+        key_id=key_id,
+        revoked=revoked,
+        via_api_key=user.via_api_key,
+    )

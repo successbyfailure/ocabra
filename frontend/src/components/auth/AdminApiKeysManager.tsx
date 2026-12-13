@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
+import { orderKeysAsTree } from "@/lib/apiKeyTree"
 import { formatDate } from "@/lib/format"
 import { MaxRoleBadge } from "./MaxRolePicker"
 import type { AdminApiKey, AdminUser } from "@/types"
@@ -128,6 +129,8 @@ export function AdminApiKeysManager() {
     setSelected(allSelected ? new Set() : new Set(keys.map((k) => k.id)))
   }
 
+  const rows = useMemo(() => orderKeysAsTree(keys), [keys])
+
   const usersById = useMemo(() => new Map(users.map((u) => [u.id, u])), [users])
 
   const handlePurge = async () => {
@@ -227,7 +230,7 @@ export function AdminApiKeysManager() {
               </tr>
             </thead>
             <tbody>
-              {keys.map((key) => (
+              {rows.map(({ key, depth, descendants }) => (
                 <tr
                   key={key.id}
                   className={`border-t border-border ${selected.has(key.id) ? "bg-primary/5" : ""}`}
@@ -242,9 +245,19 @@ export function AdminApiKeysManager() {
                     />
                   </td>
                   <td className="px-3 py-2 font-medium">{key.username}</td>
-                  <td className="px-3 py-2">
+                  <td className="px-3 py-2" style={depth > 0 ? { paddingLeft: `${0.75 + depth * 1.25}rem` } : undefined}>
+                    {depth > 0 && (
+                      <span className="mr-1 text-muted-foreground" title="Creada con la key de encima">
+                        ↳
+                      </span>
+                    )}
                     {key.name}
                     <MaxRoleBadge value={key.maxRole} />
+                    {descendants > 0 && (
+                      <span className="ml-2 rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] text-sky-300" title="Keys creadas con esta. Revocarla las revoca a todas; reasignarla se las lleva.">
+                        {descendants} hija{descendants === 1 ? "" : "s"}
+                      </span>
+                    )}
                   </td>
                   <td className="px-3 py-2 font-mono text-xs text-muted-foreground">{key.keyPrefix}…</td>
                   <td className="px-3 py-2">

@@ -203,18 +203,45 @@ Formato de Ollama sobre cualquier backend de oCabra, no solo sobre el daemon Oll
 
 ## Autenticación, usuarios y grupos
 
+### Jerarquía de API keys
+
+Una clave creada **con otra clave** (`POST /ocabra/auth/keys` autenticado con
+`Authorization: Bearer <clave>`) queda como hija de ella (`parent_key_id`).
+Pensado para integradores (Fulcrum, Coder) que reciben una clave del usuario y
+crean una por contenedor o workspace:
+
+- Con una API key, `GET /ocabra/auth/keys` devuelve **solo su descendencia**
+  (hijas, nietas…), y `DELETE /ocabra/auth/keys/{id}` solo acepta la propia
+  clave o una descendiente; cualquier otra da 404. Con sesión del panel se ve y
+  se revoca todo, como siempre.
+- Revocar una clave revoca **toda su descendencia** (también desde el panel y
+  desde la administración). Borrar la fila (purga de revocadas) borra las de
+  sus hijas.
+- Una hija nunca caduca después que su madre, nunca tiene más rol ni más
+  scopes, y sin `scopes` explícitos hereda los de la madre **menos
+  `keys:manage`**.
+- Scope `keys:manage`: crear, listar y revocar descendientes (`GET`/`POST
+  /ocabra/auth/keys`, `DELETE /ocabra/auth/keys/*`). Una clave **hija** solo
+  puede gestionar claves si lleva `keys:manage` escrito en sus scopes (ni sin
+  scopes ni con `admin` basta). Las claves raíz (creadas desde el panel) siguen
+  como antes: sin scopes pueden gestionar claves. Cualquier clave puede
+  revocarse a sí misma si su scope le deja llamar al `DELETE`.
+- `GET /ocabra/auth/me` con una clave devuelve `key_id` y `parent_key_id`.
+- Usa el `name` para identificarlas en el panel (p. ej. `fulcrum:<contenedor>`):
+  el panel las muestra agrupadas bajo su madre.
+
 | Método | Ruta | Qué hace | Acceso |
 |---|---|---|---|
 | POST | `/ocabra/auth/login` | Login | pública |
 | POST | `/ocabra/auth/logout` | Logout | pública |
 | GET | `/ocabra/auth/me` | Get current user | `user` |
 | PUT | `/ocabra/auth/password` | Change own password | `user` |
-| GET | `/ocabra/auth/keys` | List own API keys | `user` |
+| GET | `/ocabra/auth/keys` | List own API keys (with an API key: only its descendants; each key carries `parent_key_id`) | `user` |
 | GET | `/ocabra/auth/scopes` | Catalogue of API key scopes (named scopes, presets, endpoint-rule syntax) | `user` |
-| POST | `/ocabra/auth/keys` | Create API key (`max_role` caps its permissions below the owner's; `scopes` limits which endpoints it may call, null = all its role allows; a key created with a key never exceeds the creating key's role nor its scopes) | `user` |
-| DELETE | `/ocabra/auth/keys/revoked` | Delete own revoked API keys | `user` |
+| POST | `/ocabra/auth/keys` | Create API key (`max_role` caps its permissions below the owner's; `scopes` limits which endpoints it may call, null = all its role allows; a key created with a key never exceeds the creating key's role nor its scopes, becomes its child (`parent_key_id`) and never expires after it; it inherits the creator's scopes except `keys:manage`) | `user` |
+| DELETE | `/ocabra/auth/keys/revoked` | Delete own revoked API keys (with an API key: only its revoked descendants) | `user` |
 | PATCH | `/ocabra/auth/keys/{key_id}` | Change the request class (`interactive`/`background`) the role cap (`max_role`, null = none) or the scopes (`scopes`, null = none) of an own API key (session only) | `user` |
-| DELETE | `/ocabra/auth/keys/{key_id}` | Revoke API key | `user` |
+| DELETE | `/ocabra/auth/keys/{key_id}` | Revoke API key and all its descendants (with an API key: only itself or a descendant, otherwise 404) | `user` |
 | GET | `/ocabra/users` | List all users | `system_admin` |
 | POST | `/ocabra/users` | Create a new user | `system_admin` |
 | GET | `/ocabra/users/{user_id}` | Get a user by ID | `system_admin` |
@@ -224,9 +251,9 @@ Formato de Ollama sobre cualquier backend de oCabra, no solo sobre el daemon Oll
 | GET | `/ocabra/users/{user_id}/keys` | List all API keys for a user (without the raw key value) | `system_admin` |
 | GET | `/ocabra/api-keys` | List every API key across all users, with owner info | `system_admin` |
 | DELETE | `/ocabra/api-keys/revoked` | Permanently delete every revoked API key across all users | `system_admin` |
-| POST | `/ocabra/api-keys/reassign` | Reassign one or more API keys to a different owner (bulk action) | `system_admin` |
+| POST | `/ocabra/api-keys/reassign` | Reassign one or more API keys to a different owner (bulk action; a key takes its descendants with it) | `system_admin` |
 | PATCH | `/ocabra/users/{user_id}/keys/{key_id}` | Change the request class (`interactive`/`background`), the role cap (`max_role`) or the scopes (`scopes`) of a user's API key | `system_admin` |
-| DELETE | `/ocabra/users/{user_id}/keys/{key_id}` | Revoke a specific API key belonging to a user | `system_admin` |
+| DELETE | `/ocabra/users/{user_id}/keys/{key_id}` | Revoke a specific API key belonging to a user (and all its descendants) | `system_admin` |
 | POST | `/ocabra/users/{user_id}/keys` | Create an API key for a specific user, optionally capped with `max_role` and limited to some endpoints with `scopes` (admin only) | `system_admin` |
 | GET | `/ocabra/groups` | List all groups with member and model counts | `system_admin` |
 | POST | `/ocabra/groups` | Create a new group | `system_admin` |

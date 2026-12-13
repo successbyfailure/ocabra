@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
+import { keySubtreeIds, orderKeysAsTree } from "@/lib/apiKeyTree"
 import { formatDate } from "@/lib/format"
 import { useAuthStore } from "@/stores/authStore"
 import type { ApiKey, ApiKeyRequestClass, UserRole } from "@/types"
@@ -194,12 +195,14 @@ function CreatedKeyDialog({ keyValue, onClose }: CreatedKeyDialogProps) {
 
 interface RevokeConfirmDialogProps {
   keyName: string
+  /** Claves que cuelgan de esta: se revocan con ella. */
+  descendants: number
   onConfirm: () => void
   onCancel: () => void
   revoking: boolean
 }
 
-function RevokeConfirmDialog({ keyName, onConfirm, onCancel, revoking }: RevokeConfirmDialogProps) {
+function RevokeConfirmDialog({ keyName, descendants, onConfirm, onCancel, revoking }: RevokeConfirmDialogProps) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
       <div className="w-full max-w-sm rounded-lg border border-border bg-card p-5 shadow-lg">
@@ -207,6 +210,11 @@ function RevokeConfirmDialog({ keyName, onConfirm, onCancel, revoking }: RevokeC
         <p className="mb-4 text-sm text-muted-foreground">
           ¿Seguro que quieres revocar la key <strong>{keyName}</strong>? Esta acción no se puede deshacer.
         </p>
+        {descendants > 0 && (
+          <p className="mb-4 text-sm text-amber-300">
+            También se revocarán las {descendants} key(s) que se crearon con ella (y las que crearon esas).
+          </p>
+        )}
         <div className="flex justify-end gap-2">
           <button
             type="button"
@@ -242,6 +250,8 @@ export function ApiKeyManager() {
   const [purging, setPurging] = useState(false)
 
   const revokedCount = keys.filter((k) => keyStatus(k) === "revoked").length
+  const rows = useMemo(() => orderKeysAsTree(keys), [keys])
+  const keyNames = useMemo(() => new Map(keys.map((k) => [k.id, k.name])), [keys])
 
   const loadKeys = async () => {
     try {
@@ -283,9 +293,11 @@ export function ApiKeyManager() {
     setRevokingId(confirmRevokeKey.id)
     try {
       await api.auth.revokeKey(confirmRevokeKey.id)
-      setKeys((prev) =>
-        prev.map((k) => (k.id === confirmRevokeKey.id ? { ...k, isRevoked: true } : k)),
-      )
+      // La revocación va en cascada: cae también toda su descendencia.
+      setKeys((prev) => {
+        const gone = keySubtreeIds(prev, confirmRevokeKey.id)
+        return prev.map((k) => (gone.has(k.id) ? { ...k, isRevoked: true } : k))
+      })
       toast.success("API key revocada")
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "No se pudo revocar la key")
@@ -341,12 +353,28 @@ export function ApiKeyManager() {
               </tr>
             </thead>
             <tbody>
-              {keys.map((key) => {
+              {rows.map(({ key, depth, descendants }) => {
                 const status = keyStatus(key)
+                const parentName = key.parentKeyId ? keyNames.get(key.parentKeyId) : undefined
                 return (
                   <tr key={key.id} className="border-t border-border">
-                    <td className="px-3 py-2 font-medium">
+                    <td className="px-3 py-2 font-medium" style={depth > 0 ? { paddingLeft: `${0.75 + depth * 1.25}rem` } : undefined}>
+                      {depth > 0 && (
+                        <span className="mr-1 text-muted-foreground" title={`Creada con la key «${parentName ?? "?"}»`}>
+                          ↳
+                        </span>
+                      )}
                       {key.name}
+                      {depth === 0 && key.parentKeyId && (
+                        <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground" title="Creada con otra API key que ya no aparece en la lista">
+                          hija
+                        </span>
+                      )}
+                      {descendants > 0 && (
+                        <span className="ml-2 rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] font-normal text-sky-300" title="Keys creadas con esta (p. ej. una por contenedor). Revocarla las revoca a todas.">
+                          {descendants} hija{descendants === 1 ? "" : "s"}
+                        </span>
+                      )}
                       <MaxRoleBadge value={key.maxRole} />
                       <ScopesBadge value={key.scopes} />
                       {key.requestClass === "background" && (
@@ -434,6 +462,7 @@ export function ApiKeyManager() {
       {confirmRevokeKey !== null && (
         <RevokeConfirmDialog
           keyName={confirmRevokeKey.name}
+          descendants={keySubtreeIds(keys, confirmRevokeKey.id).size - 1}
           onConfirm={() => void handleRevoke()}
           onCancel={() => setConfirmRevokeKey(null)}
           revoking={revokingId === confirmRevokeKey.id}

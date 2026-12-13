@@ -74,6 +74,10 @@ class UserContext:
     # Scopes of the API key used (core/api_key_scopes.py); ``None`` = no
     # restriction beyond the role (sessions, anonymous, unscoped keys).
     key_scopes: list[str] | None = None
+    # Id of the API key used and of the key that created it
+    # (core/api_key_tree.py); ``None`` for sessions and for root keys.
+    api_key_id: str | None = None
+    api_key_parent_id: str | None = None
 
     @property
     def is_admin(self) -> bool:
@@ -278,6 +282,10 @@ async def _resolve_api_key(raw_key: str, session) -> UserContext | None:
         via_api_key=True,
         request_class=getattr(api_key, "request_class", None) or "interactive",
         key_scopes=getattr(api_key, "scopes", None),
+        api_key_id=str(api_key.id),
+        api_key_parent_id=(
+            str(api_key.parent_key_id) if getattr(api_key, "parent_key_id", None) else None
+        ),
     )
 
 

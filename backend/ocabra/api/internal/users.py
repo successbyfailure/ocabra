@@ -432,6 +432,7 @@ async def list_user_api_keys(
             "request_class": k.request_class,
             "max_role": k.max_role,
             "scopes": k.scopes,
+            "parent_key_id": str(k.parent_key_id) if k.parent_key_id else None,
         }
         for k in keys
     ]
@@ -477,6 +478,7 @@ async def list_all_api_keys(
             "request_class": k.request_class,
             "max_role": k.max_role,
             "scopes": k.scopes,
+            "parent_key_id": str(k.parent_key_id) if k.parent_key_id else None,
         }
         for k, username in rows
     ]
@@ -522,8 +524,9 @@ async def reassign_api_keys(
     Returns:
         ``{ reassigned: int, skipped: int, failed: [{ id, error }] }``
     """
-    from sqlalchemy import select
+    from sqlalchemy import select, update
 
+    from ocabra.core.api_key_tree import descendant_ids
     from ocabra.database import AsyncSessionLocal
     from ocabra.db.auth import ApiKey, User
 
@@ -559,6 +562,17 @@ async def reassign_api_keys(
                 skipped += 1
                 continue
             key.user_id = target_uuid
+            # Its subtree moves with it; and it stops hanging from a parent
+            # that stays with the previous owner.
+            subtree = await descendant_ids(session, key.id)
+            if subtree:
+                await session.execute(
+                    update(ApiKey).where(ApiKey.id.in_(subtree)).values(user_id=target_uuid)
+                )
+            if key.parent_key_id is not None:
+                parent = await session.get(ApiKey, key.parent_key_id)
+                if parent is None or parent.user_id != target_uuid:
+                    key.parent_key_id = None
             reassigned += 1
 
         await session.commit()
@@ -645,6 +659,7 @@ async def update_user_api_key(
             "request_class": api_key.request_class,
             "max_role": api_key.max_role,
             "scopes": api_key.scopes,
+            "parent_key_id": str(api_key.parent_key_id) if api_key.parent_key_id else None,
         }
 
     logger.info(
@@ -678,6 +693,7 @@ async def revoke_user_api_key(
     """
     from sqlalchemy import select
 
+    from ocabra.core.api_key_tree import revoke_key_tree
     from ocabra.database import AsyncSessionLocal
     from ocabra.db.auth import ApiKey, User
 
@@ -706,10 +722,17 @@ async def revoke_user_api_key(
         if api_key is None:
             raise HTTPException(status_code=404, detail="Key not found")
 
-        api_key.is_revoked = True
+        # Revoking a key revokes every key that hangs from it.
+        revoked = await revoke_key_tree(session, api_key.id)
         await session.commit()
 
-    logger.info("user_api_key_revoked", target_user_id=user_id, key_id=key_id, by=caller.username)
+    logger.info(
+        "user_api_key_revoked",
+        target_user_id=user_id,
+        key_id=key_id,
+        revoked=revoked,
+        by=caller.username,
+    )
 
 
 class CreateUserApiKeyRequest(BaseModel):
@@ -839,4 +862,5 @@ async def create_user_api_key(
         "requestClass": api_key.request_class,
         "maxRole": api_key.max_role,
         "scopes": api_key.scopes,
+        "parent_key_id": str(api_key.parent_key_id) if api_key.parent_key_id else None,
     }

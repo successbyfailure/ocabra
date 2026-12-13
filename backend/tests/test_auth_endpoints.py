@@ -68,6 +68,7 @@ def _make_api_key_row(
         raw_key, key_hash, prefix = generate_api_key()
     else:
         from ocabra.core.auth_manager import hash_api_key
+
         key_hash = hash_api_key(raw_key)
         prefix = raw_key[:18] + "…"
 
@@ -228,10 +229,10 @@ def test_me_with_valid_session_returns_user():
     default_models_result = MagicMock()
     default_models_result.scalars.return_value.all.return_value = []
     mock_session.execute.side_effect = [
-        user_select_result,    # _resolve_jwt_cookie: load user
-        group_result,           # _resolve_jwt_cookie: load user's group ids
+        user_select_result,  # _resolve_jwt_cookie: load user
+        group_result,  # _resolve_jwt_cookie: load user's group ids
         default_models_result,  # _fetch_accessible_models: default-group query
-        user_select_result,    # me endpoint: re-fetch user
+        user_select_result,  # me endpoint: re-fetch user
     ]
 
     with (
@@ -303,8 +304,12 @@ def test_change_password_success():
     user.hashed_password = hash_password("oldpass")
 
     _user_ctx = UserContext(
-        user_id=str(user.id), username="frank", role="user",
-        group_ids=[], accessible_model_ids=set(), is_anonymous=False,
+        user_id=str(user.id),
+        username="frank",
+        role="user",
+        group_ids=[],
+        accessible_model_ids=set(),
+        is_anonymous=False,
     )
     app.dependency_overrides[get_current_user] = lambda: _user_ctx
 
@@ -443,9 +448,7 @@ def test_login_for_an_unknown_user_still_spends_a_password_check():
 
     with (
         patch("ocabra.database.AsyncSessionLocal", return_value=_login_session(None)),
-        patch(
-            "ocabra.core.auth_manager.burn_password_check", new=AsyncMock()
-        ) as burn,
+        patch("ocabra.core.auth_manager.burn_password_check", new=AsyncMock()) as burn,
     ):
         resp = TestClient(app).post(
             "/ocabra/auth/login", json={"username": "nobody", "password": "x"}
@@ -463,8 +466,12 @@ def test_change_password_wrong_current_returns_400():
     user = _make_db_user(username="grace", password="correctpass")
 
     _user_ctx = UserContext(
-        user_id=str(user.id), username="grace", role="user",
-        group_ids=[], accessible_model_ids=set(), is_anonymous=False,
+        user_id=str(user.id),
+        username="grace",
+        role="user",
+        group_ids=[],
+        accessible_model_ids=set(),
+        is_anonymous=False,
     )
     app.dependency_overrides[get_current_user] = lambda: _user_ctx
 
@@ -497,8 +504,12 @@ def test_create_api_key_returns_key_value_once():
     user = _make_db_user(username="henry")
 
     _user_ctx = UserContext(
-        user_id=str(user.id), username="henry", role="user",
-        group_ids=[], accessible_model_ids=set(), is_anonymous=False,
+        user_id=str(user.id),
+        username="henry",
+        role="user",
+        group_ids=[],
+        accessible_model_ids=set(),
+        is_anonymous=False,
     )
     app.dependency_overrides[get_current_user] = lambda: _user_ctx
 
@@ -542,8 +553,12 @@ def test_create_api_key_without_expiry():
     user = _make_db_user(username="igor")
 
     _user_ctx = UserContext(
-        user_id=str(user.id), username="igor", role="user",
-        group_ids=[], accessible_model_ids=set(), is_anonymous=False,
+        user_id=str(user.id),
+        username="igor",
+        role="user",
+        group_ids=[],
+        accessible_model_ids=set(),
+        is_anonymous=False,
     )
     app.dependency_overrides[get_current_user] = lambda: _user_ctx
 
@@ -579,8 +594,12 @@ def test_list_api_keys_shows_prefix_not_value():
     key_row, _raw = _make_api_key_row(user=user)
 
     _user_ctx = UserContext(
-        user_id=str(user.id), username="julia", role="user",
-        group_ids=[], accessible_model_ids=set(), is_anonymous=False,
+        user_id=str(user.id),
+        username="julia",
+        role="user",
+        group_ids=[],
+        accessible_model_ids=set(),
+        is_anonymous=False,
     )
     app.dependency_overrides[get_current_user] = lambda: _user_ctx
 
@@ -605,7 +624,7 @@ def test_list_api_keys_shows_prefix_not_value():
 
 
 def test_revoke_api_key_sets_revoked():
-    """DELETE /ocabra/auth/keys/{key_id} must set is_revoked = True on the key."""
+    """DELETE /ocabra/auth/keys/{key_id} revokes the key (and its subtree)."""
     from ocabra.api._deps_auth import UserContext, get_current_user
 
     app = _make_app()
@@ -614,8 +633,12 @@ def test_revoke_api_key_sets_revoked():
     key_row.is_revoked = False  # start not revoked
 
     _user_ctx = UserContext(
-        user_id=str(user.id), username="kate", role="user",
-        group_ids=[], accessible_model_ids=set(), is_anonymous=False,
+        user_id=str(user.id),
+        username="kate",
+        role="user",
+        group_ids=[],
+        accessible_model_ids=set(),
+        is_anonymous=False,
     )
     app.dependency_overrides[get_current_user] = lambda: _user_ctx
 
@@ -628,11 +651,24 @@ def test_revoke_api_key_sets_revoked():
     mock_session.execute.return_value = key_result
     mock_session.commit = AsyncMock()
 
-    with patch("ocabra.database.AsyncSessionLocal", return_value=mock_session):
+    revoked: list = []
+
+    async def _fake_revoke_tree(session, key_id):
+        # The real one revokes the key and its descendants (tested against
+        # Postgres in test_api_key_hierarchy_db.py).
+        revoked.append(key_id)
+        key_row.is_revoked = True
+        return 1
+
+    with (
+        patch("ocabra.database.AsyncSessionLocal", return_value=mock_session),
+        patch("ocabra.core.api_key_tree.revoke_key_tree", _fake_revoke_tree),
+    ):
         client = TestClient(app)
         resp = client.delete(f"/ocabra/auth/keys/{key_row.id}")
 
     assert resp.status_code == 204
+    assert revoked == [key_row.id]
     assert key_row.is_revoked is True
 
 

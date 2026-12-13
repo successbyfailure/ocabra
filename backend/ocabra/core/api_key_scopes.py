@@ -36,6 +36,10 @@ _RULE_PREFIXES = ("/v1", "/api", "/ocabra")
 _ALWAYS_ALLOWED = (("GET", "/ocabra/auth/me"),)
 
 MAX_SCOPES = 64
+
+#: Lets a key create, list and revoke its descendants (core/api_key_tree.py).
+#: Never inherited: a child key gets it only when asked for explicitly.
+KEYS_MANAGE = "keys:manage"
 _RULE_RE = re.compile(r"^(GET|POST|PUT|PATCH|DELETE|WS|\*) (/[A-Za-z0-9._~:@!$&'()+,;=%/-]*\*?)$")
 
 
@@ -158,6 +162,18 @@ SCOPES: dict[str, ScopeDef] = {
             "Descargar y borrar modelos (Ollama)",
             "POST /api/pull y DELETE /api/delete.",
             (_r("POST", "/api/pull"), _r("DELETE", "/api/delete")),
+        ),
+        ScopeDef(
+            KEYS_MANAGE,
+            "Gestionar claves hijas",
+            "Crear, listar y revocar claves que cuelgan de esta (GET/POST "
+            "/ocabra/auth/keys, DELETE /ocabra/auth/keys/*). Una clave solo ve y "
+            "revoca su propia descendencia. Una hija no lo hereda: hay que pedirlo "
+            "de forma explícita al crearla.",
+            (
+                _r("GET,POST", "/ocabra/auth/keys"),
+                _r("DELETE", "/ocabra/auth/keys", subtree=True),
+            ),
         ),
         ScopeDef(
             "admin",

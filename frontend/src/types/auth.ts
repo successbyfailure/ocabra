@@ -30,6 +30,11 @@ export interface ApiKey {
    * «MÉTODO /ruta». null = todo lo que permita el rol.
    */
   scopes?: string[] | null;
+  /**
+   * Clave que creó esta (jerarquía de claves): null si se creó desde el panel.
+   * Revocar la madre revoca a todas sus descendientes.
+   */
+  parentKeyId?: string | null;
 }
 
 export type ApiKeyRequestClass = "interactive" | "background";

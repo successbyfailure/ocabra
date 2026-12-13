@@ -16,6 +16,30 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.206.0 — 2026-12-13
+
+- **Jerarquía de API keys.** Una clave creada con otra clave queda colgando de
+  ella (campo nuevo `parent_key_id` en las respuestas de
+  `/ocabra/auth/keys`). Revocar una clave revoca toda su descendencia, también
+  desde el panel. Una hija no caduca después que su madre: si pides más días,
+  se recorta a la caducidad de la madre.
+- **Acción:** con una API key, `GET /ocabra/auth/keys` ya **no** lista todas
+  las claves del usuario, solo las creadas con esa clave (y las que crearon
+  esas); `DELETE /ocabra/auth/keys/{id}` solo acepta la propia clave o una
+  descendiente (cualquier otra da 404) y `DELETE /ocabra/auth/keys/revoked`
+  solo borra descendientes revocadas. Con sesión del panel no cambia nada. Las
+  claves que un integrador creó con su clave **antes** de esta versión no
+  quedaron registradas como hijas: ya no las puede listar ni revocar con la
+  clave, pero caducan solas (las creadas con clave duran como mucho 90 días) y
+  se pueden revocar desde el panel.
+- **Scope nuevo `keys:manage`:** crear, listar y revocar claves hijas. Una
+  hija creada sin `scopes` hereda los de su madre **sin** `keys:manage`; si la
+  hija tiene que crear claves a su vez, pídelo explícitamente. Una clave hija
+  (sin scopes, o con `admin`) que no lleve `keys:manage` recibe 403
+  `insufficient_scope` en esos endpoints; revocarse a sí misma sí puede.
+- `GET /ocabra/auth/me` con una API key devuelve también `key_id` y
+  `parent_key_id`.
+
 ## 0.205.1 — 2026-12-12
 
 - **Una petición que llegaba justo mientras el modelo se recargaba solo podía
