@@ -35,6 +35,8 @@ export interface ApiKey {
    * Revocar la madre revoca a todas sus descendientes.
    */
   parentKeyId?: string | null;
+  /** Cómo se creó si no fue desde el panel ni con otra clave: «oidc_exchange». */
+  origin?: string | null;
 }
 
 export type ApiKeyRequestClass = "interactive" | "background";
@@ -77,6 +79,16 @@ export interface AdminUser {
   role: UserRole;
   isActive: boolean;
   createdAt: string;
+  /** Vinculado al proveedor OIDC (ha entrado con él al menos una vez). */
+  oidcLinked?: boolean;
+  oidcLinkedAt?: string | null;
+}
+
+/** GET /ocabra/auth/oidc/config: qué ofrece la página de login. */
+export interface OidcConfig {
+  enabled: boolean;
+  label: string;
+  loginUrl: string;
 }
 
 export interface GroupMember {

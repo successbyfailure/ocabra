@@ -5,7 +5,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.206.0"
+APP_VERSION = "0.207.0"
 
 
 class Settings(BaseSettings):
@@ -926,6 +926,43 @@ class Settings(BaseSettings):
     ocabra_admin_pass: str = "ocabra"
     auth_cookie_domain: str = ""
     use_https: bool = False
+
+    # OIDC (Keycloak…), optional: the panel login offers «sign in with …»
+    # next to the password form, and POST /ocabra/auth/oidc/token-exchange
+    # turns an access token for ``oidc_exchange_audience`` into an API key
+    # (core/oidc.py, core/oidc_users.py). Both logins stay active.
+    oidc_enabled: bool = False
+    # Issuer URL, exactly as in the tokens' ``iss`` (Keycloak:
+    # https://sso.example.org/realms/<realm>). Discovery is read from
+    # <issuer>/.well-known/openid-configuration.
+    oidc_issuer: str = ""
+    oidc_client_id: str = "ocabra"
+    # Empty = public client (PKCE only).
+    oidc_client_secret: str = ""
+    oidc_scopes: str = "openid profile email"
+    # Callback URL registered in the provider. Empty = PUBLIC_URL (or the
+    # request's host) + /ocabra/auth/oidc/callback.
+    oidc_redirect_uri: str = ""
+    oidc_button_label: str = "Entrar con Keycloak"
+    # Create an oCabra user on the first login of someone without an account.
+    oidc_auto_create: bool = True
+    # How an existing account is found on the first OIDC login, in order:
+    # «email» (only with email_verified) and/or «username» (preferred_username).
+    oidc_link_by: str = "email,username"
+    # The provider decides the role on every login (OIDC_*_ROLES below; none
+    # of them = «user»). The last active system_admin is never demoted.
+    oidc_sync_role: bool = True
+    # Dotted paths of the claims holding role names, comma-separated. Empty =
+    # resource_access.<client_id>.roles and realm_access.roles (Keycloak).
+    oidc_roles_claim: str = ""
+    oidc_admin_roles: str = "ocabra-admin"
+    oidc_model_manager_roles: str = "ocabra-model-manager"
+    # Token exchange: the access token must carry this audience. Empty
+    # disables the endpoint.
+    oidc_exchange_audience: str = "ocabra"
+    # Clients (``azp``) allowed to exchange tokens, comma-separated. Empty = any.
+    oidc_exchange_allowed_clients: str = ""
+    oidc_http_timeout_seconds: float = 10.0
 
     # API access control
     require_api_key_openai: bool = True

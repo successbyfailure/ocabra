@@ -14,6 +14,7 @@ import type {
   CreateUserPayload,
   Group,
   GroupMember,
+  OidcConfig,
   UpdateUserPayload,
   UserRole,
 } from "@/types"
@@ -39,6 +40,8 @@ export function toAdminUser(raw: unknown): AdminUser {
     role: String(d.role ?? "user") as AdminUser["role"],
     isActive: Boolean(d.is_active ?? d.isActive ?? true),
     createdAt: String(d.created_at ?? d.createdAt ?? ""),
+    oidcLinked: Boolean(d.oidc_linked ?? d.oidcLinked ?? false),
+    oidcLinkedAt: (d.oidc_linked_at ?? d.oidcLinkedAt ?? null) as string | null,
   };
 }
 
@@ -87,6 +90,7 @@ export function toApiKey(raw: unknown): ApiKey {
     maxRole: toMaxRole(d.max_role ?? d.maxRole),
     scopes: toScopes(d.scopes),
     parentKeyId: (d.parent_key_id ?? d.parentKeyId ?? null) as string | null,
+    origin: (d.origin ?? null) as string | null,
   };
 }
 
@@ -126,6 +130,16 @@ export const authApiModule = {
     },
 
     logout: (): Promise<void> => request<void>("POST", "/ocabra/auth/logout"),
+
+    /** Login con OIDC: si está activo y con qué texto (pública). */
+    oidcConfig: async (): Promise<OidcConfig> => {
+      const d = await request<Record<string, unknown>>("GET", "/ocabra/auth/oidc/config");
+      return {
+        enabled: Boolean(d.enabled),
+        label: String(d.label ?? "Entrar con SSO"),
+        loginUrl: String(d.login_url ?? "/ocabra/auth/oidc/login"),
+      };
+    },
 
     me: async (): Promise<AuthUser> =>
       toAuthUser(await request<unknown>("GET", "/ocabra/auth/me")),
@@ -213,6 +227,9 @@ export const authApiModule = {
       ),
     remove: (id: string): Promise<void> =>
       request<void>("DELETE", `/ocabra/users/${encodeURIComponent(id)}`),
+    /** Deshace el vínculo con la identidad OIDC (el próximo login la vuelve a buscar). */
+    unlinkOidc: async (id: string): Promise<AdminUser> =>
+      toAdminUser(await request<unknown>("DELETE", `/ocabra/users/${id}/oidc`)),
     resetPassword: (id: string, newPassword: string): Promise<void> =>
       request<void>(
         "POST",

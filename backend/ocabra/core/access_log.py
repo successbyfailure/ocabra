@@ -40,7 +40,7 @@ EVENTS = (
     "service_start",
     "denied",
 )
-SOURCES = ("panel", "gateway")
+SOURCES = ("panel", "gateway", "oidc")
 
 _pending: deque[dict[str, Any]] = deque(maxlen=MAX_PENDING)
 

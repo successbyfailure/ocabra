@@ -1,7 +1,26 @@
-import { useState, type FormEvent } from "react"
-import { Navigate, useNavigate } from "react-router"
+import { useEffect, useState, type FormEvent } from "react"
+import { Navigate, useNavigate, useSearchParams } from "react-router"
 import { api } from "@/api/client"
 import { useAuthStore } from "@/stores/authStore"
+import type { OidcConfig } from "@/types"
+
+/** Qué decir cuando el login con OIDC vuelve con ?oidc_error=<código>. */
+const OIDC_ERRORS: Record<string, string> = {
+  provider_error: "El proveedor de identidad canceló o rechazó el inicio de sesión.",
+  state_mismatch: "El inicio de sesión caducó o se abrió en otra pestaña. Vuelve a intentarlo.",
+  token_exchange_failed: "El proveedor de identidad no aceptó el código de inicio de sesión.",
+  invalid_token: "La respuesta del proveedor de identidad no es válida.",
+  account_conflict: "Tu email ya está vinculado a otra identidad en oCabra. Avisa a un administrador.",
+  account_disabled: "Tu cuenta de oCabra está desactivada.",
+  not_registered: "No tienes cuenta en oCabra. Pide a un administrador que te la cree.",
+  provider_unreachable: "No se puede contactar con el proveedor de identidad.",
+  provider_misconfigured: "El proveedor de identidad está mal configurado en oCabra.",
+}
+
+export function oidcErrorMessage(code: string | null): string | null {
+  if (!code) return null
+  return OIDC_ERRORS[code] ?? `No se pudo iniciar sesión con el proveedor (${code}).`
+}
 
 export function Login() {
   const user = useAuthStore((s) => s.user)
@@ -15,6 +34,24 @@ export function Login() {
   const [remember, setRemember] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [searchParams] = useSearchParams()
+  const oidcError = oidcErrorMessage(searchParams.get("oidc_error"))
+  const [oidc, setOidc] = useState<OidcConfig | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    api.auth
+      .oidcConfig()
+      .then((cfg) => {
+        if (!cancelled) setOidc(cfg)
+      })
+      .catch(() => {
+        // Servidor sin OIDC (o antiguo): solo el formulario.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // While auth is being bootstrapped, show a spinner
   if (isLoading) {
@@ -105,6 +142,11 @@ export function Login() {
           </div>
 
           {/* Error message */}
+          {!error && oidcError && (
+            <div role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {oidcError}
+            </div>
+          )}
           {error && (
             <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
               {error}
@@ -120,6 +162,21 @@ export function Login() {
             {submitting ? "Iniciando sesión…" : "Iniciar sesión"}
           </button>
         </form>
+
+        {oidc?.enabled && (
+          <>
+            <div className="my-4 flex items-center gap-3 text-xs text-muted-foreground">
+              <span className="h-px flex-1 bg-border" />o<span className="h-px flex-1 bg-border" />
+            </div>
+            {/* Navegación completa: el proveedor redirige de vuelta al callback de la api. */}
+            <a
+              href={`${oidc.loginUrl}?${new URLSearchParams({ next: "/dashboard", remember: String(remember) })}`}
+              className="block w-full rounded-md border border-border px-4 py-2 text-center text-sm font-medium text-foreground transition-colors hover:bg-muted"
+            >
+              {oidc.label}
+            </a>
+          </>
+        )}
       </div>
     </div>
   )

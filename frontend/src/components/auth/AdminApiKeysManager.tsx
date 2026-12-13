@@ -253,6 +253,11 @@ export function AdminApiKeysManager() {
                     )}
                     {key.name}
                     <MaxRoleBadge value={key.maxRole} />
+                    {key.origin === "oidc_exchange" && (
+                      <span className="ml-2 rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] text-violet-300" title="Creada por intercambio de token OIDC">
+                        OIDC
+                      </span>
+                    )}
                     {descendants > 0 && (
                       <span className="ml-2 rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] text-sky-300" title="Keys creadas con esta. Revocarla las revoca a todas; reasignarla se las lleva.">
                         {descendants} hija{descendants === 1 ? "" : "s"}

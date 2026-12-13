@@ -203,6 +203,40 @@ Formato de Ollama sobre cualquier backend de oCabra, no solo sobre el daemon Oll
 
 ## Autenticación, usuarios y grupos
 
+### Login con OIDC (Keycloak…)
+
+Opcional (`OIDC_ENABLED`, variables `OIDC_*` en `docs/CONFIG.md`). El login
+con contraseña sigue funcionando; el panel añade el botón «Entrar con …».
+
+- **Flujo del panel:** authorization code + PKCE (S256) con un cliente
+  confidencial o público. URL de vuelta a registrar en el proveedor:
+  `<PUBLIC_URL>/ocabra/auth/oidc/callback` (o `OIDC_REDIRECT_URI`).
+- **Migración de cuentas:** la primera vez que alguien entra se busca su
+  cuenta por email **verificado** y, si no, por `preferred_username` (orden en
+  `OIDC_LINK_BY`), y se le guarda la identidad (`iss` + `sub`); desde ahí se
+  reconoce por ella aunque cambie el email. Conserva contraseña, claves y
+  grupos. Si el email ya está vinculado a otra identidad → `account_conflict`.
+  Sin cuenta → se crea (`OIDC_AUTO_CREATE`), sin contraseña utilizable.
+  Un administrador puede deshacer un vínculo con `DELETE /ocabra/users/{id}/oidc`.
+- **Rol:** con `OIDC_SYNC_ROLE` lo decide el proveedor en cada login: rol de
+  cliente o de reino `ocabra-admin` → `system_admin`, `ocabra-model-manager`
+  → `model_manager`, ninguno → `user`. Nunca se degrada al último
+  `system_admin` activo.
+- **Errores:** el navegador vuelve a `/login?oidc_error=<code>`
+  (`provider_error`, `state_mismatch`, `token_exchange_failed`,
+  `invalid_token`, `account_conflict`, `account_disabled`, `not_registered`,
+  `provider_unreachable`, `provider_misconfigured`).
+- **Intercambio de token (integradores):** `POST
+  /ocabra/auth/oidc/token-exchange` con `{ "subject_token": "<access token>" }`.
+  El token tiene que estar firmado por el proveedor, sin caducar y con
+  `OIDC_EXCHANGE_AUDIENCE` (por defecto `ocabra`) en `aud`; si
+  `OIDC_EXCHANGE_ALLOWED_CLIENTS` está puesto, su `azp` tiene que estar en la
+  lista. Devuelve una clave raíz (`origin: "oidc_exchange"`) del usuario del
+  token, por defecto con `keys:manage` + scopes de inferencia y 30 días (1–90
+  con `expires_in_days`); `name` por defecto es el `azp`.
+  `revoke_previous: true` revoca antes las claves anteriores con ese nombre
+  obtenidas por intercambio (y sus hijas).
+
 ### Jerarquía de API keys
 
 Una clave creada **con otra clave** (`POST /ocabra/auth/keys` autenticado con
@@ -235,6 +269,10 @@ crean una por contenedor o workspace:
 | POST | `/ocabra/auth/login` | Login | pública |
 | POST | `/ocabra/auth/logout` | Logout | pública |
 | GET | `/ocabra/auth/me` | Get current user | `user` |
+| GET | `/ocabra/auth/oidc/config` | OIDC login settings for the login page | pública |
+| GET | `/ocabra/auth/oidc/login` | Start the OIDC login (302 to the provider; `next`, `remember`) | pública |
+| GET | `/ocabra/auth/oidc/callback` | OIDC login callback (links/creates the account, sets the session, 302 to the panel or `/login?oidc_error=<code>`) | pública |
+| POST | `/ocabra/auth/oidc/token-exchange` | Exchange an OIDC access token (audience `OIDC_EXCHANGE_AUDIENCE`) for a root API key with `keys:manage` | token OIDC |
 | PUT | `/ocabra/auth/password` | Change own password | `user` |
 | GET | `/ocabra/auth/keys` | List own API keys (with an API key: only its descendants; each key carries `parent_key_id`) | `user` |
 | GET | `/ocabra/auth/scopes` | Catalogue of API key scopes (named scopes, presets, endpoint-rule syntax) | `user` |
@@ -248,6 +286,7 @@ crean una por contenedor o workspace:
 | PATCH | `/ocabra/users/{user_id}` | Update a user's role, active status, or email | `system_admin` |
 | DELETE | `/ocabra/users/{user_id}` | Delete a user | `system_admin` |
 | POST | `/ocabra/users/{user_id}/reset-password` | Reset a user's password | `system_admin` |
+| DELETE | `/ocabra/users/{user_id}/oidc` | Unlink a user from their OIDC identity | `system_admin` |
 | GET | `/ocabra/users/{user_id}/keys` | List all API keys for a user (without the raw key value) | `system_admin` |
 | GET | `/ocabra/api-keys` | List every API key across all users, with owner info | `system_admin` |
 | DELETE | `/ocabra/api-keys/revoked` | Permanently delete every revoked API key across all users | `system_admin` |

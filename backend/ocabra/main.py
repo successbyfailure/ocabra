@@ -318,6 +318,7 @@ from ocabra.api.internal.benchmarks import router as benchmarks_router  # noqa: 
 from ocabra.api.internal.config import router as config_router  # noqa: E402
 from ocabra.api.internal.estimate import router as estimate_router  # noqa: E402
 from ocabra.api.internal.groups import router as groups_router  # noqa: E402
+from ocabra.api.internal.oidc import router as oidc_router  # noqa: E402
 from ocabra.api.internal.sessions import router as sessions_router  # noqa: E402
 from ocabra.api.internal.stats import router as stats_router  # noqa: E402
 from ocabra.api.internal.training import router as training_router  # noqa: E402
@@ -337,6 +338,7 @@ app.include_router(config_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(stats_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(trtllm_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(auth_router, prefix="/ocabra", include_in_schema=False)
+app.include_router(oidc_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(benchmarks_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(training_router, prefix="/ocabra", include_in_schema=False)
 # Palabras de activación: guardan grabaciones y modelos; en un nodo zero_data

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import * as Dialog from "@radix-ui/react-dialog"
 import * as Select from "@radix-ui/react-select"
-import { ChevronDown, ChevronUp, Plus, X, KeyRound, RotateCcw, Pencil, Trash2, ShieldOff, ShieldCheck } from "lucide-react"
+import { ChevronDown, ChevronUp, Plus, X, KeyRound, RotateCcw, Pencil, Trash2, ShieldOff, ShieldCheck, Unlink } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { keySubtreeIds, orderKeysAsTree } from "@/lib/apiKeyTree"
@@ -817,6 +817,25 @@ export function Users() {
     }
   }
 
+  async function handleUnlinkOidc(user: AdminUser) {
+    if (
+      !confirm(
+        `¿Desvincular a "${user.username}" de su identidad OIDC? Su próximo login con el proveedor volverá a buscar o crear la cuenta.`,
+      )
+    )
+      return
+    setBusy(user.id)
+    try {
+      const updated = await api.users.unlinkOidc(user.id)
+      setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)))
+      toast.success(`"${updated.username}" desvinculado del proveedor.`)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Error al desvincular.")
+    } finally {
+      setBusy(null)
+    }
+  }
+
   async function handleToggleActive(user: AdminUser) {
     setBusy(user.id)
     try {
@@ -876,7 +895,17 @@ export function Users() {
             <tbody className="divide-y divide-border bg-card">
               {users.map((user) => (
                 <tr key={user.id} className="hover:bg-muted/30 transition-colors">
-                  <td className="px-4 py-3 font-mono font-medium">{user.username}</td>
+                  <td className="px-4 py-3 font-mono font-medium">
+                    {user.username}
+                    {user.oidcLinked && (
+                      <span
+                        className="ml-2 rounded bg-sky-500/15 px-1.5 py-0.5 font-sans text-[11px] font-normal text-sky-300"
+                        title={`Vinculado al proveedor OIDC${user.oidcLinkedAt ? ` desde ${formatDate(user.oidcLinkedAt)}` : ""}`}
+                      >
+                        OIDC
+                      </span>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-muted-foreground">{user.email ?? "—"}</td>
                   <td className="px-4 py-3">{roleBadge(user.role)}</td>
                   <td className="px-4 py-3">
@@ -919,6 +948,17 @@ export function Users() {
                       >
                         <Plus size={14} />
                       </button>
+                      {user.oidcLinked && (
+                        <button
+                          type="button"
+                          title="Desvincular del proveedor OIDC"
+                          onClick={() => void handleUnlinkOidc(user)}
+                          disabled={busy === user.id}
+                          className="rounded p-1.5 hover:bg-muted text-muted-foreground hover:text-foreground disabled:opacity-50"
+                        >
+                          <Unlink size={14} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         title={user.isActive ? "Desactivar" : "Activar"}

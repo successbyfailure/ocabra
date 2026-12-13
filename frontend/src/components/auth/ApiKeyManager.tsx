@@ -370,6 +370,11 @@ export function ApiKeyManager() {
                           hija
                         </span>
                       )}
+                      {key.origin === "oidc_exchange" && (
+                        <span className="ml-2 rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] font-normal text-violet-300" title="Creada por intercambio de token OIDC (p. ej. Fulcrum)">
+                          OIDC
+                        </span>
+                      )}
                       {descendants > 0 && (
                         <span className="ml-2 rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] font-normal text-sky-300" title="Keys creadas con esta (p. ej. una por contenedor). Revocarla las revoca a todas.">
                           {descendants} hija{descendants === 1 ? "" : "s"}

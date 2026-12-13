@@ -53,6 +53,21 @@ ENV_INSTALL: tuple[str, ...] = (
     "THERMAL_CAP_ENABLED",
     "COMPOSE_FILE",
     "COMPOSE_PROFILES",
+    # OIDC (Keycloak…), optional: docs/API.md «Login con OIDC»
+    "OIDC_ENABLED",
+    "OIDC_ISSUER",
+    "OIDC_CLIENT_ID",
+    "OIDC_CLIENT_SECRET",
+    "OIDC_REDIRECT_URI",
+    "OIDC_BUTTON_LABEL",
+    "OIDC_AUTO_CREATE",
+    "OIDC_LINK_BY",
+    "OIDC_SYNC_ROLE",
+    "OIDC_ROLES_CLAIM",
+    "OIDC_ADMIN_ROLES",
+    "OIDC_MODEL_MANAGER_ROLES",
+    "OIDC_EXCHANGE_AUDIENCE",
+    "OIDC_EXCHANGE_ALLOWED_CLIENTS",
 )
 
 _GENERAL = "Ajustes → General"

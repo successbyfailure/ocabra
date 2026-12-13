@@ -53,6 +53,11 @@ def _user_dict(user) -> dict:
         "role": user.role,
         "is_active": user.is_active,
         "created_at": user.created_at.isoformat(),
+        # Linked to the OIDC provider (signed in with it at least once).
+        "oidc_linked": bool(getattr(user, "oidc_subject", None)),
+        "oidc_linked_at": (
+            user.oidc_linked_at.isoformat() if getattr(user, "oidc_linked_at", None) else None
+        ),
     }
 
 
@@ -379,6 +384,55 @@ async def reset_user_password(
 
     logger.info("user_password_reset", target_user_id=user_id, by=caller.username)
     return {"message": "password reset"}
+
+
+@router.delete("/users/{user_id}/oidc")
+async def unlink_user_oidc(
+    user_id: str,
+    caller: Annotated[UserContext, Depends(require_role("system_admin"))],
+) -> dict:
+    """Unlink a user from their OIDC identity.
+
+    Requires: system_admin. For a wrong automatic link (by email or
+    username): the next OIDC login of that identity links or creates an
+    account again from scratch. The user keeps their password, keys and
+    groups; an account created by OIDC has no password, so set one first if
+    they must keep signing in.
+
+    Args:
+        user_id: UUID of the user.
+
+    Returns:
+        The user (``oidc_linked: false``).
+
+    Raises:
+        HTTP 404: If the user does not exist.
+    """
+    from sqlalchemy import select
+
+    from ocabra.database import AsyncSessionLocal
+    from ocabra.db.auth import User
+
+    try:
+        parsed_id = uuid.UUID(user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="User not found") from exc
+
+    async with AsyncSessionLocal() as session:
+        user = (
+            await session.execute(select(User).where(User.id == parsed_id))
+        ).scalar_one_or_none()
+        if user is None:
+            raise HTTPException(status_code=404, detail="User not found")
+        user.oidc_issuer = None
+        user.oidc_subject = None
+        user.oidc_linked_at = None
+        await session.commit()
+        await session.refresh(user)
+        result = _user_dict(user)
+
+    logger.info("user_oidc_unlinked", target_user_id=user_id, by=caller.username)
+    return result
 
 
 @router.get("/users/{user_id}/keys")

@@ -42,7 +42,12 @@ def verify_password(plain: str, hashed: str) -> bool:
     import bcrypt
 
     hashed_bytes = hashed.encode() if isinstance(hashed, str) else hashed
-    return bcrypt.checkpw(plain.encode(), hashed_bytes)
+    try:
+        return bcrypt.checkpw(plain.encode(), hashed_bytes)
+    except ValueError:
+        # Not a bcrypt hash: accounts created by OIDC have no password
+        # (core/oidc_users.NO_PASSWORD).
+        return False
 
 
 async def hash_password_async(plain: str) -> str:

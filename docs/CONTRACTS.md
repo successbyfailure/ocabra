@@ -601,6 +601,12 @@ vacían.
   mano. Con API key, listar/revocar/purgar se limita a la descendencia
   (`descendant_ids`), y una clave hija necesita `keys:manage` explícito
   (`require_key_management`); `keys:manage` nunca se hereda.
+- OIDC (opcional, `core/oidc.py` + `core/oidc_users.py`): `users.oidc_issuer`
+  + `oidc_subject` (únicos juntos) identifican al usuario en el proveedor;
+  `resolve_user` es el único sitio que vincula, crea y sincroniza el rol (lo
+  usan el callback del panel y `token-exchange`). Los usuarios creados por
+  OIDC llevan `hashed_password = NO_PASSWORD` (`verify_password` da False).
+  Las claves de intercambio tienen `api_keys.origin = "oidc_exchange"`.
 
 ### 5.6 Servicios interactivos
 

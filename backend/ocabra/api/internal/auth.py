@@ -112,6 +112,8 @@ def api_key_dict(k) -> dict:
         "max_role": k.max_role,
         "scopes": k.scopes,
         "parent_key_id": str(k.parent_key_id) if k.parent_key_id else None,
+        # «oidc_exchange» for keys from POST /ocabra/auth/oidc/token-exchange.
+        "origin": k.origin,
     }
 
 

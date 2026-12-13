@@ -104,6 +104,7 @@ export function AccessLogPanel({ from, to }: Props) {
             <option value="">Panel y servicios</option>
             <option value="panel">Solo panel</option>
             <option value="gateway">Solo servicios</option>
+            <option value="oidc">Solo OIDC</option>
           </select>
           <select
             className={input}

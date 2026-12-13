@@ -46,6 +46,13 @@ class User(Base):
         DateTime(timezone=True), nullable=True
     )
 
+    # Identity in the OIDC provider (core/oidc_users.py), set the first time
+    # the user signs in with it («account migrated»). The password login keeps
+    # working. Migration 0074.
+    oidc_issuer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oidc_subject: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oidc_linked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     api_keys: Mapped[list[ApiKey]] = relationship(
         "ApiKey", back_populates="user", cascade="all, delete-orphan"
     )
@@ -56,6 +63,7 @@ class User(Base):
     __table_args__ = (
         Index("ix_users_username", "username"),
         Index("ix_users_email", "email"),
+        Index("uq_users_oidc_identity", "oidc_issuer", "oidc_subject", unique=True),
     )
 
     @property
@@ -118,6 +126,10 @@ class ApiKey(Base):
         nullable=True,
         index=True,
     )
+
+    # How the key was made when it was not from the panel or another key:
+    # «oidc_exchange» (POST /ocabra/auth/oidc/token-exchange). Migration 0074.
+    origin: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     user: Mapped[User] = relationship("User", back_populates="api_keys")
     group: Mapped[Group | None] = relationship("Group", foreign_keys=[group_id])
