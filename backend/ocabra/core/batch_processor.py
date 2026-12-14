@@ -484,8 +484,11 @@ class BatchProcessor:
         # the start of the batch only: preempted 72 s in, a line still had 13 s
         # of cooldown left when the deadline ran out, and the batch failed 4 of
         # 5 lines as "batch_priority_preempted" (2026-11-13). Every preemption
-        # or cooldown skip now leaves the full window ahead; completion_window
-        # (expires_at) still bounds it.
+        # or cooldown skip now leaves the full window ahead.
+        # 2026-12-14: with a completion_window (expires_at, every batch made
+        # through the API) the window alone bounds the retries: a line waiting
+        # for VRAM or its turn waits for it instead of failing after ~6 min.
+        # The deadline only bounds batches without one.
         requeue_deadline = RequeueDeadline(
             max(
                 settings.batch_resume_cooldown_slots_s,
@@ -645,6 +648,14 @@ class BatchProcessor:
         # this). Give comfortable headroom above whichever cooldown is
         # configured longest, since both are user-configurable settings.
         _REQUEUE_BACKOFF_S = 5.0
+        # While a whole pass makes no progress (no VRAM, every line skipped),
+        # the wait between passes doubles up to this, so a batch waiting hours
+        # for its turn does not knock on the loader every 5 s.
+        _REQUEUE_BACKOFF_MAX_S = 60.0
+        backoff_s = _REQUEUE_BACKOFF_S
+
+        def _deadline_passed() -> bool:
+            return expires_at is None and requeue_deadline.passed()
 
         expired_mid_run = False
         try:
@@ -652,7 +663,7 @@ class BatchProcessor:
                 idx for idx, line in enumerate(lines)
                 if _custom_id_for(idx, line) not in done_custom_ids
             ]
-            while pending_indices and not cancelled and not requeue_deadline.passed():
+            while pending_indices and not cancelled and not _deadline_passed():
                 if expires_at is not None and datetime.now(UTC) > expires_at:
                     expired_mid_run = True
                     break
@@ -667,8 +678,13 @@ class BatchProcessor:
                     idx for idx, done in zip(pending_indices, results, strict=True) if not done
                 ]
                 if pending_indices and not cancelled:
-                    live["retry_at"] = time.monotonic() + _REQUEUE_BACKOFF_S
-                    await asyncio.sleep(_REQUEUE_BACKOFF_S)
+                    backoff_s = (
+                        _REQUEUE_BACKOFF_S
+                        if any(results)
+                        else min(backoff_s * 2, _REQUEUE_BACKOFF_MAX_S)
+                    )
+                    live["retry_at"] = time.monotonic() + backoff_s
+                    await asyncio.sleep(backoff_s)
 
             if pending_indices and not cancelled:
                 if expired_mid_run:

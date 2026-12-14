@@ -335,6 +335,9 @@ class ServerConfigPatch(BaseModel):
     priority_interactive_max_wait_s: float | None = Field(
         default=None, alias="priorityInteractiveMaxWaitS", ge=0, le=3600
     )
+    background_queue_max_wait_s: float | None = Field(
+        default=None, alias="backgroundQueueMaxWaitS", ge=0, le=3600
+    )
 
     # ── Generation services (TRELLIS.2, ComfyUI, A1111, ACE-Step, Unsloth) ───
     # Hot config: idle unload, generation grace, preferred GPU.
@@ -525,6 +528,7 @@ def _build_config_response(request: Request) -> dict[str, Any]:
         "realtimeSlotReservation": settings.realtime_slot_reservation,
         "realtimeTurnReservationMaxS": settings.realtime_turn_reservation_max_s,
         "priorityInteractiveMaxWaitS": settings.priority_interactive_max_wait_s,
+        "backgroundQueueMaxWaitS": settings.background_queue_max_wait_s,
         "comfyuiIdleUnloadSeconds": settings.comfyui_idle_unload_seconds,
         "comfyuiGenerationGracePeriodS": settings.comfyui_generation_grace_period_s,
         "comfyuiPreferredGpu": settings.comfyui_preferred_gpu,
@@ -962,9 +966,7 @@ async def patch_config(
         await _persist("realtime_error_cue", value)
     if payload.get("realtime_status_phrases_enabled") is not None:
         settings.realtime_status_phrases_enabled = bool(payload["realtime_status_phrases_enabled"])
-        await _persist(
-            "realtime_status_phrases_enabled", settings.realtime_status_phrases_enabled
-        )
+        await _persist("realtime_status_phrases_enabled", settings.realtime_status_phrases_enabled)
     if payload.get("realtime_status_phrases") is not None:
         from ocabra.core.realtime_thinking_sounds import STAGES
 
@@ -1049,6 +1051,7 @@ async def patch_config(
         ("realtime_priority_enabled", bool),
         ("realtime_turn_reservation_max_s", float),
         ("priority_interactive_max_wait_s", float),
+        ("background_queue_max_wait_s", float),
         ("batch_priority_enabled", bool),
         ("batch_preempt_min_elapsed_s", float),
         ("batch_preempt_grace_s", float),

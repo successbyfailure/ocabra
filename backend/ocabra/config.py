@@ -5,7 +5,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.207.2"
+APP_VERSION = "0.208.0"
 
 
 class Settings(BaseSettings):
@@ -1169,6 +1169,17 @@ class Settings(BaseSettings):
         ge=0,
         description="A normal request waiting longer than this moves up to the "
         "Realtime tier, so voice traffic never starves it. 0 = never.",
+    )
+    # Background keys (core/background_requests.py): how long one may wait in
+    # the admission for its turn when normal traffic competes for its model or
+    # GPU. If the expected wait is longer it gets 503 background_waiting with
+    # Retry-After straight away instead of holding the connection.
+    background_queue_max_wait_s: float = Field(
+        default=60.0,
+        ge=0,
+        description="A background request waits in the queue when its turn is "
+        "expected within this many seconds; otherwise 503 background_waiting "
+        "with Retry-After. 0 = never wait.",
     )
 
     # Batch vs. interactive priority (2026-10-30 design). Batches never get

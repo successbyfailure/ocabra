@@ -96,9 +96,14 @@ curl -H "Authorization: Bearer sk-…" http://localhost:8484/v1/models
   llevan `Retry-After`; las permanentes no.
 - **Claves de fondo.** Una clave con `request_class: "background"` (se elige
   al crearla o con `PATCH …/keys/{key_id}`) hace trabajo de fondo: cede el
-  turno a las peticiones interactivas, no expulsa modelos cargados y, si el
-  suyo no está cargado, solo lo carga en VRAM libre. Cuando tiene que esperar
-  responde 503 `background_waiting` con `Retry-After`; el cliente reintenta.
+  turno a las peticiones interactivas y, mientras las haya, no expulsa
+  modelos (solo carga en VRAM libre). Si hay tráfico interactivo en su modelo
+  o su GPU y se prevé que acabe antes de `BACKGROUND_QUEUE_MAX_WAIT_S` (60 s
+  por defecto; Ajustes → Prioridades), espera en la cola; si no, responde 503
+  `background_waiting` con `Retry-After` ≈ lo que se prevé que falta, y el
+  cliente reintenta. Sin ningún tráfico interactivo se atiende y carga como
+  una petición normal (puede hacer sitio expulsando modelos ociosos). Ni
+  ella ni los lotes suben de prioridad por esperar.
 
 ## Sistema y documentación
 

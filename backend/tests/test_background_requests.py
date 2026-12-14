@@ -155,7 +155,15 @@ def test_interactiva_no_cambia(record_stat):
     assert seen == {"yields": False, "ctx": "interactive", "classes": ["interactive"] * 2}
 
 
-def test_de_fondo_espera_si_hay_trafico_interactivo_en_su_modelo(record_stat):
+@pytest.fixture
+def no_queue(monkeypatch):
+    """Sin espera en cola: la de fondo que compite responde 503 al momento."""
+    from ocabra.config import settings
+
+    monkeypatch.setattr(settings, "background_queue_max_wait_s", 0.0)
+
+
+def test_de_fondo_espera_si_hay_trafico_interactivo_en_su_modelo(record_stat, no_queue):
     app = _app()
     mm = app.state.model_manager
     _add_loaded_model(mm, "llama/chat", gpu_indices=[0])
@@ -178,7 +186,7 @@ def test_de_fondo_espera_si_hay_trafico_interactivo_en_su_modelo(record_stat):
     assert br.current_request_class.get() == "interactive"
 
 
-def test_audio_de_fondo_tambien_cede(record_stat):
+def test_audio_de_fondo_tambien_cede(record_stat, no_queue):
     """``/v1/audio/*`` no pasa por la reja: la admisión hace que ceda igual."""
     app = _app(_profile("tts-1", "tts/voz"))
     mm = app.state.model_manager
@@ -603,3 +611,87 @@ async def test_primero_los_suyos_y_para_en_cuanto_cabe():
     _add_loaded_model(mm, "mock/chatterbox", last_request_at=now)
     mm._background_only.add("mock/chatterbox")
     assert await mm._make_room_for_background(target) == ["mock/chatterbox"]
+
+
+# ── espera en cola y sin más tráfico (2026-12-14) ─────────────────────────
+
+
+class _Estimator:
+    def __init__(self, expected_s: float) -> None:
+        self.expected_s = expected_s
+
+    async def estimate(self, _model_id, **_kw):
+        return SimpleNamespace(expected_s=self.expected_s)
+
+
+async def test_espera_en_cola_si_le_va_a_tocar_pronto(monkeypatch):
+    """Tráfico interactivo que acabará pronto: espera y entra cuando acaba."""
+    monkeypatch.setattr(br, "COMPETING_POLL_S", 0.01)
+    mm = _make_mm()
+    _add_loaded_model(mm, "llama/chat", gpu_indices=[0])
+    mm._duration_estimator = _Estimator(2.0)
+    rid = mm.try_begin_request("llama/chat", 0)
+
+    async def finish():
+        await asyncio.sleep(0.05)
+        mm.end_request("llama/chat", rid)
+
+    task = asyncio.create_task(finish())
+    result = await br.admission_wait(mm, "llama/chat", slots=1, queue_wait_s=60)
+    await task
+    assert result is None
+
+
+async def test_si_no_le_va_a_tocar_a_tiempo_503_con_lo_que_falta():
+    mm = _make_mm()
+    _add_loaded_model(mm, "llama/chat", gpu_indices=[0])
+    mm._duration_estimator = _Estimator(200.0)
+    mm.try_begin_request("llama/chat", 0)
+    response = await br.admission_wait(mm, "llama/chat", slots=1, queue_wait_s=60)
+    assert response is not None and response.status_code == 503
+    assert response.headers["retry-after"] == "200"
+
+
+async def test_si_se_pasa_del_plazo_esperando_503(monkeypatch):
+    """Prevista corta pero el tráfico no acaba: no espera más del plazo."""
+    monkeypatch.setattr(br, "COMPETING_POLL_S", 0.01)
+    mm = _make_mm()
+    _add_loaded_model(mm, "llama/chat", gpu_indices=[0])
+    mm._duration_estimator = _Estimator(0.0)
+    mm.try_begin_request("llama/chat", 0)
+    response = await br.admission_wait(mm, "llama/chat", slots=1, queue_wait_s=0.05)
+    assert response is not None and response.status_code == 503
+
+
+def test_trafico_interactivo_solo_cuenta_el_interactivo():
+    mm = _make_mm()
+    _add_loaded_model(mm, "llama/chat", gpu_indices=[0])
+    assert br.interactive_traffic(mm) is False
+    mm.try_begin_request("llama/chat", 0, request_class="background")
+    mm.try_begin_request("llama/chat", 0, request_class="batch")
+    assert br.interactive_traffic(mm) is False
+    mm.try_begin_request("llama/chat", 0)
+    assert br.interactive_traffic(mm) is True
+
+
+async def test_carga_de_fondo_sin_mas_trafico_carga_como_interactiva(monkeypatch):
+    """Sin tráfico interactivo, la carga de fondo no lleva las restricciones
+    de fondo (puede hacer sitio como una interactiva)."""
+    mm = _make_mm()
+    seen = {}
+    original = mm._load_model.__func__
+
+    async def spy(self, model_id, force_gpu=None, allow_pressure_eviction=True):
+        if br.is_background():
+            return await original(self, model_id, force_gpu, allow_pressure_eviction)
+        seen["class"] = br.current_request_class.get()
+        return "cargado"
+
+    monkeypatch.setattr(type(mm), "_load_model", spy)
+    token = br.current_request_class.set(br.BACKGROUND)
+    try:
+        assert await mm._load_model("llama/chat") == "cargado"
+        assert br.current_request_class.get() == br.BACKGROUND
+    finally:
+        br.current_request_class.reset(token)
+    assert seen == {"class": br.INTERACTIVE}

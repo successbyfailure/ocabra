@@ -148,6 +148,7 @@ PANEL_LOCATIONS: dict[str, str] = {
     "realtime_slot_reservation": _PRIORITY,
     "realtime_turn_reservation_max_s": _PRIORITY,
     "priority_interactive_max_wait_s": _PRIORITY,
+    "background_queue_max_wait_s": _PRIORITY,
     "session_pause_threshold_s": _PRIORITY,
     "session_max_idle_s": _PRIORITY,
     "batch_priority_enabled": _PRIORITY,

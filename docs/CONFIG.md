@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 453 variables, pero una instalación solo necesita las de la
+oCabra lee 454 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -32,7 +32,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 - **Ajustes → Almacenamiento**: `DOWNLOAD_DIR`
 - **Ajustes → Generación**: `GENERATION_GPU_UTIL_THRESHOLD_PCT`, `COMFYUI_IDLE_UNLOAD_SECONDS`, `COMFYUI_GENERATION_GRACE_PERIOD_S`, `COMFYUI_PREFERRED_GPU`, `A1111_IDLE_UNLOAD_SECONDS`, `A1111_GENERATION_GRACE_PERIOD_S`, `A1111_PREFERRED_GPU`, `TRELLIS2_IDLE_UNLOAD_SECONDS`, `TRELLIS2_GENERATION_GRACE_PERIOD_S`, `TRELLIS2_PREFERRED_GPU`, `ACESTEP_IDLE_UNLOAD_SECONDS`, `ACESTEP_GENERATION_GRACE_PERIOD_S`, `ACESTEP_PREFERRED_GPU`, `UNSLOTH_IDLE_UNLOAD_SECONDS`, `UNSLOTH_GENERATION_GRACE_PERIOD_S`, `UNSLOTH_PREFERRED_GPU`
 - **Ajustes → Routing**: `ROUTING_ENABLED`, `ROUTER_CONFIDENCE_FLOOR`, `MAX_DRAIN_TIMEOUT_S`
-- **Ajustes → Prioridades**: `REALTIME_PRIORITY_ENABLED`, `REALTIME_SLOT_RESERVATION`, `REALTIME_TURN_RESERVATION_MAX_S`, `PRIORITY_INTERACTIVE_MAX_WAIT_S`, `SESSION_PAUSE_THRESHOLD_S`, `SESSION_MAX_IDLE_S`, `BATCH_PRIORITY_ENABLED`, `BATCH_PREEMPT_MODE`, `BATCH_PREEMPT_MIN_ELAPSED_S`, `BATCH_PREEMPT_GRACE_S`, `BATCH_FREE_SLOTS_PCT`, `BATCH_RESUME_COOLDOWN_SLOTS_S`, `BATCH_RESUME_COOLDOWN_EVICTION_S`, `BATCH_INTER_JOB_COOLDOWN_S`
+- **Ajustes → Prioridades**: `REALTIME_PRIORITY_ENABLED`, `REALTIME_SLOT_RESERVATION`, `REALTIME_TURN_RESERVATION_MAX_S`, `PRIORITY_INTERACTIVE_MAX_WAIT_S`, `BACKGROUND_QUEUE_MAX_WAIT_S`, `SESSION_PAUSE_THRESHOLD_S`, `SESSION_MAX_IDLE_S`, `BATCH_PRIORITY_ENABLED`, `BATCH_PREEMPT_MODE`, `BATCH_PREEMPT_MIN_ELAPSED_S`, `BATCH_PREEMPT_GRACE_S`, `BATCH_FREE_SLOTS_PCT`, `BATCH_RESUME_COOLDOWN_SLOTS_S`, `BATCH_RESUME_COOLDOWN_EVICTION_S`, `BATCH_INTER_JOB_COOLDOWN_S`
 - **Backends (tarjeta del backend)**: `VLLM_GPU_MEMORY_UTILIZATION`, `VLLM_MAX_NUM_SEQS`, `VLLM_MAX_NUM_BATCHED_TOKENS`, `VLLM_ENABLE_PREFIX_CACHING`, `VLLM_ENFORCE_EAGER`, `SGLANG_MEM_FRACTION_STATIC`, `SGLANG_CONTEXT_LENGTH`, `SGLANG_DISABLE_RADIX_CACHE`, `LLAMA_CPP_GPU_LAYERS`, `LLAMA_CPP_CTX_SIZE`, `LLAMA_CPP_FLASH_ATTN`, `BITNET_GPU_LAYERS`, `BITNET_CTX_SIZE`, `BITNET_FLASH_ATTN`, `DIFFUSERS_TORCH_DTYPE`, `DIFFUSERS_OFFLOAD_MODE`, `DIFFUSERS_ENABLE_TORCH_COMPILE`, `DIFFUSERS_ENABLE_XFORMERS`, `DIFFUSERS_ALLOW_TF32`, `TENSORRT_LLM_ENABLED`, `TENSORRT_LLM_MAX_BATCH_SIZE`, `TENSORRT_LLM_CONTEXT_LENGTH`, `WHISPER_STARTUP_TIMEOUT_S`, `OPENAI_AUDIO_MAX_PART_SIZE_MB`, `OLLAMA_NUM_PARALLEL`, `OLLAMA_MAX_CONTEXT`, `OLLAMA_ENABLED`
 - **Federación**: `FEDERATION_ENABLED`, `FEDERATION_NODE_NAME`, `FEDERATION_ACCEPT_JOIN_REQUESTS`
 - **PATCH /ocabra/config (sin control en el panel)**: `INFERENCE_REQUEST_TIMEOUT_SECONDS`, `VLLM_LIMIT_MM_PER_PROMPT_IMAGE`
@@ -174,6 +174,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `REALTIME_SLOT_RESERVATION` | `turn` | Ajustes → Prioridades | Hueco guardado para la próxima respuesta de una sesión de voz: off \| turn (se pide al empezar a hablar la persona y se devuelve si el turno sale vacío o pasan REALTIME_TURN_RESERVATION_MAX_S) \| connected (mientras la sesión esté abierta; nunca en un worker de un solo hueco). |
 | `REALTIME_TURN_RESERVATION_MAX_S` | `20.0` | Ajustes → Prioridades | Hueco guardado para la próxima respuesta de una sesión de voz: off \| turn (se pide al empezar a hablar la persona y se devuelve si el turno sale vacío o pasan REALTIME_TURN_RESERVATION_MAX_S) \| connected (mientras la sesión esté abierta; nunca en un worker de un solo hueco). |
 | `PRIORITY_INTERACTIVE_MAX_WAIT_S` | `30.0` | Ajustes → Prioridades | Una petición normal que espera más que esto sube al nivel de Realtime (para que la voz no la deje esperando sin límite). 0 = nunca. |
+| `BACKGROUND_QUEUE_MAX_WAIT_S` | `60.0` | Ajustes → Prioridades | Claves de fondo: si hay tráfico normal usando su modelo o su GPU, esperan en la cola cuando se prevé que les toque antes de esto (segundos); si no, 503 background_waiting con Retry-After. 0 = no esperar nunca. Sin más tráfico, una petición de fondo se atiende y carga como una normal. |
 | `BATCH_PRIORITY_ENABLED` | `true` | Ajustes → Prioridades | Prioridad de lo interactivo sobre los batches. false = FIFO sin desalojo. |
 | `BATCH_PREEMPT_MODE` | `conditional` | Ajustes → Prioridades | never \| instant \| conditional: qué hacer con una petición de batch en curso cuando una interactiva necesita su hueco y no hay ninguno libre. |
 | `BATCH_PREEMPT_MIN_ELAPSED_S` | `300.0` | Ajustes → Prioridades | conditional: solo se deja terminar a lo que ya lleva este tiempo... |

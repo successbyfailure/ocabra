@@ -5,6 +5,9 @@ Con el mundo falso de ``vram_world`` (3060 de 12 GB + 3090 de 24 GB, el
 de fondo nunca expulsa ni encoge nada, se coloca en la GPU con más VRAM libre
 sin lock de servicio y, si no cabe, deja el modelo como estaba. Las cargas
 interactivas no cambian.
+
+Todo eso vale mientras haya tráfico interactivo (el fixture ``background`` lo
+simula). Sin ninguno, la de fondo carga como una interactiva (0.208.0).
 """
 
 from __future__ import annotations
@@ -38,7 +41,11 @@ def env():
 
 
 @pytest.fixture
-def background():
+def background(monkeypatch):
+    """Petición de fondo con tráfico interactivo en curso en otro sitio."""
+    from ocabra.core import background_requests
+
+    monkeypatch.setattr(background_requests, "interactive_traffic", lambda _mm: True)
     token = current_request_class.set(BACKGROUND)
     try:
         yield
@@ -82,6 +89,21 @@ async def test_de_fondo_descarga_un_warm_ocioso_mas_de_15_min(env, background):
     assert env.backend.unloads == ["warm"]
     assert env.status("od") == ModelStatus.LOADED
     assert env.status("tts") == ModelStatus.LOADED
+
+
+async def test_sin_trafico_interactivo_la_de_fondo_hace_sitio_como_una_interactiva(env):
+    """0.208.0: sin nadie a quien ceder el turno, la carga de fondo expulsa
+    como una interactiva (antes esperaba para siempre tras un PIN ocioso)."""
+    await _crowded_3090(env, warm_idle_s=RECENT_S)
+    env.configure("tts", 10_000, preferred_gpu=GPU_3090)
+    token = current_request_class.set(BACKGROUND)
+    try:
+        await env.mm.load("tts")
+    finally:
+        current_request_class.reset(token)
+    assert env.status("tts") == ModelStatus.LOADED
+    assert env.backend.unloads
+    assert_quiescent(env)
 
 
 async def test_la_misma_carga_interactiva_si_hace_sitio(env):

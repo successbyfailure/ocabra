@@ -75,6 +75,7 @@ export function PrioritiesSettings({ config, onSave }: Props) {
   const [pauseS, setPauseS] = useState(text(config.sessionPauseThresholdS, 120))
   const [idleS, setIdleS] = useState(text(config.sessionMaxIdleS, 900))
   const [maxWait, setMaxWait] = useState(text(config.priorityInteractiveMaxWaitS, 30))
+  const [bgWait, setBgWait] = useState(text(config.backgroundQueueMaxWaitS, 60))
   const [batchOn, setBatchOn] = useState(config.batchPriorityEnabled)
   const [preemptMode, setPreemptMode] = useState(config.batchPreemptMode)
   const [minElapsed, setMinElapsed] = useState(text(config.batchPreemptMinElapsedS, 300))
@@ -92,6 +93,7 @@ export function PrioritiesSettings({ config, onSave }: Props) {
     setPauseS(text(config.sessionPauseThresholdS, 120))
     setIdleS(text(config.sessionMaxIdleS, 900))
     setMaxWait(text(config.priorityInteractiveMaxWaitS, 30))
+    setBgWait(text(config.backgroundQueueMaxWaitS, 60))
     setBatchOn(config.batchPriorityEnabled)
     setPreemptMode(config.batchPreemptMode)
     setMinElapsed(text(config.batchPreemptMinElapsedS, 300))
@@ -113,6 +115,7 @@ export function PrioritiesSettings({ config, onSave }: Props) {
       ["Pausa tras liberar un hueco", coolSlots, 0, 86400],
       ["Pausa tras expulsar el modelo", coolEviction, 0, 86400],
       ["Pausa entre lotes", interJob, 0, 86400],
+      ["Espera en cola de una petición de fondo", bgWait, 0, 3600],
     ]
     const parsed: number[] = []
     for (const [label, raw, min, max] of numbers) {
@@ -123,7 +126,7 @@ export function PrioritiesSettings({ config, onSave }: Props) {
       }
       parsed.push(value)
     }
-    const [turnMaxS, pause, idle, wait, elapsed, graceS, slotsS, evictionS, interJobS] = parsed
+    const [turnMaxS, pause, idle, wait, elapsed, graceS, slotsS, evictionS, interJobS, bgWaitS] = parsed
     setSaving(true)
     try {
       await onSave({
@@ -141,6 +144,7 @@ export function PrioritiesSettings({ config, onSave }: Props) {
         batchResumeCooldownSlotsS: slotsS,
         batchResumeCooldownEvictionS: evictionS,
         batchInterJobCooldownS: interJobS,
+        backgroundQueueMaxWaitS: bgWaitS,
       })
       toast.success("Prioridades guardadas")
     } catch {
@@ -163,7 +167,7 @@ export function PrioritiesSettings({ config, onSave }: Props) {
           {[
             { n: 1, icon: Mic, title: "Voz (Realtime)", sub: "Sesiones de voz y los pasos de su agente", on: rtEnabled },
             { n: 2, icon: MessageSquare, title: "Peticiones normales", sub: "Chat, completions, embeddings… de cualquier clave", on: true },
-            { n: 3, icon: Layers, title: "Lotes y claves de fondo", sub: "Batches API y claves «de fondo»: ceden siempre el turno", on: true },
+            { n: 3, icon: Layers, title: "Lotes y claves de fondo", sub: "Batches API y claves «de fondo»: ceden el turno y esperan el suyo, sin subir de nivel", on: true },
           ].map((level) => (
             <li key={level.n} className="flex items-start gap-2 rounded-lg border border-border bg-muted/20 p-3">
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
@@ -294,8 +298,14 @@ export function PrioritiesSettings({ config, onSave }: Props) {
         icon={Moon}
         tone="emerald"
         title="Claves de fondo"
-        description="Las API keys marcadas «de fondo» (por ejemplo, las de los entrenamientos de palabras de activación) van con los lotes: ceden el turno, no empiezan mientras haya tráfico del mismo modelo o GPU y nunca expulsan modelos; mientras tanto responden 503 «background_waiting». Se elige en cada clave (Usuarios → claves → Tipo de uso)."
-      />
+        description="Las API keys marcadas «de fondo» (por ejemplo, las de los entrenamientos de palabras de activación o las de agentes) van con los lotes: ceden el turno al tráfico normal y, mientras lo haya, no expulsan modelos. Si hay tráfico normal en su modelo o GPU y se prevé que acabe pronto, esperan en la cola; si no, responden 503 «background_waiting» con Retry-After. Sin más tráfico se atienden y cargan como una petición normal. Se elige en cada clave (Usuarios → claves → Tipo de uso)."
+      >
+        <div className="grid gap-4 md:grid-cols-2">
+          <Field label="Espera máxima en cola (s)" hint="Si se prevé que le toque antes, espera; si no, 503 con Retry-After. 0 = no espera nunca.">
+            <input type="text" inputMode="decimal" value={bgWait} onChange={(e) => setBgWait(e.target.value)} className={INPUT} />
+          </Field>
+        </div>
+      </SectionCard>
 
       <div className="flex justify-end">
         <button

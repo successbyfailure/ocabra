@@ -16,6 +16,27 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.208.0 — 2026-12-14
+
+- **Claves de fondo: ya no se quedan sin servicio.** Antes, una clave con
+  `request_class: "background"` no podía cargar un modelo que no cupiera sin
+  expulsar otro, aunque nadie más estuviera usando el servidor (p. ej. un
+  modelo grande con un PIN ocioso en su GPU): recibía 503 para siempre.
+  Ahora, si no hay tráfico interactivo, se atiende y carga como una petición
+  normal. Con tráfico interactivo sigue cediendo el turno y sin expulsar.
+- **Claves de fondo: esperan en la cola si les va a tocar pronto.** Antes,
+  cualquier petición interactiva en su modelo o GPU daba 503 al momento.
+  Ahora se prevé cuándo acabará ese tráfico: si es antes de 60 s (ajustable
+  en Ajustes → Prioridades, `BACKGROUND_QUEUE_MAX_WAIT_S`), la petición
+  espera y se atiende; si no, 503 `background_waiting` con un `Retry-After`
+  ajustado a lo que se prevé que falta (antes era fijo). **Acción:** reintenta
+  los 503 `background_waiting` respetando `Retry-After` en vez de abandonar.
+- **Batches: las líneas esperan su turno durante toda la ventana.** Una línea
+  que no podía ejecutarse (sin VRAM, o cediendo a tráfico interactivo) fallaba
+  con `batch_priority_preempted` a los ~6 minutos. Ahora se reintenta hasta
+  que vence el `completion_window` del lote (24 h), espaciando los intentos
+  hasta 1 minuto mientras no avanza. Los lotes siguen sin subir de prioridad.
+
 ## 0.207.2 — 2026-12-14
 
 - **SSO de Makespace: las cuentas existentes ya se vinculan solas.** En el

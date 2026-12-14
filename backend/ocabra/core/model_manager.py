@@ -3244,6 +3244,28 @@ class ModelManager:
         force_gpu: int | None = None,
         allow_pressure_eviction: bool = True,
     ) -> "ModelState":
+        # A background request with no interactive traffic anywhere loads as an
+        # interactive one would (core/background_requests.py): yielding its
+        # turn must not mean no service when there is nobody to yield to.
+        from ocabra.core.background_requests import (
+            INTERACTIVE,
+            current_request_class,
+            interactive_traffic,
+            is_background,
+        )
+
+        if is_background() and not interactive_traffic(self):
+            logger.info("background_load_as_interactive", model_id=model_id)
+            token = current_request_class.set(INTERACTIVE)
+            try:
+                return await self._load_model(
+                    model_id,
+                    force_gpu=force_gpu,
+                    allow_pressure_eviction=allow_pressure_eviction,
+                )
+            finally:
+                current_request_class.reset(token)
+
         state = self._states[model_id]
         # «Mi servidor, mis reglas»: a load a peer triggers may not push out a
         # model in use here if its rules say so (core/federation_rules.py).
@@ -3252,10 +3274,9 @@ class ModelManager:
         peer_rules = current_peer_rules.get()
         if peer_rules is not None and not peer_rules.allow_evict:
             allow_pressure_eviction = False
-        # A background request (core/background_requests.py) never makes room:
-        # its model goes only into VRAM that is already free.
-        from ocabra.core.background_requests import is_background
-
+        # A background request (core/background_requests.py) with interactive
+        # traffic around never makes room: its model goes only into VRAM that
+        # is already free (or that its own idle models free).
         background_load = is_background()
         if background_load:
             allow_pressure_eviction = False
@@ -4221,8 +4242,12 @@ class ModelManager:
                     from ocabra.core.scheduler import InsufficientVRAMError
 
                     raise InsufficientVRAMError(
-                        f"{label}: need {needed_mb} MB, "
-                        f"only {available_after} MB available after eviction"
+                        f"{label}: need {needed_mb} MB, only {available_after} MB "
+                        + (
+                            "available after eviction"
+                            if allow_pressure_eviction
+                            else "free (this load may not evict other models)"
+                        )
                     )
 
             if len(gpu_indices) > 1:

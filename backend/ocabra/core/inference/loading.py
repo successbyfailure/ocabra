@@ -644,8 +644,10 @@ async def _do_ensure_loaded_inner(
                 # A background request never makes room nor waits here for a
                 # service lock: it waits outside (core/background_requests.py).
                 raise background_waiting_error(
-                    f"No free VRAM to load '{model_id}' without evicting other models; "
-                    "background requests wait until there is.",
+                    f"No free VRAM to load '{model_id}': interactive traffic is "
+                    "running, and background requests do not evict models while it "
+                    "does. Retry later; with no other traffic it loads like a normal "
+                    "request.",
                     RETRY_AFTER_NO_VRAM_S,
                 ) from exc
             from ocabra.core.scheduler import GPUHeldBySessionError

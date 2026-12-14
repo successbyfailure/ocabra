@@ -620,6 +620,7 @@ export interface ServerConfig {
   realtimeSlotReservation?: "off" | "turn" | "connected";
   realtimeTurnReservationMaxS?: number;
   priorityInteractiveMaxWaitS?: number;
+  backgroundQueueMaxWaitS?: number;
   sessionPauseThresholdS?: number;
   sessionMaxIdleS?: number;
 }
