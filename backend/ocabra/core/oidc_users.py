@@ -11,8 +11,9 @@ Follows the Makespace SSO integration contract (any OIDC provider works):
 2. First time («migrating» the account), per ``OIDC_LINK_BY``:
 
    * ``email+username`` (default): an existing user whose username is
-     ``preferred_username`` **and** whose email is the token's verified email.
-     Never by email alone.
+     ``preferred_username`` **and** whose email is the token's email. The
+     email need not be verified for this match (the local accounts were never
+     verified either, and the username must match too); never by email alone.
    * ``username``: an existing user whose username is ``preferred_username``.
    * ``none``: no automatic linking.
 
@@ -98,6 +99,11 @@ def _verified_email(claims: dict) -> str | None:
     return email.strip()
 
 
+def _raw_email(claims: dict) -> str | None:
+    email = claims.get("email")
+    return email.strip() if isinstance(email, str) and "@" in email else None
+
+
 async def _find_link_candidate(session: AsyncSession, claims: dict):
     """``(user, how)`` to link automatically, ``(None, None)`` if nobody
     matches; ``link_required`` when an account matches only partly."""
@@ -105,7 +111,7 @@ async def _find_link_candidate(session: AsyncSession, claims: dict):
 
     name = claims.get("preferred_username")
     name = name.strip() if isinstance(name, str) else ""
-    email = _verified_email(claims)
+    email = _raw_email(claims)
     by_name = (
         (await session.execute(select(User).where(User.username == name))).scalar_one_or_none()
         if name

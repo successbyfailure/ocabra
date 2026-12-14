@@ -16,6 +16,14 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.207.1 — 2026-12-14
+
+- **SSO: la cuenta se vincula sola aunque el email no esté verificado.** Si
+  tu usuario y tu email del SSO coinciden con los de tu cuenta de oCabra, se
+  vincula al entrar aunque el portal no marque el email como verificado
+  (antes pedía vincularla a mano desde «API Keys»). Sigue sin vincularse
+  nunca solo por el email.
+
 ## 0.207.0 — 2026-12-14
 
 - **Login con OIDC (SSO de Makespace / Keycloak), opcional.** Si el servidor

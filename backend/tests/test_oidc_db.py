@@ -269,7 +269,9 @@ async def test_migra_por_usuario_y_email_verificado_y_conserva_la_contrasena(pro
     assert (await _get_user(oidc_subject=sub)).id == user.id
 
 
-@pytest.mark.parametrize("partial", ["solo_email", "solo_usuario", "email_sin_verificar"])
+@pytest.mark.parametrize(
+    "partial", ["solo_email", "solo_usuario", "solo_usuario_email_sin_verificar"]
+)
 async def test_coincidencia_parcial_no_vincula_ni_duplica(provider, cleanup, partial):
     names, subs = cleanup
     name = f"oi-{uuid.uuid4().hex[:8]}"
@@ -287,13 +289,33 @@ async def test_coincidencia_parcial_no_vincula_ni_duplica(provider, cleanup, par
     else:
         claims |= {
             "preferred_username": name,
-            "email": f"{name}@example.org",
+            "email": "otro@example.org",
             "email_verified": False,
         }
     resp = await _login(provider, claims)
     assert _oidc_error(resp) == "link_required"
     assert await _get_user(oidc_subject=claims["sub"]) is None
     assert (await _get_user(username=name)).oidc_subject is None
+
+
+async def test_usuario_y_email_sin_verificar_vincula(provider, cleanup):
+    """Las cuentas locales nunca verificaron su email: si coinciden usuario y
+    email (sin distinguir mayúsculas), se vincula aunque el proveedor no lo
+    marque como verificado."""
+    names, subs = cleanup
+    name = f"oi-{uuid.uuid4().hex[:8]}"
+    names.append(name)
+    await _user(username=name, email=f"{name.upper()}@Example.org")
+    claims = {
+        "sub": _new_sub(subs),
+        "preferred_username": name,
+        "email": f"{name}@example.org",
+        "email_verified": False,
+        **MEMBER,
+    }
+    resp = await _login(provider, claims)
+    assert _oidc_error(resp) is None
+    assert (await _get_user(username=name)).oidc_subject == claims["sub"]
 
 
 async def test_vincular_desde_la_sesion_con_contrasena(provider, cleanup):

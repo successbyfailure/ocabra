@@ -132,7 +132,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 
 | Variable | Por defecto | Dónde | Descripción |
 |---|---|---|---|
-| `OIDC_ENABLED` | `false` | .env (de la instalación) | El panel ofrece «Entrar con …» junto al formulario de contraseña (las dos formas siguen activas). La primera vez que alguien entra, su cuenta de oCabra se vincula («migra») por email verificado o por usuario; si no tiene, se crea. |
+| `OIDC_ENABLED` | `false` | .env (de la instalación) | El panel ofrece «Entrar con …» junto al formulario de contraseña (las dos formas siguen activas). La primera vez que alguien entra, su cuenta de oCabra se vincula («migra») por usuario y email o solo por usuario; si no tiene, se crea. |
 | `OIDC_ISSUER` | — | .env (de la instalación) | Emisor tal cual aparece en el «iss» de los tokens (Keycloak: https://sso.example.org/realms/<reino>). |
 | `OIDC_CLIENT_ID` | `ocabra` | .env (de la instalación) | Cliente del panel en el proveedor. Sin secreto = cliente público (solo PKCE). |
 | `OIDC_CLIENT_SECRET` | — | .env (de la instalación) | Cliente del panel en el proveedor. Sin secreto = cliente público (solo PKCE). |
@@ -140,7 +140,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `OIDC_REDIRECT_URI` | — | .env (de la instalación) | URL de vuelta registrada en el proveedor. Vacío = PUBLIC_URL (o el host de la petición) + /ocabra/auth/oidc/callback. |
 | `OIDC_BUTTON_LABEL` | `Entrar con Keycloak` | .env (de la instalación) | URL de vuelta registrada en el proveedor. Vacío = PUBLIC_URL (o el host de la petición) + /ocabra/auth/oidc/callback. |
 | `OIDC_AUTO_CREATE` | `true` | .env (de la instalación) | Crear el usuario en su primer login si no tiene cuenta. |
-| `OIDC_LINK_BY` | `email+username` | .env (de la instalación) | Vinculación automática de cuentas existentes: email+username (usuario = preferred_username Y email verificado; nunca solo por email), username o none. Si coincide a medias, la persona la vincula desde el panel. |
+| `OIDC_LINK_BY` | `email+username` | .env (de la instalación) | Vinculación automática de cuentas existentes: email+username (usuario = preferred_username Y mismo email, verificado o no; nunca solo por email), username o none. Si coincide a medias, la persona la vincula desde el panel. |
 | `OIDC_GROUPS_CLAIM` | `groups` | .env (de la instalación) | Acceso: grupos obligatorios y prohibidos en el claim de grupos (SSO de Makespace: members-active / members-suspended). Vacío = sin comprobar. |
 | `OIDC_REQUIRED_GROUPS` | — | .env (de la instalación) | Acceso: grupos obligatorios y prohibidos en el claim de grupos (SSO de Makespace: members-active / members-suspended). Vacío = sin comprobar. |
 | `OIDC_DENIED_GROUPS` | — | .env (de la instalación) | Acceso: grupos obligatorios y prohibidos en el claim de grupos (SSO de Makespace: members-active / members-suspended). Vacío = sin comprobar. |
