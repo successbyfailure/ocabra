@@ -318,6 +318,30 @@ async def test_usuario_y_email_sin_verificar_vincula(provider, cleanup):
     assert (await _get_user(username=name)).oidc_subject == claims["sub"]
 
 
+@pytest.mark.parametrize("verified", [True, False])
+async def test_usuario_igual_al_email_vincula_si_esta_verificado(provider, cleanup, verified):
+    """En el SSO de Makespace el usuario es el email: no hay usuario aparte
+    con el que comparar, así que vincula el email verificado (y solo él)."""
+    names, subs = cleanup
+    name = f"oi-{uuid.uuid4().hex[:8]}"
+    names.append(name)
+    await _user(username=name, email=f"{name}@example.org")
+    claims = {
+        "sub": _new_sub(subs),
+        "preferred_username": f"{name.upper()}@example.org",
+        "email": f"{name}@example.org",
+        "email_verified": verified,
+        **MEMBER,
+    }
+    resp = await _login(provider, claims)
+    if verified:
+        assert _oidc_error(resp) is None
+        assert (await _get_user(username=name)).oidc_subject == claims["sub"]
+    else:
+        assert _oidc_error(resp) == "link_required"
+        assert (await _get_user(username=name)).oidc_subject is None
+
+
 async def test_vincular_desde_la_sesion_con_contrasena(provider, cleanup):
     from ocabra.core.auth_manager import create_access_token
 

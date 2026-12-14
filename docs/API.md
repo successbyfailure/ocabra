@@ -219,7 +219,8 @@ sigue funcionando; el panel añade el botón «Entrar con …».
   primera vez se vincula sola a la cuenta cuyo usuario es
   `preferred_username` **y** cuyo email es el del token, aunque el
   proveedor no lo marque como verificado (las cuentas locales tampoco lo
-  estaban; `OIDC_LINK_BY=email+username`). Si una cuenta coincide solo a medias, no se
+  estaban; `OIDC_LINK_BY=email+username`). Si el usuario del proveedor es
+  el propio email (el SSO de Makespace), basta el email verificado. Si una cuenta coincide solo a medias, no se
   vincula ni se duplica (`link_required`): la persona entra con su contraseña
   y la vincula en «API Keys» → «Vincular con el SSO»
   (`GET /ocabra/auth/oidc/login?link=true`, exige sesión). Sin ninguna

@@ -13,7 +13,10 @@ Follows the Makespace SSO integration contract (any OIDC provider works):
    * ``email+username`` (default): an existing user whose username is
      ``preferred_username`` **and** whose email is the token's email. The
      email need not be verified for this match (the local accounts were never
-     verified either, and the username must match too); never by email alone.
+     verified either, and the username must match too). When the provider's
+     username *is* the email (Makespace), the verified email alone links,
+     since there is no separate username to compare. Otherwise never by
+     email alone.
    * ``username``: an existing user whose username is ``preferred_username``.
    * ``none``: no automatic linking.
 
@@ -134,6 +137,16 @@ async def _find_link_candidate(session: AsyncSession, claims: dict):
     mode = _link_mode()
     if mode == "email+username" and by_name is not None and by_name is by_email:
         return by_name, "email+username"
+    # Providers that use the email as the username (the Makespace realm does)
+    # carry no separate username to compare: a verified email is the match.
+    verified = _verified_email(claims)
+    if (
+        mode == "email+username"
+        and by_email is not None
+        and verified
+        and name.lower() == verified.lower()
+    ):
+        return by_email, "email"
     if mode == "username" and by_name is not None:
         return by_name, "username"
     if by_name is not None or by_email is not None:

@@ -5,7 +5,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.207.1"
+APP_VERSION = "0.207.2"
 
 
 class Settings(BaseSettings):
@@ -948,7 +948,8 @@ class Settings(BaseSettings):
     oidc_auto_create: bool = True
     # How an existing account is linked automatically on the first OIDC
     # login: «email+username» (username = preferred_username AND same email,
-    # verified or not; never by email alone), «username» or «none». A partial
+    # verified or not; if the provider's username is the email, the verified
+    # email alone), «username» or «none». A partial
     # match is linked by the person from the panel (core/oidc_users.py).
     oidc_link_by: str = "email+username"
     # Access: the groups claim must hold every required group and none of the

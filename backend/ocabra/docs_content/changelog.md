@@ -16,6 +16,13 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.207.2 — 2026-12-14
+
+- **SSO de Makespace: las cuentas existentes ya se vinculan solas.** En el
+  SSO el nombre de usuario es el email, así que nunca coincidía con tu
+  usuario de oCabra y siempre pedía vincular a mano. Ahora, si tu email
+  verificado del SSO es el de tu cuenta de oCabra, se vincula al entrar.
+
 ## 0.207.1 — 2026-12-14
 
 - **SSO: la cuenta se vincula sola aunque el email no esté verificado.** Si
