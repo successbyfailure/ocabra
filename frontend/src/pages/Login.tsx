@@ -10,7 +10,12 @@ const OIDC_ERRORS: Record<string, string> = {
   state_mismatch: "El inicio de sesión caducó o se abrió en otra pestaña. Vuelve a intentarlo.",
   token_exchange_failed: "El proveedor de identidad no aceptó el código de inicio de sesión.",
   invalid_token: "La respuesta del proveedor de identidad no es válida.",
-  account_conflict: "Tu email ya está vinculado a otra identidad en oCabra. Avisa a un administrador.",
+  account_conflict: "Esa identidad o tu cuenta ya están vinculadas a otra. Avisa a un administrador.",
+  not_a_member: "Tu cuenta no es de socio activo: oCabra solo está disponible para socios.",
+  member_suspended: "Tu cuenta de socio está suspendida.",
+  link_required:
+    "Ya hay una cuenta de oCabra que parece tuya. Entra con tu usuario y contraseña y vincúlala desde «API Keys» → «Vincular con Makespace».",
+  session_required: "Para vincular tu cuenta, primero entra con tu usuario y contraseña.",
   account_disabled: "Tu cuenta de oCabra está desactivada.",
   not_registered: "No tienes cuenta en oCabra. Pide a un administrador que te la cree.",
   provider_unreachable: "No se puede contactar con el proveedor de identidad.",

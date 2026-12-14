@@ -44,7 +44,7 @@ describe("Login con OIDC", () => {
   it("explica el error con el que vuelve el proveedor", async () => {
     oidcConfig.mockResolvedValue({ enabled: true, label: "SSO", loginUrl: "/ocabra/auth/oidc/login" })
     renderAt("/login?oidc_error=account_conflict")
-    expect((await screen.findByRole("alert")).textContent).toContain("vinculado a otra identidad")
+    expect((await screen.findByRole("alert")).textContent).toContain("ya están vinculadas")
   })
 
   it("traduce los códigos y no inventa para los desconocidos", () => {

@@ -946,17 +946,25 @@ class Settings(BaseSettings):
     oidc_button_label: str = "Entrar con Keycloak"
     # Create an oCabra user on the first login of someone without an account.
     oidc_auto_create: bool = True
-    # How an existing account is found on the first OIDC login, in order:
-    # «email» (only with email_verified) and/or «username» (preferred_username).
-    oidc_link_by: str = "email,username"
+    # How an existing account is linked automatically on the first OIDC
+    # login: «email+username» (username = preferred_username AND email = the
+    # verified email; never by email alone), «username» or «none». A partial
+    # match is linked by the person from the panel (core/oidc_users.py).
+    oidc_link_by: str = "email+username"
+    # Access: the groups claim must hold every required group and none of the
+    # denied ones (Makespace: members-active / members-suspended). Empty = no check.
+    oidc_groups_claim: str = "groups"
+    oidc_required_groups: str = ""
+    oidc_denied_groups: str = ""
     # The provider decides the role on every login (OIDC_*_ROLES below; none
     # of them = «user»). The last active system_admin is never demoted.
     oidc_sync_role: bool = True
     # Dotted paths of the claims holding role names, comma-separated. Empty =
-    # resource_access.<client_id>.roles and realm_access.roles (Keycloak).
+    # resource_access.<client_id>.roles (this client's roles only: realm
+    # roles and other clients' roles grant nothing).
     oidc_roles_claim: str = ""
-    oidc_admin_roles: str = "ocabra-admin"
-    oidc_model_manager_roles: str = "ocabra-model-manager"
+    oidc_admin_roles: str = "system_admin"
+    oidc_model_manager_roles: str = "model_manager"
     # Token exchange: the access token must carry this audience. Empty
     # disables the endpoint.
     oidc_exchange_audience: str = "ocabra"

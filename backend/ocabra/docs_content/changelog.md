@@ -16,19 +16,23 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
-## 0.207.0 — 2026-12-13
+## 0.207.0 — 2026-12-14
 
-- **Login con OIDC (Keycloak u otro proveedor), opcional.** Si el servidor lo
-  tiene activado (`GET /ocabra/auth/oidc/config` → `enabled`), el panel ofrece
-  entrar con el proveedor además de con contraseña. La primera vez, tu cuenta
-  de oCabra se vincula por email verificado o por nombre de usuario y conserva
-  contraseña, claves y grupos. El rol lo decide el proveedor en cada login.
+- **Login con OIDC (SSO de Makespace / Keycloak), opcional.** Si el servidor
+  lo tiene activado (`GET /ocabra/auth/oidc/config` → `enabled`), el panel
+  ofrece entrar con el SSO además de con contraseña. Solo entran socios
+  activos (grupo `members-active`, no `members-suspended`). Tu cuenta de
+  oCabra se vincula sola si coinciden usuario y email verificado; si no, entra
+  con tu contraseña y vincúlala en «API Keys». El rol lo asigna el portal en
+  cada inicio de sesión. Cerrar sesión cierra también la del SSO.
 - **Intercambio de token para integradores:** `POST
-  /ocabra/auth/oidc/token-exchange` canjea un access token del proveedor con
-  audiencia `ocabra` por una API key raíz del usuario (por defecto
-  `keys:manage` + inferencia, 30 días), lista para crear claves hijas. Las
-  respuestas de `/ocabra/auth/keys` llevan el campo nuevo `origin`
+  /ocabra/auth/oidc/token-exchange` canjea un access token del SSO con
+  audiencia `ocabra` (de un socio activo) por una API key raíz del usuario
+  (por defecto `keys:manage` + inferencia, 30 días), lista para crear claves
+  hijas. Las respuestas de `/ocabra/auth/keys` llevan el campo nuevo `origin`
   (`"oidc_exchange"` en estas claves, `null` en las demás).
+- `POST /ocabra/auth/logout` devuelve `end_session_url` cuando la sesión se
+  abrió con el SSO.
 
 ## 0.206.0 — 2026-12-13
 

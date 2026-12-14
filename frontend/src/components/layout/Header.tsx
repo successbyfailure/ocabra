@@ -46,12 +46,18 @@ export function Header({ sidebarOpen, onToggleSidebar, connected }: HeaderProps)
   const serviceGpuWaits = serverStatus?.loads.waiting_for_service_gpu ?? []
 
   async function handleLogout() {
+    let endSessionUrl: string | null = null
     try {
-      await api.auth.logout()
+      endSessionUrl = (await api.auth.logout()).endSessionUrl
     } catch {
       // session may already be gone
     }
     logout()
+    if (endSessionUrl) {
+      // Sesión abierta con el SSO: ciérrala también allí (vuelve a /login).
+      window.location.assign(endSessionUrl)
+      return
+    }
     navigate("/login", { replace: true })
   }
 

@@ -51,6 +51,7 @@ class FakeProvider:
                     "authorization_endpoint": f"{ISSUER}/protocol/openid-connect/auth",
                     "token_endpoint": f"{ISSUER}/protocol/openid-connect/token",
                     "jwks_uri": f"{ISSUER}/protocol/openid-connect/certs",
+                    "end_session_endpoint": f"{ISSUER}/protocol/openid-connect/logout",
                 },
             )
         if path.endswith("/certs"):

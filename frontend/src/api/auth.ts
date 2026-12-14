@@ -27,6 +27,7 @@ export function toAuthUser(raw: unknown): AuthUser {
     email: (d.email ?? null) as string | null,
     role: String(d.role ?? "user") as AuthUser["role"],
     createdAt: String(d.created_at ?? d.createdAt ?? ""),
+    oidcLinked: Boolean(d.oidc_linked ?? d.oidcLinked ?? false),
   };
 }
 
@@ -129,7 +130,15 @@ export const authApiModule = {
       return { user: toAuthUser(raw.user ?? raw) };
     },
 
-    logout: (): Promise<void> => request<void>("POST", "/ocabra/auth/logout"),
+    /**
+     * Cierra la sesión. Si se abrió con el proveedor OIDC devuelve la URL de
+     * su cierre de sesión, adonde hay que mandar el navegador.
+     */
+    logout: async (): Promise<{ endSessionUrl: string | null }> => {
+      const d = await request<Record<string, unknown> | null>("POST", "/ocabra/auth/logout");
+      const url = d && typeof d.end_session_url === "string" ? d.end_session_url : null;
+      return { endSessionUrl: url };
+    },
 
     /** Login con OIDC: si está activo y con qué texto (pública). */
     oidcConfig: async (): Promise<OidcConfig> => {

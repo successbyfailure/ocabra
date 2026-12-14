@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 450 variables, pero una instalación solo necesita las de la
+oCabra lee 453 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -23,7 +23,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 
 ## De la instalación (`.env`, opcionales)
 
-`HF_TOKEN`, `OCABRA_HTTP_PORT`, `PUBLIC_URL`, `USE_HTTPS`, `AUTH_COOKIE_DOMAIN`, `CADDY_TRUSTED_PROXIES`, `OLLAMA_BIND`, `SERVICES_PORTAL_PORT`, `ACESTEP_ROOT`, `OCABRA_API_IMAGE`, `OCABRA_FRONTEND_IMAGE`, `OCABRA_HW_MONITOR_IMAGE`, `BACKEND_OCI_TOKEN`, `THERMAL_CAP_ENABLED`, `COMPOSE_FILE`, `COMPOSE_PROFILES`, `OIDC_ENABLED`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`, `OIDC_BUTTON_LABEL`, `OIDC_AUTO_CREATE`, `OIDC_LINK_BY`, `OIDC_SYNC_ROLE`, `OIDC_ROLES_CLAIM`, `OIDC_ADMIN_ROLES`, `OIDC_MODEL_MANAGER_ROLES`, `OIDC_EXCHANGE_AUDIENCE`, `OIDC_EXCHANGE_ALLOWED_CLIENTS`
+`HF_TOKEN`, `OCABRA_HTTP_PORT`, `PUBLIC_URL`, `USE_HTTPS`, `AUTH_COOKIE_DOMAIN`, `CADDY_TRUSTED_PROXIES`, `OLLAMA_BIND`, `SERVICES_PORTAL_PORT`, `ACESTEP_ROOT`, `OCABRA_API_IMAGE`, `OCABRA_FRONTEND_IMAGE`, `OCABRA_HW_MONITOR_IMAGE`, `BACKEND_OCI_TOKEN`, `THERMAL_CAP_ENABLED`, `COMPOSE_FILE`, `COMPOSE_PROFILES`, `OIDC_ENABLED`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`, `OIDC_BUTTON_LABEL`, `OIDC_AUTO_CREATE`, `OIDC_LINK_BY`, `OIDC_GROUPS_CLAIM`, `OIDC_REQUIRED_GROUPS`, `OIDC_DENIED_GROUPS`, `OIDC_SYNC_ROLE`, `OIDC_ROLES_CLAIM`, `OIDC_ADMIN_ROLES`, `OIDC_MODEL_MANAGER_ROLES`, `OIDC_EXCHANGE_AUDIENCE`, `OIDC_EXCHANGE_ALLOWED_CLIENTS`
 
 ## Se cambian en el panel
 
@@ -140,11 +140,14 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `OIDC_REDIRECT_URI` | — | .env (de la instalación) | URL de vuelta registrada en el proveedor. Vacío = PUBLIC_URL (o el host de la petición) + /ocabra/auth/oidc/callback. |
 | `OIDC_BUTTON_LABEL` | `Entrar con Keycloak` | .env (de la instalación) | URL de vuelta registrada en el proveedor. Vacío = PUBLIC_URL (o el host de la petición) + /ocabra/auth/oidc/callback. |
 | `OIDC_AUTO_CREATE` | `true` | .env (de la instalación) | Crear el usuario en su primer login si no tiene cuenta. |
-| `OIDC_LINK_BY` | `email,username` | .env (de la instalación) | Cómo se encuentra la cuenta existente, en orden: email (solo verificado) y/o username (preferred_username). |
+| `OIDC_LINK_BY` | `email+username` | .env (de la instalación) | Vinculación automática de cuentas existentes: email+username (usuario = preferred_username Y email verificado; nunca solo por email), username o none. Si coincide a medias, la persona la vincula desde el panel. |
+| `OIDC_GROUPS_CLAIM` | `groups` | .env (de la instalación) | Acceso: grupos obligatorios y prohibidos en el claim de grupos (SSO de Makespace: members-active / members-suspended). Vacío = sin comprobar. |
+| `OIDC_REQUIRED_GROUPS` | — | .env (de la instalación) | Acceso: grupos obligatorios y prohibidos en el claim de grupos (SSO de Makespace: members-active / members-suspended). Vacío = sin comprobar. |
+| `OIDC_DENIED_GROUPS` | — | .env (de la instalación) | Acceso: grupos obligatorios y prohibidos en el claim de grupos (SSO de Makespace: members-active / members-suspended). Vacío = sin comprobar. |
 | `OIDC_SYNC_ROLE` | `true` | .env (de la instalación) | El proveedor decide el rol en cada login (nunca degrada al último admin). |
-| `OIDC_ROLES_CLAIM` | — | .env (de la instalación) | Claims con los nombres de rol (rutas con puntos, separadas por comas). Vacío = resource_access.<cliente>.roles y realm_access.roles. |
-| `OIDC_ADMIN_ROLES` | `ocabra-admin` | .env (de la instalación) | Claims con los nombres de rol (rutas con puntos, separadas por comas). Vacío = resource_access.<cliente>.roles y realm_access.roles. |
-| `OIDC_MODEL_MANAGER_ROLES` | `ocabra-model-manager` | .env (de la instalación) | Claims con los nombres de rol (rutas con puntos, separadas por comas). Vacío = resource_access.<cliente>.roles y realm_access.roles. |
+| `OIDC_ROLES_CLAIM` | — | .env (de la instalación) | Claims con los nombres de rol (rutas con puntos, separadas por comas). Vacío = resource_access.<cliente>.roles (solo los roles de este cliente). |
+| `OIDC_ADMIN_ROLES` | `system_admin` | .env (de la instalación) | Claims con los nombres de rol (rutas con puntos, separadas por comas). Vacío = resource_access.<cliente>.roles (solo los roles de este cliente). |
+| `OIDC_MODEL_MANAGER_ROLES` | `model_manager` | .env (de la instalación) | Claims con los nombres de rol (rutas con puntos, separadas por comas). Vacío = resource_access.<cliente>.roles (solo los roles de este cliente). |
 | `OIDC_EXCHANGE_AUDIENCE` | `ocabra` | .env (de la instalación) | Intercambio de token (Fulcrum…): audiencia que debe llevar el access token para canjearlo por una API key. Vacío = desactivado. |
 | `OIDC_EXCHANGE_ALLOWED_CLIENTS` | — | .env (de la instalación) | Clientes (azp) que pueden canjear, separados por comas. Vacío = cualquiera. |
 | `OIDC_HTTP_TIMEOUT_SECONDS` | `10` | .env (avanzado; casi nunca hace falta) | Clientes (azp) que pueden canjear, separados por comas. Vacío = cualquiera. |

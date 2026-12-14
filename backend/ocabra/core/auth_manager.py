@@ -103,7 +103,9 @@ def password_problem(password: str, username: str | None = None) -> str | None:
 # ── JWT helpers ───────────────────────────────────────────────────────────────
 
 
-def create_access_token(user_id: str, role: str, remember: bool = False) -> str:
+def create_access_token(
+    user_id: str, role: str, remember: bool = False, idp: str | None = None
+) -> str:
     """Create a signed JWT for *user_id* with the given *role*.
 
     Args:
@@ -111,6 +113,8 @@ def create_access_token(user_id: str, role: str, remember: bool = False) -> str:
         role: One of ``"user"``, ``"model_manager"``, or ``"system_admin"``.
         remember: If True, use the longer TTL (``jwt_remember_days``);
                   otherwise use ``jwt_ttl_hours``.
+        idp: ``"oidc"`` for a session opened through the OIDC provider (the
+             logout then also offers the provider's logout).
 
     Returns:
         A signed JWT string.
@@ -132,6 +136,8 @@ def create_access_token(user_id: str, role: str, remember: bool = False) -> str:
         "exp": exp,
         "jti": jti,
     }
+    if idp:
+        payload["idp"] = idp
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 
 

@@ -317,16 +317,21 @@ async def logout(
     token's remaining lifetime.
 
     Returns:
-        ``{ "ok": true }``
+        ``{ "ok": true, end_session_url? }`` — ``end_session_url`` only for a
+        session opened with the OIDC provider: send the browser there to also
+        close the provider's session (it comes back to ``/login``).
     """
     from ocabra.core.auth_manager import AuthError, decode_access_token
 
     cookie_token = request.cookies.get("ocabra_session")
     logged_out_user: Any = None
+    end_session: str | None = None
     if cookie_token:
         try:
             payload = decode_access_token(cookie_token)
             logged_out_user = payload.get("sub")
+            if payload.get("idp") == "oidc":
+                end_session = await _oidc_end_session(request)
             jti = payload.get("jti")
             exp = payload.get("exp")
             if jti and exp:
@@ -354,7 +359,20 @@ async def logout(
         status=200,
         user_agent=request.headers.get("user-agent"),
     )
-    return {"ok": True}
+    # A session opened with the OIDC provider also ends there if the panel
+    # sends the browser to ``end_session_url`` (otherwise the next «sign in
+    # with …» would log straight back in).
+    return {"ok": True, **({"end_session_url": end_session} if end_session else {})}
+
+
+async def _oidc_end_session(request: Request) -> str | None:
+    from ocabra.config import settings
+    from ocabra.core import oidc
+
+    if not oidc.is_enabled():
+        return None
+    base = (settings.public_url or str(request.base_url)).rstrip("/")
+    return await oidc.end_session_url(base + "/login")
 
 
 @router.get(
@@ -392,6 +410,8 @@ async def me(
         "email": db_user.email,
         "role": db_user.role,
         "created_at": db_user.created_at.isoformat(),
+        # Linked to the OIDC provider (the panel offers to link it otherwise).
+        "oidc_linked": bool(db_user.oidc_subject),
         # Only when called with an API key: its scopes (null = unrestricted).
         **(
             {

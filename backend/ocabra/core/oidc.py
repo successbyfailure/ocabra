@@ -243,8 +243,14 @@ def _pkce_challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
-async def build_login(callback_url: str, next_path: str, remember: bool) -> tuple[str, str]:
-    """Start a login.
+async def build_login(
+    callback_url: str,
+    next_path: str,
+    remember: bool,
+    link_user_id: str | None = None,
+) -> tuple[str, str]:
+    """Start a login (or, with ``link_user_id``, the linking of that signed-in
+    user to their provider identity).
 
     Returns:
         ``(authorization_url, state_cookie)``: send the browser to the first
@@ -278,6 +284,7 @@ async def build_login(callback_url: str, next_path: str, remember: bool) -> tupl
             "next": safe_next(next_path),
             "remember": bool(remember),
             "redirect_uri": callback_url,
+            "link_user_id": link_user_id,
             "iat": now,
             "exp": now + LOGIN_STATE_TTL_S,
         },
@@ -285,6 +292,22 @@ async def build_login(callback_url: str, next_path: str, remember: bool) -> tupl
         algorithm="HS256",
     )
     return url, cookie
+
+
+async def end_session_url(post_logout_redirect: str) -> str | None:
+    """RP-initiated logout URL at the provider, or ``None`` if it has none."""
+    try:
+        meta = await metadata()
+    except OidcError:
+        return None
+    endpoint = meta.get("end_session_endpoint")
+    if not endpoint:
+        return None
+    params = {
+        "client_id": settings.oidc_client_id,
+        "post_logout_redirect_uri": post_logout_redirect,
+    }
+    return endpoint + ("&" if "?" in endpoint else "?") + urlencode(params)
 
 
 def read_login_state(cookie: str | None, state: str | None) -> dict:
@@ -370,7 +393,7 @@ def role_claim_paths() -> list[str]:
     configured = [p.strip() for p in settings.oidc_roles_claim.split(",") if p.strip()]
     if configured:
         return configured
-    return [f"resource_access.{settings.oidc_client_id}.roles", "realm_access.roles"]
+    return [f"resource_access.{settings.oidc_client_id}.roles"]
 
 
 def role_names(claims: dict) -> set[str]:

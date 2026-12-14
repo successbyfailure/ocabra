@@ -10,6 +10,8 @@ export interface AuthUser {
   email: string | null;
   role: UserRole;
   createdAt: string;
+  /** Vinculado a la identidad del proveedor OIDC (SSO de Makespace). */
+  oidcLinked?: boolean;
 }
 
 export interface ApiKey {

@@ -1,26 +1,34 @@
 """Which oCabra user an OIDC identity is, and keeping its role in sync.
 
-Order, on every OIDC login and token exchange:
+Follows the Makespace SSO integration contract (any OIDC provider works):
 
-1. A user already linked to this ``(issuer, sub)`` → that one.
+0. **Access** (:func:`check_access`): with ``OIDC_REQUIRED_GROUPS`` /
+   ``OIDC_DENIED_GROUPS`` the ``groups`` claim must hold every required group
+   and none of the denied ones (Makespace: ``members-active``, not
+   ``members-suspended``). Checked on every login and token exchange.
+1. A user already linked to this ``(issuer, sub)`` → that one. The identity
+   is ``(iss, sub)``, never the email.
 2. First time («migrating» the account), per ``OIDC_LINK_BY``:
 
-   * ``email``: a user with the same email, only if the provider says
-     ``email_verified``. If that user is already linked to *another* identity
-     → refused (``account_conflict``): someone else claims that mailbox.
-   * ``username``: a user whose username is ``preferred_username`` and is not
-     linked to another identity (if it is, it is a different person with the
-     same name: not a match).
+   * ``email+username`` (default): an existing user whose username is
+     ``preferred_username`` **and** whose email is the token's verified email.
+     Never by email alone.
+   * ``username``: an existing user whose username is ``preferred_username``.
+   * ``none``: no automatic linking.
 
-   The match gets ``oidc_issuer``/``oidc_subject`` and keeps its password, so
-   both logins work.
-3. No match → a new user if ``OIDC_AUTO_CREATE`` (role ``user``, the default
-   groups of new users, no usable password), otherwise ``not_registered``.
+   An existing account that matches only partly (same username or same
+   email, not both) is not linked nor duplicated: the login fails with
+   ``link_required`` and the person links it from the panel after signing
+   in with their password (:func:`link_identity`).
+3. No candidate at all → a new user if ``OIDC_AUTO_CREATE`` (role ``user``,
+   the default groups of new users, no usable password), otherwise
+   ``not_registered``.
 
-Then, with ``OIDC_SYNC_ROLE``, the role is the one the provider says
-(``OIDC_ADMIN_ROLES`` → system_admin, ``OIDC_MODEL_MANAGER_ROLES`` →
-model_manager, otherwise user), except that the last active system_admin is
-never demoted (so a realm without the roles set up cannot lock everyone out).
+Then, with ``OIDC_SYNC_ROLE``, the role is recomputed from the client roles
+on every login (``OIDC_ADMIN_ROLES`` → system_admin,
+``OIDC_MODEL_MANAGER_ROLES`` → model_manager, otherwise user), and removed
+when it disappears; the only exception is the last active system_admin,
+never demoted (so a misconfigured realm cannot lock everyone out).
 A disabled oCabra user stays disabled (``account_disabled``).
 """
 
@@ -55,8 +63,30 @@ def mapped_role(claims: dict) -> str:
     return "user"
 
 
-def _link_methods() -> list[str]:
-    return [m for m in (p.strip().lower() for p in settings.oidc_link_by.split(",")) if m]
+def _link_mode() -> str:
+    mode = settings.oidc_link_by.strip().lower().replace(" ", "")
+    return mode if mode in {"email+username", "username", "none"} else "email+username"
+
+
+def _claim_groups(claims: dict) -> set[str]:
+    raw = claims.get(settings.oidc_groups_claim or "groups")
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return set()
+    # Keycloak may send full paths ("/members-active").
+    return {str(g).strip().lstrip("/") for g in raw if str(g).strip()}
+
+
+def check_access(claims: dict) -> None:
+    """Raise ``not_a_member`` / ``member_suspended`` per the group settings."""
+    groups = _claim_groups(claims)
+    denied = split_setting(settings.oidc_denied_groups) & groups
+    if denied:
+        raise OidcError("member_suspended", "This account is suspended in the identity provider")
+    missing = split_setting(settings.oidc_required_groups) - groups
+    if missing:
+        raise OidcError("not_a_member", "This account lacks the group required to use oCabra")
 
 
 def _verified_email(claims: dict) -> str | None:
@@ -68,35 +98,43 @@ def _verified_email(claims: dict) -> str | None:
     return email.strip()
 
 
-async def _find_link_candidate(session: AsyncSession, claims: dict, iss: str, sub: str):
+async def _find_link_candidate(session: AsyncSession, claims: dict):
+    """``(user, how)`` to link automatically, ``(None, None)`` if nobody
+    matches; ``link_required`` when an account matches only partly."""
     from ocabra.db.auth import User
 
-    for method in _link_methods():
-        if method == "email":
-            email = _verified_email(claims)
-            if not email:
-                continue
-            user = (
-                await session.execute(select(User).where(func.lower(User.email) == email.lower()))
-            ).scalar_one_or_none()
-            if user is None:
-                continue
-            if user.oidc_subject and (user.oidc_subject, user.oidc_issuer) != (sub, iss):
-                raise OidcError(
-                    "account_conflict",
-                    "The oCabra account with this email is linked to another identity",
-                )
-            return user, "email"
-        if method == "username":
-            name = claims.get("preferred_username")
-            if not isinstance(name, str) or not name.strip():
-                continue
-            user = (
-                await session.execute(select(User).where(User.username == name.strip()))
-            ).scalar_one_or_none()
-            if user is None or user.oidc_subject:
-                continue
-            return user, "username"
+    name = claims.get("preferred_username")
+    name = name.strip() if isinstance(name, str) else ""
+    email = _verified_email(claims)
+    by_name = (
+        (await session.execute(select(User).where(User.username == name))).scalar_one_or_none()
+        if name
+        else None
+    )
+    by_email = (
+        (
+            await session.execute(select(User).where(func.lower(User.email) == email.lower()))
+        ).scalar_one_or_none()
+        if email
+        else None
+    )
+    # Accounts already tied to another identity are someone else's.
+    if by_name is not None and by_name.oidc_subject:
+        by_name = None
+    if by_email is not None and by_email.oidc_subject:
+        raise OidcError(
+            "account_conflict", "The oCabra account with this email is linked to another identity"
+        )
+    mode = _link_mode()
+    if mode == "email+username" and by_name is not None and by_name is by_email:
+        return by_name, "email+username"
+    if mode == "username" and by_name is not None:
+        return by_name, "username"
+    if by_name is not None or by_email is not None:
+        raise OidcError(
+            "link_required",
+            "An oCabra account looks like yours: sign in with your password and link it",
+        )
     return None, None
 
 
@@ -181,21 +219,49 @@ async def _sync_role(session: AsyncSession, user, claims: dict) -> None:
     user.role = role
 
 
+def _fill_email(user, claims: dict):
+    """The verified email to copy onto a user that has none."""
+    email = _verified_email(claims)
+    return email if email and not user.email else None
+
+
+async def _finish(session: AsyncSession, user, claims: dict):
+    from ocabra.db.auth import User
+
+    if not user.is_active:
+        raise OidcError("account_disabled", "This oCabra account is disabled")
+    email = _fill_email(user, claims)
+    if email:
+        taken = (
+            await session.execute(
+                select(User.id).where(func.lower(User.email) == email.lower(), User.id != user.id)
+            )
+        ).first()
+        if not taken:
+            user.email = email
+    await _sync_role(session, user, claims)
+    await session.commit()
+    await session.refresh(user)
+    return user
+
+
 async def resolve_user(session: AsyncSession, claims: dict):
     """The oCabra user for validated provider ``claims`` (linking or creating
     it). Commits.
 
     Returns:
         ``(user, how)`` — ``how`` is ``"linked"`` (already linked),
-        ``"email"``/``"username"`` (migrated now) or ``"created"``.
+        ``"email+username"``/``"username"`` (migrated now) or ``"created"``.
 
     Raises:
-        OidcError: ``account_conflict``, ``account_disabled`` or
+        OidcError: ``not_a_member``, ``member_suspended``,
+            ``account_conflict``, ``link_required``, ``account_disabled`` or
             ``not_registered``.
     """
     from ocabra.core.oidc import issuer
     from ocabra.db.auth import User
 
+    check_access(claims)
     iss = issuer()
     sub = str(claims.get("sub") or "")
     if not sub:
@@ -206,7 +272,7 @@ async def resolve_user(session: AsyncSession, claims: dict):
     ).scalar_one_or_none()
     how = "linked"
     if user is None:
-        user, how = await _find_link_candidate(session, claims, iss, sub)
+        user, how = await _find_link_candidate(session, claims)
         if user is not None:
             if not user.is_active:
                 raise OidcError("account_disabled", "This oCabra account is disabled")
@@ -219,21 +285,41 @@ async def resolve_user(session: AsyncSession, claims: dict):
             logger.info("oidc_account_created", username=user.username)
         else:
             raise OidcError("not_registered", "There is no oCabra account for this identity")
-    if not user.is_active:
-        raise OidcError("account_disabled", "This oCabra account is disabled")
+    return await _finish(session, user, claims), how
 
-    # Fill a missing email with the verified one, if nobody else has it.
-    email = _verified_email(claims)
-    if email and not user.email:
-        taken = (
-            await session.execute(
-                select(User.id).where(func.lower(User.email) == email.lower(), User.id != user.id)
-            )
-        ).first()
-        if not taken:
-            user.email = email
 
-    await _sync_role(session, user, claims)
-    await session.commit()
-    await session.refresh(user)
-    return user, how
+async def link_identity(session: AsyncSession, user_id, claims: dict):
+    """Link the provider identity in ``claims`` to the signed-in user
+    ``user_id`` (the person proved both: password session + provider login).
+    Commits.
+
+    Raises:
+        OidcError: ``not_a_member``/``member_suspended``; ``account_conflict``
+            if the identity belongs to another user or this user is linked to
+            another identity; ``account_disabled``.
+    """
+    import uuid as _uuid
+
+    from ocabra.core.oidc import issuer
+    from ocabra.db.auth import User
+
+    check_access(claims)
+    iss = issuer()
+    sub = str(claims.get("sub") or "")
+    if not sub:
+        raise OidcError("invalid_token", "Token without subject")
+    owner = (
+        await session.execute(select(User).where(User.oidc_issuer == iss, User.oidc_subject == sub))
+    ).scalar_one_or_none()
+    user = await session.get(User, _uuid.UUID(str(user_id)))
+    if user is None:
+        raise OidcError("not_registered", "The signed-in account no longer exists")
+    if owner is not None and owner.id != user.id:
+        raise OidcError("account_conflict", "This identity is linked to another oCabra account")
+    if user.oidc_subject and (user.oidc_issuer, user.oidc_subject) != (iss, sub):
+        raise OidcError("account_conflict", "This oCabra account is linked to another identity")
+    if owner is None:
+        user.oidc_issuer, user.oidc_subject = iss, sub
+        user.oidc_linked_at = datetime.now(UTC)
+        logger.info("oidc_account_linked", username=user.username, by="session")
+    return await _finish(session, user, claims)

@@ -205,35 +205,47 @@ Formato de Ollama sobre cualquier backend de oCabra, no solo sobre el daemon Oll
 
 ### Login con OIDC (Keycloak…)
 
-Opcional (`OIDC_ENABLED`, variables `OIDC_*` en `docs/CONFIG.md`). El login
-con contraseña sigue funcionando; el panel añade el botón «Entrar con …».
+Opcional (`OIDC_ENABLED`, variables `OIDC_*` en `docs/CONFIG.md`; despliegue
+con el SSO de Makespace en `docs/sso-makespace.md`). El login con contraseña
+sigue funcionando; el panel añade el botón «Entrar con …».
 
-- **Flujo del panel:** authorization code + PKCE (S256) con un cliente
-  confidencial o público. URL de vuelta a registrar en el proveedor:
-  `<PUBLIC_URL>/ocabra/auth/oidc/callback` (o `OIDC_REDIRECT_URI`).
-- **Migración de cuentas:** la primera vez que alguien entra se busca su
-  cuenta por email **verificado** y, si no, por `preferred_username` (orden en
-  `OIDC_LINK_BY`), y se le guarda la identidad (`iss` + `sub`); desde ahí se
-  reconoce por ella aunque cambie el email. Conserva contraseña, claves y
-  grupos. Si el email ya está vinculado a otra identidad → `account_conflict`.
-  Sin cuenta → se crea (`OIDC_AUTO_CREATE`), sin contraseña utilizable.
-  Un administrador puede deshacer un vínculo con `DELETE /ocabra/users/{id}/oidc`.
-- **Rol:** con `OIDC_SYNC_ROLE` lo decide el proveedor en cada login: rol de
-  cliente o de reino `ocabra-admin` → `system_admin`, `ocabra-model-manager`
-  → `model_manager`, ninguno → `user`. Nunca se degrada al último
-  `system_admin` activo.
-- **Errores:** el navegador vuelve a `/login?oidc_error=<code>`
-  (`provider_error`, `state_mismatch`, `token_exchange_failed`,
-  `invalid_token`, `account_conflict`, `account_disabled`, `not_registered`,
-  `provider_unreachable`, `provider_misconfigured`).
+- **Flujo del panel:** authorization code + PKCE (S256), `state` y `nonce`.
+  URL de vuelta: `<PUBLIC_URL>/ocabra/auth/oidc/callback` (o
+  `OIDC_REDIRECT_URI`). Se valida firma, emisor, audiencia y caducidad.
+- **Acceso:** con `OIDC_REQUIRED_GROUPS`/`OIDC_DENIED_GROUPS` el claim
+  `groups` tiene que traer los obligatorios y ninguno de los prohibidos, en el
+  login y en el intercambio de token (`not_a_member`, `member_suspended`).
+- **Identidad y migración:** la persona es `(iss, sub)`, nunca el email. La
+  primera vez se vincula sola a la cuenta cuyo usuario es
+  `preferred_username` **y** cuyo email es el email verificado
+  (`OIDC_LINK_BY=email+username`). Si una cuenta coincide solo a medias, no se
+  vincula ni se duplica (`link_required`): la persona entra con su contraseña
+  y la vincula en «API Keys» → «Vincular con el SSO»
+  (`GET /ocabra/auth/oidc/login?link=true`, exige sesión). Sin ninguna
+  cuenta parecida se crea una (`OIDC_AUTO_CREATE`), sin contraseña.
+  Un administrador deshace un vínculo con `DELETE /ocabra/users/{id}/oidc`.
+- **Rol:** con `OIDC_SYNC_ROLE` se recalcula en cada login desde los roles
+  del cliente (`resource_access.<cliente>.roles`): `system_admin`,
+  `model_manager`, y si no hay ninguno, `user`. Se retira cuando desaparece;
+  nunca se degrada al último `system_admin` activo. Roles del reino o de
+  otros clientes no conceden nada.
+- **Cierre de sesión:** `POST /ocabra/auth/logout` de una sesión abierta con
+  el SSO devuelve `end_session_url`; el panel manda allí el navegador para
+  cerrar también la sesión del proveedor, que vuelve a `/login`.
+- **Errores:** el navegador vuelve a `/login?oidc_error=<code>` (o, al
+  vincular, a la página de origen): `provider_error`, `state_mismatch`,
+  `token_exchange_failed`, `invalid_token`, `not_a_member`,
+  `member_suspended`, `link_required`, `session_required`,
+  `account_conflict`, `account_disabled`, `not_registered`,
+  `provider_unreachable`, `provider_misconfigured`.
 - **Intercambio de token (integradores):** `POST
   /ocabra/auth/oidc/token-exchange` con `{ "subject_token": "<access token>" }`.
-  El token tiene que estar firmado por el proveedor, sin caducar y con
-  `OIDC_EXCHANGE_AUDIENCE` (por defecto `ocabra`) en `aud`; si
-  `OIDC_EXCHANGE_ALLOWED_CLIENTS` está puesto, su `azp` tiene que estar en la
-  lista. Devuelve una clave raíz (`origin: "oidc_exchange"`) del usuario del
-  token, por defecto con `keys:manage` + scopes de inferencia y 30 días (1–90
-  con `expires_in_days`); `name` por defecto es el `azp`.
+  El token tiene que estar firmado por el proveedor, sin caducar, con
+  `OIDC_EXCHANGE_AUDIENCE` (por defecto `ocabra`) en `aud` y cumplir los
+  grupos; si `OIDC_EXCHANGE_ALLOWED_CLIENTS` está puesto, su `azp` tiene que
+  estar en la lista. Devuelve una clave raíz (`origin: "oidc_exchange"`) del
+  usuario del token, por defecto con `keys:manage` + scopes de inferencia y
+  30 días (1–90 con `expires_in_days`); `name` por defecto es el `azp`.
   `revoke_previous: true` revoca antes las claves anteriores con ese nombre
   obtenidas por intercambio (y sus hijas).
 

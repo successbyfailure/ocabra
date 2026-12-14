@@ -65,6 +65,14 @@ async def _resolve(claims: dict):
     raise AssertionError("unreachable")
 
 
+async def _link(user_id: str, claims: dict):
+    from ocabra.core.oidc_users import link_identity
+    from ocabra.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as session:
+        return await link_identity(session, user_id, claims)
+
+
 @router.get(
     "/auth/oidc/config",
     summary="OIDC login settings for the login page",
@@ -99,6 +107,7 @@ async def oidc_login(
     request: Request,
     next_path: str = Query("/", alias="next"),
     remember: bool = False,
+    link: bool = False,
 ) -> Response:
     """Send the browser to the provider's login.
 
@@ -106,6 +115,10 @@ async def oidc_login(
         next: Panel path to land on afterwards (relative only; anything else
             becomes ``/``).
         remember: Long session ("remember me"), as in the password login.
+        link: Link the **signed-in** user (panel session, not an API key) to
+            the identity they sign in with at the provider — how an existing
+            account is migrated when it cannot be linked automatically.
+            Without a session, 302 to ``/login?oidc_error=session_required``.
 
     Returns:
         302 to the provider, with a short-lived HttpOnly cookie holding the
@@ -123,8 +136,21 @@ async def oidc_login(
     )
 
     _require_enabled()
+    link_user_id = None
+    if link:
+        from ocabra.api._deps_auth import get_current_user
+
+        try:
+            current = await get_current_user(request)
+        except HTTPException:
+            current = None
+        if current is None or current.is_anonymous or current.via_api_key or not current.user_id:
+            return _to_login_page("session_required")
+        link_user_id = current.user_id
     try:
-        url, cookie = await build_login(redirect_uri(_base_url(request)), next_path, remember)
+        url, cookie = await build_login(
+            redirect_uri(_base_url(request)), next_path, remember, link_user_id
+        )
     except OidcError as exc:
         logger.warning("oidc_login_start_failed", code=exc.code, error=exc.message)
         return _to_login_page(exc.code)
@@ -143,10 +169,11 @@ async def oidc_login(
     return resp
 
 
-def _to_login_page(code: str) -> RedirectResponse:
+def _to_login_page(code: str, path: str = "/login") -> RedirectResponse:
     from ocabra.core.oidc import STATE_COOKIE, STATE_COOKIE_PATH
 
-    resp = RedirectResponse("/login?" + urlencode({"oidc_error": code}), status_code=302)
+    sep = "&" if "?" in path else "?"
+    resp = RedirectResponse(f"{path}{sep}" + urlencode({"oidc_error": code}), status_code=302)
     resp.delete_cookie(STATE_COOKIE, path=STATE_COOKIE_PATH)
     return resp
 
@@ -181,8 +208,11 @@ async def oidc_callback(
     Returns:
         302 to the ``next`` path with the ``ocabra_session`` cookie, or to
         ``/login?oidc_error=<code>`` (``provider_error``, ``state_mismatch``,
-        ``token_exchange_failed``, ``invalid_token``, ``account_conflict``,
+        ``token_exchange_failed``, ``invalid_token``, ``not_a_member``,
+        ``member_suspended``, ``account_conflict``, ``link_required``,
         ``account_disabled``, ``not_registered``, ``provider_unreachable``).
+        A linking that fails goes back to its ``next`` path with
+        ``?oidc_error=<code>``.
     """
     from ocabra.api.internal.auth import _set_session_cookie
     from ocabra.core.auth_manager import create_access_token
@@ -210,6 +240,7 @@ async def oidc_callback(
             user_agent=request.headers.get("user-agent"),
         )
 
+    login_state: dict = {}
     try:
         if error:
             raise OidcError("provider_error", f"Provider error: {error}")
@@ -217,14 +248,21 @@ async def oidc_callback(
         if not code:
             raise OidcError("provider_error", "No authorization code")
         claims = await exchange_code(code, login_state)
-        user, how = await _resolve(claims)
+        if login_state.get("link_user_id"):
+            user = await _link(login_state["link_user_id"], claims)
+            how = "session"
+        else:
+            user, how = await _resolve(claims)
     except OidcError as exc:
         logger.warning("oidc_login_failed", code=exc.code, error=exc.message, ip=ip)
         log("login_failed", 401)
+        if login_state.get("link_user_id"):
+            # Linking from the panel: back to where it started, still signed in.
+            return _to_login_page(exc.code, login_state.get("next") or "/")
         return _to_login_page(exc.code)
 
     remember = bool(login_state.get("remember"))
-    token = create_access_token(user_id=str(user.id), role=user.role, remember=remember)
+    token = create_access_token(user_id=str(user.id), role=user.role, remember=remember, idp="oidc")
     resp = RedirectResponse(login_state.get("next") or "/", status_code=302)
     resp.delete_cookie(STATE_COOKIE, path=STATE_COOKIE_PATH)
     _set_session_cookie(resp, token, remember=remember, request=request)
