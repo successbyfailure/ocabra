@@ -131,6 +131,16 @@ async def _find_link_candidate(session: AsyncSession, claims: dict):
     if mode == "username" and by_name is not None:
         return by_name, "username"
     if by_name is not None or by_email is not None:
+        # Enough for an operator to see why the match was partial (which
+        # side matched, and whether the provider vouched for the email).
+        logger.info(
+            "oidc_link_partial_match",
+            provider_username=name or None,
+            email_present=bool(claims.get("email")),
+            email_verified=claims.get("email_verified"),
+            username_match=by_name.username if by_name is not None else None,
+            email_match=by_email.username if by_email is not None else None,
+        )
         raise OidcError(
             "link_required",
             "An oCabra account looks like yours: sign in with your password and link it",
