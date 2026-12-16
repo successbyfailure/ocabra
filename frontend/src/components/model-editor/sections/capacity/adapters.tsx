@@ -266,6 +266,7 @@ function writeAutoPlacement(form: RuntimePresetCreate, marked: number[], res: Au
       tensorSplit: multi && pl.tensor_split?.length === marked.length ? pl.tensor_split : null,
       gpuLayers: pl.gpu_layers ?? null,
       nCpuMoe: pl.n_cpu_moe ?? null,
+      moeCacheMib: pl.n_cpu_moe ? pl.moe_cache_mib ?? null : null,
       auto: true,
     },
   }

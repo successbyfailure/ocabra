@@ -237,7 +237,7 @@ class _Projector:
         section.pop("disabled_gpus", None)
         section.pop("main_gpu", None)
         section.update({k: v for k, v in overrides.items() if v is not None})
-        for key in ("n_cpu_moe", "tensor_split", "gpu_layers", "split_mode"):
+        for key in ("n_cpu_moe", "tensor_split", "gpu_layers", "split_mode", "moe_cache_mib"):
             if key in overrides and overrides[key] is None:
                 section.pop(key, None)
         extra["llama_cpp"] = section
@@ -296,6 +296,12 @@ def formula_projection(gpus: list[int], section: dict[str, Any]) -> dict | None:
     if len(split) != len(gpus) or sum(split) <= 0:
         split = [1.0] * len(gpus)
     per_gpu = {g: int(total * w / sum(split)) for g, w in zip(gpus, split, strict=True)}
+    from ocabra.backends.llama_cpp_backend import moe_cache_split_mb
+
+    cache = moe_cache_split_mb(section, list(gpus))
+    for gpu, mb in cache.items():
+        per_gpu[gpu] = per_gpu.get(gpu, 0) + mb
+    total += sum(cache.values())
     return {
         "vram_by_gpu": per_gpu,
         "estimated_vram_mb": int(total),
@@ -793,7 +799,8 @@ async def apply_setup(registry: Any, profile: Any, plan: SetupPlan) -> list[str]
                 placement = {
                     k: v
                     for k, v in rung.placement.items()
-                    if v is not None and k in {"split_mode", "tensor_split", "gpu_layers", "n_cpu_moe"}
+                    if v is not None
+                    and k in {"split_mode", "tensor_split", "gpu_layers", "n_cpu_moe", "moe_cache_mib"}
                 }
                 async with AsyncSessionLocal() as session:
                     await registry.create_runtime_preset(

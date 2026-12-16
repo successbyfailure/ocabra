@@ -151,6 +151,12 @@ class LlamaCppLoadConfig(BaseModel):
     vram_estimate_mb: int | None = Field(default=None, ge=1)
     n_cpu_moe: int | None = Field(default=None, ge=0)
     override_tensor: str | None = None
+    # GPU cache for the MoE experts kept in RAM (--moe-cache-mib): the most
+    # used ones stay on the GPU, split among the GPUs like the layers. Only
+    # does something with experts on CPU (n_cpu_moe / override_tensor).
+    moe_cache_mib: int | None = Field(default=None, ge=0)
+    # Share of the cache misses the CPU computes instead of uploading.
+    moe_cache_cpu_share: float | None = Field(default=None, ge=0, le=1)
 
     # --- Sprint 17.4 (Speculative decoding + runtime + concurrent slots) ---
     speculative: SpeculativeConfig | None = None

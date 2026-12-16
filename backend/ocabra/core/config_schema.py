@@ -246,6 +246,35 @@ _LLAMA_FIELDS: list[Field] = [
     ),
     _f(
         _L,
+        "moe_cache_mib",
+        "int",
+        "Caché de expertos en GPU",
+        "gpus",
+        help=(
+            "Con expertos MoE en RAM, guarda en la GPU los más usados (se reparte entre "
+            "las GPU como las capas). Acelera la generación: ~20 % del tamaño de los "
+            "expertos en RAM suele acertar el 80 %. Sin expertos en RAM no hace nada."
+        ),
+        min=0,
+        unit="MiB",
+        memory=True,
+        advanced=True,
+    ),
+    _f(
+        _L,
+        "moe_cache_cpu_share",
+        "float",
+        "Fallos de caché a la CPU",
+        "gpus",
+        help=(
+            "Parte de los expertos que no están en la caché que calcula la CPU en vez de "
+            "subirlos a la GPU (0–1). En el hub, 0 es lo más rápido."
+        ),
+        min=0,
+        advanced=True,
+    ),
+    _f(
+        _L,
         "override_tensor",
         "string",
         "Override de tensores",

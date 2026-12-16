@@ -26,7 +26,7 @@ export interface AutoSetupRung {
 export interface AutoPlacementResult {
   fits: boolean
   /** Lo que guarda el peldaño: gpu_layers, n_cpu_moe, split_mode, tensor_split. */
-  placement: { gpu_layers?: number | null; n_cpu_moe?: number | null; split_mode?: "layer" | "row" | "tensor" | null; tensor_split?: number[] | null }
+  placement: { gpu_layers?: number | null; n_cpu_moe?: number | null; moe_cache_mib?: number | null; split_mode?: "layer" | "row" | "tensor" | null; tensor_split?: number[] | null }
   vramByGpu: Record<string, number>
   hostMb: number
   /** El mayor contexto total que aguanta ese reparto. */

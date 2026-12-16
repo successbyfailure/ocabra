@@ -93,6 +93,28 @@ def _compose_visible_devices(
     return [idx for idx in preferred_gpu if idx not in blocked]
 
 
+def moe_cache_split_mb(options: dict[str, Any], visible: list[int]) -> dict[int, int]:
+    """MiB of ``--moe-cache-mib`` on each visible GPU.
+
+    llama.cpp splits the cache among the GPUs like the layers: by
+    ``tensor_split`` when it has one ratio per GPU, evenly otherwise, and all
+    on the one GPU of a single-GPU load. Nothing without experts in RAM.
+    """
+    mib = int(options.get("moe_cache_mib") or 0)
+    has_cpu_experts = bool(options.get("n_cpu_moe")) or "exps" in str(
+        options.get("override_tensor") or ""
+    )
+    if mib <= 0 or not visible or not has_cpu_experts:
+        return {}
+    if len(visible) == 1 or str(options.get("split_mode") or "") == "none":
+        return {visible[0]: mib}
+    ratios = [float(r) for r in (options.get("tensor_split") or [])]
+    if len(ratios) != len(visible) or sum(ratios) <= 0:
+        ratios = [1.0] * len(visible)
+    total = sum(ratios)
+    return {g: int(mib * r / total) for g, r in zip(visible, ratios, strict=True)}
+
+
 class LiveContextError(RuntimeError):
     """Changing a loaded worker's context in place did not happen."""
 
@@ -428,6 +450,10 @@ class LlamaCppBackend(BackendInterface):
                 pass
         if main is not None and extras:
             breakdown.setdefault(main, {}).update(extras)
+        # --moe-cache-mib: llama-fit-params does not count it; llama.cpp splits
+        # it among the GPUs like the layers.
+        for gpu, mb in moe_cache_split_mb(options, visible).items():
+            breakdown.setdefault(gpu, {})["moe_cache"] = mb
         # nvidia-smi counts each process's CUDA context, llama-fit-params does
         # not: ~150 MB per GPU, from gemma4:26b (projection 3755 vs 3752 measured
         # once the unified-pool saving is accounted) and qwen3.8 (23422 vs 23448).
@@ -583,6 +609,10 @@ class LlamaCppBackend(BackendInterface):
             cmd.extend(["--n-cpu-moe", str(int(options["n_cpu_moe"]))])
         if options.get("override_tensor"):
             cmd.extend(["--override-tensor", str(options["override_tensor"])])
+        if options.get("moe_cache_mib"):
+            cmd.extend(["--moe-cache-mib", str(int(options["moe_cache_mib"]))])
+            if options.get("moe_cache_cpu_share") is not None:
+                cmd.extend(["--moe-cache-cpu-share", str(float(options["moe_cache_cpu_share"]))])
 
         # --- Sprint 17.4 — speculative decoding + concurrency ---
         try:
@@ -1168,6 +1198,12 @@ class LlamaCppBackend(BackendInterface):
                 self._get_option(extra_config, "split_strategy", None)
             ),
             "n_cpu_moe": self._to_int_or_none(self._get_option(extra_config, "n_cpu_moe", None)),
+            "moe_cache_mib": self._to_int_or_none(
+                self._get_option(extra_config, "moe_cache_mib", None)
+            ),
+            "moe_cache_cpu_share": self._to_float_or_none(
+                self._get_option(extra_config, "moe_cache_cpu_share", None)
+            ),
             "override_tensor": self._normalize_str(
                 self._get_option(extra_config, "override_tensor", None)
             ),

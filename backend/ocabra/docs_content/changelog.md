@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.209.0 — 2026-12-17
+
+- **Caché en GPU para los expertos MoE que se quedan en RAM.** Un modelo MoE
+  que no cabe en la VRAM deja parte de sus expertos en la RAM, y cada token
+  que los necesita tiene que subirlos a la GPU o calcularlos en la CPU. Ahora
+  se puede reservar una caché en la GPU con los más usados
+  (`llama_cpp.moe_cache_mib`, y `moe_cache_cpu_share` para mandar parte de
+  los fallos a la CPU), también por peldaño. Con Qwen4-35B-A3B y todos sus
+  expertos en RAM en una RTX 3090, 3,3 GB de caché subieron la generación de
+  30 a 47 t/s. No cambia nada en los modelos que caben enteros en la GPU.
+
+**Acción:** ninguna.
+
+---
+
 ## 0.208.0 — 2026-12-14
 
 - **Claves de fondo: ya no se quedan sin servicio.** Antes, una clave con

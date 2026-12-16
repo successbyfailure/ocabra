@@ -43,6 +43,8 @@ def parse_args() -> argparse.Namespace:
         default=None,
     )
     parser.add_argument("--n-cpu-moe", type=int, default=None)
+    parser.add_argument("--moe-cache-mib", type=int, default=None)
+    parser.add_argument("--moe-cache-cpu-share", type=float, default=None)
     parser.add_argument("--override-tensor", default=None)
     # --- Sprint 17.4 — speculative decoding + concurrent slots ---
     parser.add_argument("--model-draft", default=None)
@@ -166,6 +168,10 @@ def build_command(args: argparse.Namespace) -> list[str]:
         cmd.extend(["--n-cpu-moe", str(args.n_cpu_moe)])
     if args.override_tensor:
         cmd.extend(["--override-tensor", args.override_tensor])
+    if args.moe_cache_mib:
+        cmd.extend(["--moe-cache-mib", str(args.moe_cache_mib)])
+        if args.moe_cache_cpu_share is not None:
+            cmd.extend(["--moe-cache-cpu-share", str(args.moe_cache_cpu_share)])
 
     # --- Sprint 17.4 ---
     if args.model_draft:

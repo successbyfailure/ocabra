@@ -107,6 +107,13 @@ describe("preset placement", () => {
     expect(writePresetPlacement(f, p, GPUS)).toEqual(f)
   })
 
+  it("the expert cache stays with the experts in RAM and goes with them", () => {
+    const f = form({ placementPolicy: "forced", preferredGpus: [1], placement: { splitPolicy: null, splitMode: null, tensorSplit: null, gpuLayers: 999, nCpuMoe: 40, moeCacheMib: 3328 } })
+    const p = readPresetPlacement(f, GPUS, 48)
+    expect(writePresetPlacement(f, { ...p, nCpuMoe: 36 }, GPUS).placement).toMatchObject({ nCpuMoe: 36, moeCacheMib: 3328 })
+    expect(writePresetPlacement(f, { ...p, cpu: false }, GPUS).placement?.moeCacheMib).toBeUndefined()
+  })
+
   it("CPU only and back", () => {
     const p = readPresetPlacement(form({}), GPUS, 48)
     const cpuOnly = writePresetPlacement(form({}), { ...p, marked: [], cpu: true }, GPUS)

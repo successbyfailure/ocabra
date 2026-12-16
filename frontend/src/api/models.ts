@@ -653,6 +653,7 @@ export function toPresetPlacement(raw: unknown): import("@/types").PresetPlaceme
       : null,
     gpuLayers: num(raw.gpu_layers ?? raw.gpuLayers),
     nCpuMoe: num(raw.n_cpu_moe ?? raw.nCpuMoe),
+    moeCacheMib: num(raw.moe_cache_mib ?? raw.moeCacheMib),
     auto: raw.auto === true ? true : null,
   };
 }
@@ -666,6 +667,7 @@ export function fromPresetPlacement(p: import("@/types").PresetPlacement | null)
     tensor_split: p.tensorSplit ?? null,
     gpu_layers: p.gpuLayers ?? null,
     n_cpu_moe: p.nCpuMoe ?? null,
+    moe_cache_mib: p.nCpuMoe ? p.moeCacheMib ?? null : null,
     auto: p.auto ? true : null,
   };
 }

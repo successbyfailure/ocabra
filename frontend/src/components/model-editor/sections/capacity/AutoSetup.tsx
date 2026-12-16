@@ -17,7 +17,11 @@ export const AUTO_SETUP_BACKENDS = ["llamacpp_mks", "llama_cpp"]
 export function describeOffload(placement: Record<string, unknown>, gpus: number[]): string | null {
   const moe = Number(placement.n_cpu_moe ?? 0)
   const layers = placement.gpu_layers
-  if (moe > 0) return `expertos de ${moe} capas en RAM`
+  const cache = Number(placement.moe_cache_mib ?? 0)
+  if (moe > 0)
+    return cache > 0
+      ? `expertos de ${moe} capas en RAM, con ${fmtMb(cache)} de los más usados en la GPU`
+      : `expertos de ${moe} capas en RAM`
   if (gpus.length === 0 || layers === 0) return "todo en CPU (RAM)"
   if (typeof layers === "number" && layers < 999) return `${layers} capas en GPU, el resto en RAM`
   return null

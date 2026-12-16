@@ -740,6 +740,8 @@ export interface PresetPlacement {
   gpuLayers: number | null;
   /** Capas MoE cuyos expertos van a la CPU. */
   nCpuMoe: number | null;
+  /** Caché en GPU (MiB) para esos expertos (--moe-cache-mib). */
+  moeCacheMib?: number | null;
   /** Reparto calculado por oCabra (editor en «Automático»). */
   auto?: boolean | null;
 }

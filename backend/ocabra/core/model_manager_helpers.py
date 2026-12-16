@@ -306,6 +306,17 @@ def _resolve_n_cpu_moe(state, total_layers: int = 0) -> int | None:
     )
 
 
+def _moe_cache_mb(state, total_layers: int) -> int:
+    """``--moe-cache-mib`` the worker also allocates on its GPUs (only with
+    experts in RAM, where llama.cpp uses it)."""
+    if not _resolve_n_cpu_moe(state, total_layers):
+        return 0
+    try:
+        return max(0, int(resolve_llama_cpp_option(state, "moe_cache_mib", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def estimate_llama_cpp_vram_from_config(
     state,
     *,
@@ -387,7 +398,7 @@ def estimate_llama_cpp_vram_from_config(
             n_cpu_moe=_resolve_n_cpu_moe(state, arch.layers),
         )
         if est > 0:
-            return est
+            return est + _moe_cache_mb(state, arch.layers)
 
     # Fallback: weights-only heuristic (arch unreadable). ~1.08x leaves headroom
     # to trigger eviction without over-reserving so much that a model that really

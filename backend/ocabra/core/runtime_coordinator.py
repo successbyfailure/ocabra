@@ -556,6 +556,9 @@ def _apply_preset_placement_options(
     section["gpu_layers"] = int(gpu_layers) if gpu_layers is not None else 999
     n_cpu_moe = placement.get("n_cpu_moe")
     section["n_cpu_moe"] = int(n_cpu_moe) if n_cpu_moe else None
+    moe_cache = placement.get("moe_cache_mib")
+    if moe_cache is not None:
+        section["moe_cache_mib"] = int(moe_cache) if n_cpu_moe else None
     selected = list(dict.fromkeys(int(index) for index in preset.gpu_indices))
     if len(selected) > 1:
         split_mode = placement.get("split_mode")
