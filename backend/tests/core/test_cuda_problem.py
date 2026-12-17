@@ -68,3 +68,61 @@ def test_auto_placement_carries_the_warning():
             au.plan_placement(None, backend, state, gpus=[0], allow_cpu=True, context=32768, slots=1, kv="q8")
         )
     assert out["warning"] and "CUDA" in out["warning"]
+
+
+def test_the_answer_expires_and_is_checked_again_in_a_new_process(monkeypatch):
+    """Mapache, 2026-12-17 (0.211.1): healthy at the start, the container lost
+    its GPU half an hour later; the cached ``ok`` kept the warning hidden while
+    every llama.cpp worker said "no CUDA-capable device is detected"."""
+    healthy = {"ok": True, "devices": 1, "error": None, "driver_cuda": "13.2"}
+    clock = [1000.0]
+    fresh_calls = []
+    monkeypatch.setattr(cuda_probe, "_RESULT", None)
+    monkeypatch.setattr(cuda_probe, "_CHECKED_AT", 0.0)
+    monkeypatch.setattr(cuda_probe.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(cuda_probe, "_probe", lambda: healthy)
+    monkeypatch.setattr(cuda_probe, "_probe_in_new_process", lambda: fresh_calls.append(1) or BROKEN)
+
+    assert cuda_probe.probe_cuda() is healthy  # the start-up: in this process
+    clock[0] += cuda_probe.REFRESH_S / 2
+    assert cuda_probe.probe_cuda() is healthy and not fresh_calls  # still fresh
+    clock[0] += cuda_probe.REFRESH_S
+    assert cuda_probe.probe_cuda() is BROKEN and fresh_calls == [1]
+    assert "force-recreate api" in cuda_probe.cuda_problem()
+
+    # A worker that saw no GPU makes the next call check at once.
+    monkeypatch.setattr(cuda_probe, "_probe_in_new_process", lambda: healthy)
+    cuda_probe.invalidate()
+    assert cuda_probe.probe_cuda() is healthy
+
+
+def test_a_failed_new_process_keeps_the_last_answer(monkeypatch):
+    monkeypatch.setattr(cuda_probe, "_RESULT", BROKEN)
+    monkeypatch.setattr(cuda_probe, "_CHECKED_AT", 0.0)
+    monkeypatch.setattr(cuda_probe, "_probe_in_new_process", lambda: None)
+    assert cuda_probe.probe_cuda() is BROKEN
+
+
+def test_probe_in_new_process_runs_for_real():
+    result = cuda_probe._probe_in_new_process()
+    assert result is not None and result["ok"] in (True, False, None)
+
+
+def test_llama_worker_without_gpu_says_what_to_do(tmp_path, monkeypatch):
+    from ocabra.backends import llama_cpp_backend as lb
+
+    log = tmp_path / "w.log"
+    log.write_text(
+        "0.00.002.800 E ggml_cuda_init: failed to initialize CUDA: no CUDA-capable device is detected\n"
+        + "W model has unused tensor\n" * 5000
+        + "E srv  server_run_i: exiting due to model loading error\n"
+    )
+    monkeypatch.setattr(lb, "_worker_log_path", lambda _m: log)
+    invalidated = []
+    monkeypatch.setattr(cuda_probe, "invalidate", lambda: invalidated.append(1))
+    backend = lb.LlamaCppBackend()
+    with patch.object(cuda_probe, "probe_cuda", return_value=BROKEN):
+        hint = backend._cuda_hint("m")
+    assert invalidated == [1] and "force-recreate api" in hint
+    log.write_text("E srv  load_model: failed to open GGUF\n")
+    assert backend._cuda_hint("m") == ""

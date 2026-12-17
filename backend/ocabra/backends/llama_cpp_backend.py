@@ -32,6 +32,8 @@ logger = structlog.get_logger(__name__)
 _DEFAULT_TOTAL_LAYERS = 32
 _DEFAULT_STARTUP_TIMEOUT_S = 30
 _SHUTDOWN_TIMEOUT_S = 20
+#: What a llama.cpp worker prints at start when this container lost its GPU.
+_NO_CUDA_MARKS = ("no CUDA-capable device is detected", "failed to initialize CUDA")
 _VISION_ACTIVATION_TIMEOUT_S = 60.0
 #: llama-server waits for requests in flight before replacing the context, so
 #: the call can take as long as the longest of them, plus ~0.1-0.3 s of work.
@@ -1416,8 +1418,9 @@ class LlamaCppBackend(BackendInterface):
                     raise MemoryError(
                         f"llama.cpp worker for '{model_id}' was OOM-killed (rc={rc}).{suffix}"
                     )
+                cuda_hint = await asyncio.to_thread(self._cuda_hint, model_id)
                 raise RuntimeError(
-                    f"llama.cpp worker for '{model_id}' exited with rc={rc}.{suffix}"
+                    f"llama.cpp worker for '{model_id}' exited with rc={rc}.{cuda_hint}{suffix}"
                 )
             try:
                 async with httpx.AsyncClient(timeout=2.0) as client:
@@ -1466,6 +1469,22 @@ class LlamaCppBackend(BackendInterface):
             pass
         finally:
             entry.log_file.close()
+
+    def _cuda_hint(self, model_id: str) -> str:
+        """`` <what to do>`` when the worker found no GPU and CUDA is broken.
+
+        The worker says so at its start ("no CUDA-capable device is
+        detected"), above thousands of lines a short tail does not reach; the
+        node's CUDA answer is then checked again (it may have broken since
+        the start-up) and its message, with the fix, goes in the error.
+        """
+        if not any(mark in self._read_log_tail(model_id, limit=262_144) for mark in _NO_CUDA_MARKS):
+            return ""
+        from ocabra.core import cuda_probe
+
+        cuda_probe.invalidate()
+        problem = cuda_probe.cuda_problem()
+        return f" {problem}" if problem else ""
 
     def _read_log_tail(self, model_id: str, limit: int = 4000) -> str:
         """Best-effort tail of the worker's combined stdout+stderr log file

@@ -587,3 +587,63 @@ def test_reparto_auto_sin_cpu_no_cabe_y_lo_dice():
 def test_reparto_auto_dos_gpus_reparte_por_presupuesto():
     out = _placement(RTX, _Backend(weights=28000, kv_per_1k=5), [0, 1], False, 32768)
     assert out["fits"] and out["placement"]["tensor_split"] == [11000.0, 22500.0]  # orden de gpus
+
+
+def test_la_cache_de_expertos_se_recorta_lo_justo_no_a_la_mitad():
+    """Ornith-1.5-35B en la 3060 (2026-12-17): la caché del 35 % (6,6 GB) no
+    entraba por 120 MB con el micro-lote de 2048 y el plan la partía a 3,3 GB:
+    55 t/s a 256k frente a 71 t/s con 6,6 GB y 64k. Ahora busca la mayor que
+    deje el contexto objetivo."""
+    import asyncio
+
+    calls = []
+
+    class _Project:
+        expert_mb_by_layer = (465.8,) * 41  # 19,1 GB: el 35 % son 6,6 GB
+
+        async def __call__(self, gpus, over):
+            calls.append(over.get("moe_cache_mib"))
+            cache = int(over.get("moe_cache_mib") or 0)
+            vram = 2000 + cache + 10 * int(over["ctx_size"]) // 1024
+            return {"vram_by_gpu": {0: vram}, "host_mb": 19000}
+
+    project = _Project()
+    over = {"gpu_layers": 999, "n_cpu_moe": 41}
+    budgets = {0: 6656 + 2000 + 320 - 120}  # 6656 + 2000 + KV(32k) falla por 120 MB
+    cache = asyncio.get_event_loop().run_until_complete(
+        au._largest_cache(project, [0], over, budgets, au.TARGET_CONTEXT)
+    )
+    assert cache == 6400  # el paso de 256 MB más grande que cabe, no 3328
+    assert len(calls) <= 8  # búsqueda binaria, no lineal
+
+    # Si cabe la del 35 %, se queda con ella sin buscar.
+    calls.clear()
+    big = asyncio.get_event_loop().run_until_complete(
+        au._largest_cache(project, [0], over, {0: 20000}, au.TARGET_CONTEXT)
+    )
+    assert big == int(19098 * au.MOE_CACHE_SHARE) // 256 * 256 and len(calls) == 1
+    # Ni la mínima: sin caché.
+    none = asyncio.get_event_loop().run_until_complete(
+        au._largest_cache(project, [0], over, {0: 2500}, au.TARGET_CONTEXT)
+    )
+    assert none == 0
+
+
+def test_moe_en_ram_usa_la_mayor_cache_que_deja_el_contexto():
+    import asyncio
+
+    class _Project:
+        expert_mb_by_layer = (465.8,) * 41
+        offload_limit_mb = None
+        arc_mb = 0
+
+        async def __call__(self, gpus, over):
+            cache = int(over.get("moe_cache_mib") or 0)
+            vram = 2000 + cache + 10 * int(over["ctx_size"]) // 1024
+            return {"vram_by_gpu": {0: vram}, "host_mb": 19000}
+
+    budgets = {0: 6656 + 2000 + 320 - 120}
+    ctx, placement, _ = asyncio.get_event_loop().run_until_complete(
+        au.moe_in_ram(_Project(), [0], {}, budgets, 262144, au.TARGET_CONTEXT, 41)
+    )
+    assert placement["moe_cache_mib"] == 6400 and ctx >= au.TARGET_CONTEXT

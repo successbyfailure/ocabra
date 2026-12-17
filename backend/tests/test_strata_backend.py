@@ -78,6 +78,12 @@ async def test_load_private_config_capabilities_and_cleanup(tmp_path, monkeypatc
         65_536,
     )
     assert backend.request_headers("coder") == {"Authorization": f"Bearer {private['api_key']}"}
+    # Strata answers 404 to any name but the run config's model_name.
+    body = {"model": "qwen3.8-coder:iq1_m", "messages": []}
+    assert backend.transform_request("coder", "/v1/chat/completions", body)["model"] == (
+        "qwen3.8-coder-iq1_m"
+    )
+    assert body["model"] == "qwen3.8-coder:iq1_m"
     monkeypatch.setattr("os.killpg", lambda *_args: None)
     await backend.unload("coder")
     assert not worker.temp_config_path.exists()

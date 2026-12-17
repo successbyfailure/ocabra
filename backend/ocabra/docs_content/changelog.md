@@ -16,6 +16,29 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.212.0 — 2026-12-17
+
+- **Los modelos MoE con los expertos en RAM generan más rápido.** La
+  configuración automática reservaba la VRAM para el contexto máximo (256k) y
+  partía por la mitad la caché de expertos en cuanto no cabía, aunque faltaran
+  pocos MB. Ahora el peldaño normal se queda con la mayor caché que deja al
+  menos 32k de contexto, y un segundo peldaño ("extended") conserva el
+  contexto completo con la caché que quepa; oCabra pasa a él solo cuando una
+  petición lo necesita (la recarga tarda unos segundos). Ornith-1.5-35B en una
+  RTX 3060 de 12 GB: de 55 a 71 tokens/s generando y un tercio más con dos
+  peticiones a la vez. Para notarlo en un modelo ya dado de alta, vuelve a
+  calcular sus peldaños (editor del modelo → Peldaños → «Aplicar»).
+- **Un modelo de llama.cpp que falla porque el nodo ha perdido la GPU lo dice
+  y explica qué hacer.** El aviso de «CUDA no funciona» solo se comprobaba al
+  arrancar; si el contenedor perdía la GPU después (en Mapache pasó media
+  hora tras una actualización), cada carga fallaba con un error que no
+  hablaba de la GPU. Ahora se comprueba de nuevo cada minuto y en cuanto un
+  modelo no ve la GPU, y el error de carga incluye el problema y cómo
+  arreglarlo.
+- **Strata actualizado a 0.2.33** (Terminal 0.1.83), y sus modelos vuelven a
+  responder: el servidor nuevo solo acepta el nombre de su configuración y
+  oCabra le mandaba el suyo, así que toda petición daba 404.
+
 ## 0.211.1 — 2026-12-17
 
 - **Los micro-lotes grandes también llegan a las GPU pequeñas.** En 0.211.0

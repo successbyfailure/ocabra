@@ -26,6 +26,7 @@ currently loaded are not subtracted: they can be evicted.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from dataclasses import dataclass, field
 from typing import Any
@@ -536,13 +537,9 @@ async def moe_in_ram(
     when the RAM has room. ``(context, placement, projection)``, or None when
     not even that fits (GPU or RAM): the caller falls back to whole layers."""
     over = {**base, "gpu_layers": 999, "n_cpu_moe": layers}
-    cache = int(sum(project.expert_mb_by_layer) * MOE_CACHE_SHARE) // 256 * 256
-    while True:
-        candidate = {**over, "moe_cache_mib": cache} if cache >= MOE_CACHE_MIN_MB else over
-        ctx, proj = await _max_context(project, gpus, candidate, budgets, native)
-        if ctx >= target or cache < MOE_CACHE_MIN_MB:
-            break
-        cache = cache // 2 // 256 * 256
+    cache = await _largest_cache(project, gpus, over, budgets, target)
+    candidate = {**over, "moe_cache_mib": cache} if cache >= MOE_CACHE_MIN_MB else over
+    ctx, proj = await _max_context(project, gpus, candidate, budgets, native)
     if ctx < target or proj is None:
         return None
     placement: dict[str, Any] = {"gpu_layers": None, "n_cpu_moe": layers}
@@ -555,6 +552,50 @@ async def moe_in_ram(
     elif not _mapped_fits(project, pinned_mb):
         return None
     return ctx, placement, proj
+
+
+#: Steps of the expert cache search (MiB).
+MOE_CACHE_STEP_MB = 256
+
+
+async def _largest_cache(
+    project: _Projector,
+    gpus: list[int],
+    over: dict[str, Any],
+    budgets: dict[int, int],
+    target: int,
+) -> int:
+    """The largest expert cache (up to ``MOE_CACHE_SHARE`` of the experts, in
+    ``MOE_CACHE_STEP_MB`` steps) that still leaves ``target`` context; 0 when
+    not even ``MOE_CACHE_MIN_MB`` does.
+
+    The cache is what makes decode fast with every expert in RAM, and the
+    context beyond the target is rarely used: Ornith-1.5-35B on a 3060 with
+    the cache halved from 6.6 to 3.3 GB (6.6 missed by 120 MB with the 2048
+    micro-batch) generated 55 t/s at 256k; with 6.6 GB and 64k, 71 t/s
+    (2026-12-17). Halving threw away up to half the cache for a few MB.
+    """
+    step = MOE_CACHE_STEP_MB
+    top = int(sum(project.expert_mb_by_layer) * MOE_CACHE_SHARE) // step
+    lo = MOE_CACHE_MIN_MB // step
+
+    async def _fits_with(units: int) -> bool:
+        proj = await project(gpus, {**over, "moe_cache_mib": units * step, "ctx_size": target})
+        return _fits(proj, budgets)
+
+    if top < lo:
+        return 0
+    if await _fits_with(top):
+        return top * step
+    if not await _fits_with(lo):
+        return 0
+    while top - lo > 1:  # lo fits, top does not
+        mid = (lo + top) // 2
+        if await _fits_with(mid):
+            lo = mid
+        else:
+            top = mid
+    return lo * step
 
 
 def _mapped_fits(project: _Projector, host_mb: int) -> bool:
@@ -779,7 +820,7 @@ async def plan_setup(
     project.arc_mb = int((mem or {}).get("arc_mb") or 0)
     from ocabra.core.cuda_probe import cuda_problem
 
-    cuda_broken = cuda_problem() if gpus else None
+    cuda_broken = await asyncio.to_thread(cuda_problem) if gpus else None
     if cuda_broken:
         # Without CUDA llama-fit-params sees no GPU and every projection
         # "does not fit": plan for what will really run (the CPU), and say why.
@@ -987,7 +1028,62 @@ async def _plan_setup(
             ),
         )
     )
+    await _add_long_context_rung(
+        plan, project, all_gpus, budgets, native, ctx, place, placement, overrides, label, multi
+    )
     return plan
+
+
+async def _add_long_context_rung(
+    plan: SetupPlan,
+    project: _Projector,
+    gpus: list[int],
+    budgets: dict[int, int],
+    native: int,
+    ctx: int,
+    place: dict[str, Any],
+    placement: dict[str, Any],
+    overrides: dict[str, Any],
+    label: str,
+    multi: bool,
+) -> None:
+    """With every expert in RAM, «normal» keeps the largest expert cache that
+    leaves ``TARGET_CONTEXT`` (decode speed); this adds «extended» with the
+    full context and the cache that still fits, for the long requests (the
+    runtime moves to it only when a request needs it)."""
+    cache = int(place.get("moe_cache_mib") or 0)
+    if not cache or not place.get("n_cpu_moe") or ctx >= native:
+        return
+    base = {**overrides, "gpu_layers": 999, "n_cpu_moe": place["n_cpu_moe"]}
+    long_cache = await _largest_cache(project, gpus, base, budgets, native)
+    candidate = {**base, "moe_cache_mib": long_cache} if long_cache else base
+    long_ctx, long_proj = await _max_context(project, gpus, candidate, budgets, native)
+    if long_ctx <= ctx or long_proj is None:
+        return
+    long_placement = {**placement, "moe_cache_mib": long_cache or None}
+    plan.rungs.append(
+        Rung(
+            key="extended",
+            label=label.replace(f" · {ctx // 1024}k", f" · {long_ctx // 1024}k"),
+            gpus=gpus,
+            context=long_ctx,
+            placement=long_placement,
+            vram_by_gpu=dict(long_proj.get("vram_by_gpu") or {}),
+            host_mb=int(long_proj.get("host_mb") or 0),
+            probe=(
+                await _probe_from_projection(
+                    project,
+                    gpus,
+                    {**overrides, "moe_cache_mib": long_cache or None},
+                    long_ctx,
+                    long_proj,
+                    budgets,
+                )
+                if multi
+                else None
+            ),
+        )
+    )
 
 
 def warn_ram(
@@ -1151,7 +1247,7 @@ async def plan_placement(
     from ocabra.core import vram_planner as vp
     from ocabra.core.cuda_probe import cuda_problem
 
-    cuda_broken = cuda_problem() if gpus else None
+    cuda_broken = await asyncio.to_thread(cuda_problem) if gpus else None
     if cuda_broken:
         gpus = []  # see plan_setup: plan for the CPU it will really run on
     budgets_list = await gpu_budgets(model_manager, list(gpus))

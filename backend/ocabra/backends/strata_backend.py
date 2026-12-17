@@ -267,6 +267,17 @@ class StrataBackend(BackendInterface):
             int(runtime.get("capacity_vram_mb") or self._options(extra).get("vram_total_mb") or 0),
         )
 
+    def transform_request(self, model_id: str, path: str, body: dict) -> dict:
+        """Ask for the name the run config serves (``model_name``).
+
+        Strata's server answers 404 to any other name since Control 0.1.8x,
+        and the client's name is oCabra's (the profile or the model id).
+        """
+        worker = self._processes.get(model_id)
+        if worker is None or "model" not in body:
+            return body
+        return {**body, "model": worker.served_model}
+
     def request_headers(self, model_id: str) -> dict[str, str]:
         worker = self._worker(model_id)
         return {"Authorization": f"Bearer {worker.api_key}"}
