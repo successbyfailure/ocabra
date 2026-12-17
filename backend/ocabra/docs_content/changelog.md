@@ -16,6 +16,16 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.210.3 — 2026-12-17
+
+- **Con dos GPU y parte de un MoE en RAM, las dos GPU se llenan.** El
+  reparto de capas entre GPU (`tensor_split`) se hacía en proporción a lo que
+  cabe en cada una, pero con expertos en RAM las primeras capas apenas pesan
+  y le tocaban todas a la misma GPU: Mistral Small 4 en una 3090 + 3060
+  dejaba 3 GB ocupados de los 23 de la 3090 y mandaba a RAM 29 de sus 36
+  capas de expertos. Ahora el reparto se ajusta a lo que ocupa cada capa y
+  van a RAM solo las que no caben, con lo que genera bastante más rápido.
+
 ## 0.210.2 — 2026-12-17
 
 - **La configuración automática ya encuentra sitio a los MoE grandes cuando

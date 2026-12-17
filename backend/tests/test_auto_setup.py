@@ -415,6 +415,46 @@ def test_moe_grande_deja_en_ram_solo_lo_que_no_cabe_en_las_gpus():
     assert not plan.rungs and any("RAM libre" in w for w in plan.warnings)
 
 
+class _LayerBackend:
+    """Como llama.cpp con -sm layer: las capas van en orden a cada GPU según
+    tensor_split, y con n_cpu_moe = n las n primeras no llevan sus expertos."""
+
+    def __init__(self, layers=36, attn=150, expert=1200, kv_per_1k=4, compute=500):
+        self.l, self.a, self.e, self.kv, self.c = layers, attn, expert, kv_per_1k, compute
+
+    async def project_memory(self, model_id, gpus, extra):
+        sec = extra.get("llama_cpp", {})
+        n = int(sec.get("n_cpu_moe") or 0)
+        ctx = int(sec.get("ctx_size", 4096))
+        split = sec.get("tensor_split") or [1.0] * len(gpus)
+        bounds, acc = [], 0.0
+        for r in split:
+            acc += r / sum(split)
+            bounds.append(round(acc * self.l))
+        per, start = {}, 0
+        for g, end in zip(gpus, bounds, strict=True):
+            mb = sum(self.a + (0 if i < n else self.e) for i in range(start, end))
+            per[g] = int(mb + self.kv * ctx / 1024 * (end - start) / self.l) + self.c
+            start = end
+        return {"vram_by_gpu": per, "estimated_vram_mb": sum(per.values()), "host_mb": n * self.e}
+
+
+def test_con_expertos_en_ram_reparte_las_capas_por_lo_que_ocupan():
+    """Mistral Small 4 en 3090+3060: repartidas por presupuesto, las capas
+    ligeras (expertos en RAM) iban a la 3090, que se quedaba en 3 GB de 23, y
+    29 de 36 capas de expertos acababan en RAM (2026-12-17)."""
+    backend = _LayerBackend()
+    budgets = [(1, "NVIDIA RTX 3090", 22500), (0, "NVIDIA RTX 3060", 11000)]
+    with _with_ram(40000):
+        plan = _plan(budgets, backend, [1, 0], True, layers=36)
+    (rung,) = plan.rungs
+    n = rung.placement["n_cpu_moe"]
+    # 36*150 + 36*1200 = 48.6 GB; ~33.5 GB of GPU leaves ~13 expert layers in RAM.
+    assert n <= 16, rung.placement
+    assert rung.placement["tensor_split"] != [22500.0, 11000.0]
+    assert min(rung.vram_by_gpu.values()) > 0.8 * 11000
+
+
 def _placement(budgets, backend, gpus, cpu, context, *, slots=1, kv="q8", moe=True):
     state = SimpleNamespace(
         backend_model_id="m", extra_config={"llama_cpp": {"model_path": "/m.gguf"}}

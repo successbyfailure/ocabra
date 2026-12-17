@@ -387,6 +387,52 @@ def offload_overrides(n: int, *, layers: int, moe: bool) -> dict[str, Any]:
     )
 
 
+#: Rounds of ``_rebalance``: the per-GPU sizes are not linear in the split
+#: (fixed buffers, whole layers), so it converges in a few steps.
+REBALANCE_ROUNDS = 4
+
+
+async def _rebalance(
+    project: _Projector,
+    gpus: list[int],
+    overrides: dict[str, Any],
+    proj: dict,
+    budgets: dict[int, int],
+) -> dict | None:
+    """Re-split layers across GPUs by what each really takes, so one GPU is
+    not full while another sits half empty. Returns the first projection that
+    fits (with ``tensor_split`` set to the split used), or None.
+
+    ``tensor_split`` shares out *layers*, and with experts in RAM
+    (``n_cpu_moe``) the first layers are light: split by budget, the first
+    GPU got them and stayed almost empty while the second, with every expert
+    left on GPU, set the limit. Mistral Small 4 on 3090+3060: 3 GB used of
+    the 3090's 23, 29 of 36 expert layers sent to RAM (2026-12-17).
+    """
+    split = overrides.get("tensor_split")
+    if len(gpus) < 2 or not split or overrides.get("split_mode") not in (None, "layer"):
+        return None
+    ratios = [float(r) for r in split]
+    for _ in range(REBALANCE_ROUNDS):
+        per_gpu = {int(g): int(mb) for g, mb in (proj.get("vram_by_gpu") or {}).items()}
+        if not per_gpu:
+            return None
+        ratios = [
+            r * budgets.get(g, 0) / max(1, per_gpu.get(g, 1))
+            for r, g in zip(ratios, gpus, strict=True)
+        ]
+        total = sum(ratios)
+        if total <= 0:
+            return None
+        ratios = [round(r / total * 100, 2) for r in ratios]
+        proj = await project(gpus, {**overrides, "tensor_split": ratios})
+        if proj is None:
+            return None
+        if _fits({**proj, "over_ram": False}, budgets):
+            return {**proj, "tensor_split": ratios}
+    return None
+
+
 async def min_offload(
     project: _Projector,
     gpus: list[int],
@@ -411,12 +457,14 @@ async def min_offload(
     # (2026-12-17). The fewest layers in RAM that fit the GPUs is also the
     # split that needs the least RAM: if that one is over, none fits.
     async def _try(n: int) -> dict | None:
-        proj = await project(
-            gpus, {**base, **offload_overrides(n, layers=layers, moe=moe), "ctx_size": context}
-        )
+        over = {**base, **offload_overrides(n, layers=layers, moe=moe), "ctx_size": context}
+        proj = await project(gpus, over)
         if proj is None:
             return None
-        return proj if _fits({**proj, "over_ram": False}, budgets) else None
+        if _fits({**proj, "over_ram": False}, budgets):
+            return proj
+        balanced = await _rebalance(project, gpus, over, proj, budgets)
+        return balanced
 
     def _result(n: int, proj: dict) -> tuple[int | None, dict | None]:
         return (None, None) if proj.get("over_ram") else (n, proj)
@@ -519,10 +567,13 @@ async def _offload_on(
             in_ram = await moe_in_ram(project, gpus, base, budgets, native, target, layers)
             if in_ram is not None:
                 return in_ram
-        found, _ = await min_offload(
+        found, found_proj = await min_offload(
             project, gpus, budgets, target, base=base, layers=layers, moe=moe
         )
         n_off = layers if found is None else found
+        balanced = (found_proj or {}).get("tensor_split")
+        if balanced:
+            base = {**base, "tensor_split": balanced}
         over = (
             {**base, "gpu_layers": 999, "n_cpu_moe": n_off}
             if moe
@@ -536,6 +587,8 @@ async def _offload_on(
         if moe
         else {"gpu_layers": max(0, layers - n_off), "n_cpu_moe": None}
     )
+    if balanced:
+        placement["tensor_split"] = balanced
     # Same rule as moe_in_ram: weights in RAM read pinned when it has room.
     host_mb = int((proj or {}).get("host_mb") or 0)
     if (
@@ -788,7 +841,7 @@ async def _plan_setup(
             )
         return plan
     multi = len(all_gpus) > 1
-    placement = {**place, **(_split(all_gpus, budgets, mode) if multi else {})}
+    placement = {**(_split(all_gpus, budgets, mode) if multi else {}), **place}
     in_ram = place.get("n_cpu_moe") or (place.get("gpu_layers") is not None)
     label = (_multi_label(all_gpus) if multi else _gpu_label(budgets_list[0].name)) + (
         f" · {ctx // 1024}k"
@@ -796,6 +849,8 @@ async def _plan_setup(
     if in_ram:
         label += " · RAM"
     overrides = {"parallel_slots": DEFAULT_PARALLEL, **_split(all_gpus, budgets, mode)}
+    if place.get("tensor_split"):
+        overrides["tensor_split"] = place["tensor_split"]
     plan.rungs.append(
         Rung(
             key="normal",
@@ -1055,6 +1110,9 @@ async def plan_placement(
             project, order, budgets, context, base=base, layers=layers, moe=moe
         )
         n_off = layers if found is None else found
+        if (best or {}).get("tensor_split"):
+            split = {**split, "tensor_split": best["tensor_split"]}
+            base = {**base, "tensor_split": best["tensor_split"]}
         over = {**base, **offload_overrides(n_off, layers=layers, moe=moe)}
         max_ctx, _ = await _max_context(project, order, over, budgets, native)
     finally:
