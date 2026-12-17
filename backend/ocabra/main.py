@@ -368,7 +368,7 @@ app.include_router(groups_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(estimate_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(sessions_router, prefix="/ocabra", include_in_schema=False)
 
-# Agents + MCP (plan: docs/tasks/agents-mcp-plan.md)
+# Agents + MCP (plan: docs/archive/agents-mcp-plan.md)
 from ocabra.api.internal.agents import router as agents_router  # noqa: E402
 from ocabra.api.internal.mcp_servers import router as mcp_servers_router  # noqa: E402
 

@@ -99,4 +99,4 @@ Se **extendió** el backend `bitnet` (decisión: no crear backend nuevo; ambos s
 ## Siguiente paso (fuera de este cambio)
 
 **VibeVoice-ASR-BitNet** (STT ternario, Microsoft): backend nuevo `vibeasr` (modalidad `AUDIO_TRANSCRIPTION`)
-con worker shim HTTP sobre el CLI `asr_infer` de VibeASR.cpp. Ver plan de voz (`docs/tasks/voice-pipeline-plan.md`).
+con worker shim HTTP sobre el CLI `asr_infer` de VibeASR.cpp. Ver plan de voz (`docs/archive/voice-pipeline-plan.md`).

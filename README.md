@@ -57,5 +57,5 @@ curl http://localhost:8484/v1/chat/completions \
 | [docs/INSTALL.md](docs/INSTALL.md) | Installation, configuration, updating, troubleshooting |
 | [docs/API.md](docs/API.md) | Every route of the API |
 | `http://localhost:8484/docs` | Swagger, `/docs/changelog` and `/docs/models` served by the server |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Pending work |
+| [docs/tareas/](docs/tareas/) | Pending work, one file per work line (index: [docs/ROADMAP.md](docs/ROADMAP.md)) |
 | [AGENTS.md](AGENTS.md), [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | Contributing |

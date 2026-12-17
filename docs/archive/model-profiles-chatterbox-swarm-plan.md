@@ -181,7 +181,7 @@ Restricciones:
 Ownership principal:
 - `docs/CONTRACTS.md`
 - `docs/PLAN.md`
-- `docs/ROADMAP.md`
+- `docs/archive/ROADMAP-hasta-2026-12.md`
 - `docs/archive/DOC_AUDIT.md`
 - tests backend/frontend asociados
 

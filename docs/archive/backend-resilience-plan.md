@@ -3,7 +3,7 @@
 Fecha: 2026-04-07
 Estado: pendiente
 Origen: análisis comparativo con LocalAI (gRPC process isolation, WatchDog LRU+VRAM)
-y AnythingLLM (context window lookup). Ver `docs/ROADMAP.md` Bloque 11.
+y AnythingLLM (context window lookup). Ver `docs/archive/ROADMAP-hasta-2026-12.md` Bloque 11.
 
 ## Alcance
 

@@ -2,7 +2,7 @@
 
 **Fecha de apertura:** 2026-10-30
 **Estado:** activo; reparto, escalado adaptativo y contexto en vivo implementados; soak, observabilidad y upstream pendientes
-**Backlog maestro:** Bloque 22 de `docs/ROADMAP.md`
+**Backlog maestro:** Bloque 22 de `docs/archive/ROADMAP-hasta-2026-12.md` (pendiente vivo: `docs/tareas/vram-llamacpp.md`)
 **Backend inicial:** `llama_cpp` nativo
 **Modelos iniciales:** Gemma 4 12B, Gemma 4 26B-A4B y Qwen3.8 27B
 **Hardware objetivo:** RTX 3060 12 GB, RTX 3090 24 GB y ambas combinadas
@@ -10,7 +10,7 @@
 (clon de trabajo en `/docker/llama.cpp-ocabra`). Publicado 2026-11-06 con el
 commit `743e3ee6e` de visión bajo demanda (Fase 1b); hasta entonces la rama no
 tenía ningún commit y el trabajo vivía sin commitear en el árbol. Ver
-[`backend-distribution-plan.md`](backend-distribution-plan.md).
+[`backend-distribution-plan.md`](../archive/backend-distribution-plan.md).
 
 Este trabajo busca mantener los pesos de un modelo residentes y reservar el
 mayor pool KV seguro en cada colocación de hardware para repartirlo
@@ -145,7 +145,7 @@ Orden:
   **Obsoleto desde 2026-11-06**: el fork es el backend `llamacpp_mks`, que
   instala su propio binario desde `makespacemadrid/llama.cpp-mks`; el árbol a
   mano y el env var se eliminaron. Ver
-  [`backend-distribution-plan.md`](backend-distribution-plan.md).
+  [`backend-distribution-plan.md`](../archive/backend-distribution-plan.md).
 - Gemma 4 26B se validó end-to-end en la RTX 3090: `enabled` sirvió imagen,
   `disabled` la rechazó con HTTP 400 en 13 ms y `on_demand` activó el projector
   sin recargar pesos. Con el worker cargado, la primera imagen tardó 2,343 s y
@@ -1281,7 +1281,7 @@ cambios de pool que mantengan la misma colocación.
 ## Referencias
 
 - Contrato de runtimes adaptativos: `docs/CONTRACTS.md`, sección 8.9.
-- Backlog de presets actuales: `docs/ROADMAP.md`, Bloque 21.
+- Backlog de presets actuales: `docs/archive/ROADMAP-hasta-2026-12.md`, Bloque 21.
 - Loader llama.cpp: `docs/archive/llama-cpp-parity-plan.md`.
 - Documentación upstream de `llama-server`:
   <https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md>

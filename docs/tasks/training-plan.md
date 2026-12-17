@@ -5,7 +5,7 @@ por receta, validación en el hub, entrenamiento local o en pod con checkpoints
 y reanudar, batch automático, GGUF y perfil LoRA, Final en pod con el LoRA.
 Ningún LoRA de gemma4:12b listo todavía: ver `docs/training/EXPERIMENTS.md`
 (registro de experimentos, medidas, costes y lecciones). Sustituye al «job
-tracking» pendiente del Bloque 16 del ROADMAP (Unsloth Studio sigue como
+tracking» pendiente del Bloque 16 del ROADMAP (archivado en `docs/archive/ROADMAP-hasta-2026-12.md`) (Unsloth Studio sigue como
 servicio interactivo aparte).
 
 ## Objetivo

@@ -39,7 +39,7 @@ altos y la mayoría de los medios han sido corregidos en el código.
 
 ## Pendiente residual
 
-Tres items menores que no se han cerrado. Ver `docs/ROADMAP.md` para trazabilidad completa.
+Tres items menores que no se han cerrado. Ver `docs/archive/ROADMAP-hasta-2026-12.md` para trazabilidad completa.
 
 ### [B6] `ModelPatch` no puede limpiar `preferred_gpu` a `None`
 

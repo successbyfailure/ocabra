@@ -2,7 +2,7 @@
 
 **Fecha:** 2026-11-06
 **Estado:** 🔵 pendiente de abordar — documentado, sin trabajo iniciado
-**Plan original:** [`federation-plan.md`](federation-plan.md) (2026-04-12)
+**Plan original:** [`federation-plan.md`](../archive/federation-plan.md) (2026-04-12)
 
 ---
 

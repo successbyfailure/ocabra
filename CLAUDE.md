@@ -5,7 +5,8 @@ Este fichero es leído automáticamente por Claude Code al abrir el proyecto.
 ## Proyecto: oCabra
 
 Servidor de modelos de IA multi-GPU compatible con APIs OpenAI y Ollama.
-`docs/ROADMAP.md` es la fuente de verdad del trabajo pendiente; `AGENTS.md`
+`docs/tareas/` (una línea de trabajo por fichero, se edita con
+`python3 .fulcrum/bin/tareas`) es la fuente de verdad del trabajo pendiente; `AGENTS.md`
 resume las reglas de trabajo comunes a cualquier agente.
 
 ## Stack rápido
@@ -216,7 +217,7 @@ ocabra/
 ├── hw-monitor/               # Monitor de hardware del host
 ├── services/                 # Imágenes de servicios interactivos
 ├── caddy/                    # Proxy de entrada
-└── docs/                     # ROADMAP, PLAN, CONTRACTS, CONVENTIONS, tasks/ (en curso), archive/
+└── docs/                     # tareas/ (pendiente), PLAN, CONTRACTS, CONVENTIONS, tasks/ (planes), archive/
 ```
 
 ## Lo que NO debes hacer
@@ -242,7 +243,8 @@ ocabra/
 
 ## Flujo de trabajo recomendado
 
-1. Mira `docs/ROADMAP.md` y, si existe, el plan en `docs/tasks/` del tema.
+1. Mira la línea de `docs/tareas/` del tema (`tareas ver <línea>`, `tareas detalle
+   <línea> <n>`), apunta ahí lo que hagas y cambia el estado al acabar.
 2. Consulta `docs/CONTRACTS.md` para las interfaces que consumes o produces.
 3. Implementa siguiendo `docs/CONVENTIONS.md`, en un worktree propio.
 4. Escribe tests y pasa `ruff check` y los tests de backend y frontend.

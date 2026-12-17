@@ -2,7 +2,7 @@
 
 **Fecha:** 2026-11-15
 **Estado:** 🟡 en curso — ronda 1
-**Relacionado:** [`federation-plan.md`](federation-plan.md),
+**Relacionado:** [`federation-plan.md`](../archive/federation-plan.md),
 [`federation-modernizacion-plan.md`](federation-modernizacion-plan.md)
 
 ---

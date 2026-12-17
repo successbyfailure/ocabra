@@ -16,11 +16,11 @@ producción: RTX 3060 (12 GB) + RTX 3090 (24 GB).
 
 ## Documentación
 
-- `docs/ROADMAP.md` — backlog y orden de ejecución (**fuente de verdad del trabajo pendiente**).
-- `docs/PLAN.md` — arquitectura y fases (histórico en parte).
+- `docs/tareas/` — trabajo pendiente por líneas (**fuente de verdad**); se edita con `python3 .fulcrum/bin/tareas` y se valida con `tareas comprueba`. `docs/ROADMAP.md` es solo su índice; la historia, en `docs/archive/ROADMAP-hasta-2026-12.md`.
+- `docs/PLAN.md` — arquitectura y estado.
 - `docs/CONTRACTS.md` — interfaces entre módulos; si cambias uno, actualízalo.
 - `docs/CONVENTIONS.md` — estilo y naming.
-- `docs/tasks/` — planes en curso; `docs/archive/` — planes ya entregados (solo consulta).
+- `docs/tasks/` — documentos de los planes en curso (las tareas los citan con `ref:`); `docs/archive/` — planes ya entregados (solo consulta).
 - `/docs`, `/docs/changelog`, `/docs/models` — documentación que sirve el propio servidor.
 
 ## Reglas de trabajo
