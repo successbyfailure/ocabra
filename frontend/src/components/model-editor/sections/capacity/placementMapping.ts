@@ -172,10 +172,14 @@ export function writePresetPlacement(form: RuntimePresetCreate, next: Placement,
   // with them while the user edits the rest of the rung.
   const moeCacheMib = nCpuMoe ? form.placement?.moeCacheMib ?? null : null
   const mmap = nCpuMoe ? form.placement?.mmap ?? null : null
+  // The micro-batch the automatic setup chose stays while weights are in RAM.
+  const inRam = nCpuMoe != null || (gpuLayers != null && gpuLayers < 999)
+  const ubatchSize = inRam ? form.placement?.ubatchSize ?? null : null
   const placement: PresetPlacement = {
     splitPolicy, splitMode, tensorSplit, gpuLayers, nCpuMoe,
     ...(moeCacheMib != null ? { moeCacheMib } : {}),
     ...(mmap != null ? { mmap } : {}),
+    ...(ubatchSize != null ? { ubatchSize } : {}),
   }
   const empty = Object.values(placement).every((v) => v == null)
   return { ...form, placementPolicy, preferredGpus, placement: empty ? null : placement }

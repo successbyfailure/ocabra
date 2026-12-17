@@ -16,6 +16,28 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.211.0 — 2026-12-17
+
+- **llama.cpp genera más rápido en máquinas donde oCabra no tiene todos los
+  núcleos.** llama.cpp arrancaba tantos hilos como núcleos físicos tiene la
+  máquina, aunque el contenedor solo pueda usar una parte; los hilos sobrantes
+  se estorbaban. Ahora, salvo que el modelo fije `threads`, usa los núcleos
+  que de verdad tiene disponibles. Se nota sobre todo con modelos que dejan
+  pesos en RAM: Mistral Small 4 pasó de 16–18 a 28–30 tokens/s.
+- **La configuración automática lee la entrada mucho más deprisa cuando deja
+  pesos en RAM.** Con parte del modelo en RAM, el tiempo hasta el primer token
+  con entradas largas dependía del tamaño de micro-lote, que por defecto es
+  pequeño: 23k tokens se leían a 150 tokens/s. Los peldaños con pesos en RAM
+  usan ahora micro-lotes de 2048 (884 tokens/s en el mismo caso) siempre que
+  eso no recorte demasiado el contexto ni mande más capas a la RAM. Solo
+  afecta a los modelos que no fijan su propio `ubatch_size`, al volver a
+  configurarlos.
+- **Menos cargas rechazadas justo después de configurar un modelo.** La
+  configuración automática apuraba la memoria de cada GPU hasta el último MB
+  y contaba como libre la que reservaban otros modelos aunque no la usaran;
+  al cargar, el modelo podía no caber (409 `insufficient_vram`). Ahora deja
+  un pequeño margen y cuenta lo que esos modelos usan de verdad.
+
 ## 0.210.5 — 2026-12-17
 
 - **Los modelos configurados con la configuración automática ya no se

@@ -220,7 +220,8 @@ async def test_presupuesto_cuenta_como_el_planificador_con_todo_ocabra_fuera():
     )
     (b,) = await au.gpu_budgets(mm, [0])
     assert asked == [{"emb": 11, "rr": 12}]
-    assert b.budget_mb == 4361  # en 6 GB el margen pesa más que el umbral
+    # en 6 GB el margen pesa más que el umbral; y el margen del plan
+    assert b.budget_mb == 4361 - au.PLAN_MARGIN_MB
 
 
 @pytest.mark.asyncio
@@ -238,7 +239,7 @@ async def test_presupuesto_aplica_el_umbral_en_tarjetas_grandes(monkeypatch):
 
     gm = SimpleNamespace(get_all_states=lambda: _aw([gpu]), get_free_vram_if_released=released)
     (b,) = await au.gpu_budgets(SimpleNamespace(_gpu_manager=gm, _states={}), [1])
-    assert b.budget_mb == 23500 - ((24576 - 512) - int(24576 * 0.96))
+    assert b.budget_mb == 23500 - ((24576 - 512) - int(24576 * 0.96)) - au.PLAN_MARGIN_MB
 
 
 async def _aw(value):
@@ -453,6 +454,56 @@ def test_con_expertos_en_ram_reparte_las_capas_por_lo_que_ocupan():
     assert n <= 16, rung.placement
     assert rung.placement["tensor_split"] != [22500.0, 11000.0]
     assert min(rung.vram_by_gpu.values()) > 0.8 * 11000
+
+
+class _UbatchBackend(_Backend):
+    """Como _Backend, con el búfer de cómputo proporcional al micro-lote."""
+
+    async def project_memory(self, model_id, gpus, extra):
+        sec = extra.get("llama_cpp", {})
+        ub = int(sec.get("ubatch_size") or 128)
+        out = await super().project_memory(model_id, gpus, extra)
+        extra_mb = int(self.c * (ub / 512 - 1)) if ub > 512 else 0
+        out["vram_by_gpu"] = {g: mb + extra_mb for g, mb in out["vram_by_gpu"].items()}
+        return out
+
+
+def _plan_with(llama, budgets, backend, gpus):
+    state = SimpleNamespace(
+        backend_model_id="m", extra_config={"llama_cpp": {"model_path": "/m.gguf", **llama}}
+    )
+    arch = SimpleNamespace(layers=30, expert_mb_by_layer=(), context_length=262144)
+    blist = [au.GpuBudget(i, n, b, b) for i, n, b in budgets if i in gpus]
+    with (
+        patch.object(au, "gpu_budgets", return_value=sorted(blist, key=lambda x: -x.budget_mb)),
+        patch("ocabra.core.vram_planner.arch_from_gguf", return_value=arch),
+        _with_ram(64000),
+    ):
+        import asyncio
+
+        return asyncio.get_event_loop().run_until_complete(
+            au.plan_setup(None, backend, state, gpus=gpus, allow_cpu=True)
+        )
+
+
+def test_con_pesos_en_ram_usa_microlotes_grandes_si_el_contexto_aguanta():
+    """Mistral Small 4 (2026-12-17): ubatch 2048 leyó 23k de entrada a 884 t/s
+    frente a 150 con el de serie; cuesta búfer de cómputo, es decir contexto."""
+    backend = _UbatchBackend(weights=8000, kv_per_1k=10, compute=100)
+    (rung,) = _plan_with({}, [(0, "GTX 1660", 4500)], backend, [0]).rungs
+    assert rung.placement["ubatch_size"] == au.OFFLOAD_UBATCH
+    assert rung.context >= au.TARGET_CONTEXT
+
+
+def test_respeta_el_microlote_del_modelo_y_no_lo_usa_si_cuesta_demasiado_contexto():
+    backend = _UbatchBackend(weights=8000, kv_per_1k=10, compute=300)
+    (rung,) = _plan_with({"ubatch_size": 512}, [(0, "GTX 1660", 4500)], backend, [0]).rungs
+    assert "ubatch_size" not in rung.placement
+    # Un búfer enorme mandaría muchas más capas a la RAM: sin él.
+    costly = _UbatchBackend(weights=8000, kv_per_1k=10, compute=300)
+    costly.c = 1200
+    (rung,) = _plan_with({}, [(0, "GTX 1660", 6000)], costly, [0]).rungs
+    assert "ubatch_size" not in rung.placement
 
 
 def _placement(budgets, backend, gpus, cpu, context, *, slots=1, kv="q8", moe=True):

@@ -22,6 +22,7 @@ from ocabra.backends.base import (
 from ocabra.config import settings
 from ocabra.core import vram_planner as vp
 from ocabra.core.backend_installer import read_backend_metadata
+from ocabra.core.cpu_topology import available_physical_cores
 from ocabra.core.model_manager_helpers import snake_to_camel
 from ocabra.registry.local_scanner import parse_gguf_speculative_type
 
@@ -1132,9 +1133,12 @@ class LlamaCppBackend(BackendInterface):
             "ctx_size": int(
                 self._get_option(extra_config, "ctx_size", settings.llama_cpp_ctx_size)
             ),
+            # Unset: the physical cores this container may use (llama.cpp
+            # would count the whole machine's; see core/cpu_topology).
             "threads": self._to_int_or_none(
                 self._get_option(extra_config, "threads", settings.llama_cpp_threads)
-            ),
+            )
+            or available_physical_cores(),
             "batch_size": int(
                 self._get_option(extra_config, "batch_size", settings.llama_cpp_batch_size)
             ),

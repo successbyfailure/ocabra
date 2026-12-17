@@ -268,6 +268,7 @@ function writeAutoPlacement(form: RuntimePresetCreate, marked: number[], res: Au
       nCpuMoe: pl.n_cpu_moe ?? null,
       moeCacheMib: pl.n_cpu_moe ? pl.moe_cache_mib ?? null : null,
       mmap: pl.n_cpu_moe ? pl.mmap ?? null : null,
+      ubatchSize: pl.ubatch_size ?? null,
       auto: true,
     },
   }

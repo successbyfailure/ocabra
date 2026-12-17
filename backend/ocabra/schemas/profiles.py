@@ -122,6 +122,9 @@ class PresetPlacement(BaseModel):
     # False = read the weights into pinned RAM (--load-mode none) instead of
     # mapping the file: the experts in RAM reach the GPU ~55 % faster.
     mmap: bool | None = None
+    # Micro-batch (--ubatch-size, and --batch-size at least as large): with
+    # weights in RAM a large one reads prompts several times faster.
+    ubatch_size: int | None = Field(default=None, ge=32, le=8192)
     # The layer distribution above was computed by oCabra for the preset's
     # devices, context, slots and KV (editor «Reparto: Automático», and the
     # rungs of «Configurar automáticamente»): the editor recomputes it when any

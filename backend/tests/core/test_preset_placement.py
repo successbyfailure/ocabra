@@ -80,7 +80,7 @@ def test_create_update_and_out_carry_placement():
     out = RuntimePresetOut.model_validate(row).model_dump(mode="json")
     assert out["placement"] == {
         "split_policy": None, "split_mode": None, "tensor_split": None,
-        "gpu_layers": 20, "n_cpu_moe": None, "moe_cache_mib": None, "mmap": None,
+        "gpu_layers": 20, "n_cpu_moe": None, "moe_cache_mib": None, "mmap": None, "ubatch_size": None,
         "auto": None,
     }
     row.placement = None
@@ -623,6 +623,8 @@ async def test_existing_configs_keep_their_exact_launch(case, monkeypatch):
     llama, gpus = _LAUNCH_CASES[case]
     backend = LlamaCppBackend()
     monkeypatch.setattr(backend, "_resolve_server_bin", lambda: "/bin/llama-server")
+    # The default --threads depends on the machine (core/cpu_topology).
+    monkeypatch.setattr("ocabra.backends.llama_cpp_backend.available_physical_cores", lambda: None)
     out = await backend.preview_launch(
         "m", list(gpus), {"llama_cpp": {**llama, "model_path": "/nonexistent/m.gguf"}}
     )
@@ -891,3 +893,22 @@ async def test_on_a_node_without_driver_every_llama_preset_runs_on_cpu(monkeypat
     monkeypatch.setattr(backend_installer, "cuda_driver_available", lambda: False)
     (row,) = await _resolve(monkeypatch, [_cap_preset("normal", gpus=[1], policy="forced")])
     assert row["fits"] is True and row["target_gpus"] == []
+
+
+@pytest.mark.asyncio
+async def test_threads_default_to_the_cores_this_container_may_use(monkeypatch):
+    """asimov (2026-12-17): the api may use 15 of the Threadripper's 24
+    physical cores and llama.cpp started 24 threads; Mistral Small 4 with
+    experts in RAM decoded at 16-18 t/s, 28-30 t/s with 15. An explicit
+    ``threads`` still wins."""
+    from ocabra.backends.llama_cpp_backend import LlamaCppBackend
+
+    backend = LlamaCppBackend()
+    monkeypatch.setattr(backend, "_resolve_server_bin", lambda: "/bin/llama-server")
+    monkeypatch.setattr("ocabra.backends.llama_cpp_backend.available_physical_cores", lambda: 15)
+    extra = {"llama_cpp": {"model_path": "/nonexistent/m.gguf"}}
+    out = await backend.preview_launch("m", [1], extra)
+    assert "--threads 15" in " ".join(out["argv"])
+    extra["llama_cpp"]["threads"] = 8
+    out = await backend.preview_launch("m", [1], extra)
+    assert "--threads 8" in " ".join(out["argv"])

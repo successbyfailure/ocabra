@@ -333,7 +333,7 @@ class GPUManager:
         return usage
 
     async def get_free_vram_if_released(
-        self, gpu_index: int, released: dict[str, int | None]
+        self, gpu_index: int, released: dict[str, int | None], *, measured: bool = False
     ) -> int:
         """What ``get_free_vram`` would return once these models are unloaded.
 
@@ -343,6 +343,12 @@ class GPUManager:
         real footprint, which is how a 3090 holding a single evictable model
         was declared impossible to free. The result is an optimistic bound,
         meant for rejecting plans that cannot work, not for admitting loads.
+
+        ``measured``: a model gives back what its process holds when that is
+        known (its lock otherwise). For sizing a plan that admission must
+        then accept: whisper locks 3500 MB and holds ~390, and the upper bound
+        let the automatic setup fill the 3060 with memory admission never
+        found (Ornith-1.5-122B, 409 «GPU 1 shard», 2026-12-17).
         """
         state = self._states[gpu_index]
         locks = self._locks.get(gpu_index, {})
@@ -355,8 +361,8 @@ class GPUManager:
             # max, not "measured if known": this is an upper bound, and the
             # recorded PID can hold only part of a worker's memory (vLLM
             # allocates in an EngineCore child process).
-            measured = per_pid.get(pid, 0) if pid else 0
-            physical_gain += max(measured, lock_mb)
+            held = per_pid.get(pid, 0) if pid else 0
+            physical_gain += (held or lock_mb) if measured else max(held, lock_mb)
         model_locked = sum(mb for key, mb in locks.items() if not is_reservation(key))
         service_locked = sum(mb for key, mb in locks.items() if is_reservation(key))
         free = (

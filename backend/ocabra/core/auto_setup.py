@@ -57,6 +57,25 @@ PIN_RAM_SHARE = 0.75
 #: «llegar a 250k o el máximo del modelo»).
 MAX_CONTEXT = 262144
 DEFAULT_PARALLEL = 4
+#: Left free on every GPU when planning. What other processes hold moves
+#: between the plan and the load (asimov's desktop, gnome-shell + Xwayland,
+#: varied ~640 MB on the 3060), and a plan sized to the last MB was then
+#: refused at admission: Ornith-1.5-122B, 409 «GPU 1 shard» (2026-12-17).
+PLAN_MARGIN_MB = 384
+#: Micro-batch for rungs with weights in RAM. Prompt processing copies the
+#: weights in RAM to the GPU once per micro-batch, so a large one pays that
+#: copy over more tokens: Mistral Small 4 (15 expert layers in RAM) read a
+#: 23k prompt at 150 t/s with the default and 884 t/s with 2048 (2026-12-17).
+#: The cost is the compute buffer, i.e. context.
+OFFLOAD_UBATCH = 2048
+#: The large micro-batch is kept while the context stays at least
+#: ``OFFLOAD_UBATCH_KEEP_SHARE`` of this (or of what the rung had without it,
+#: when that was already less): Mistral went from 152k to 100k for 5.9x.
+OFFLOAD_UBATCH_KEEP_CONTEXT = 65536
+OFFLOAD_UBATCH_KEEP_SHARE = 0.75
+#: Nor at the cost of decoding: at most this many more layers in RAM, and at
+#: least half the expert cache (the prompt is read once, tokens one by one).
+OFFLOAD_UBATCH_EXTRA_RAM_LAYERS = 2
 
 
 @dataclass
@@ -181,10 +200,14 @@ async def gpu_budgets(model_manager: Any, indices: list[int]) -> list[GpuBudget]
             pid = _gpu_value(proc, "pid")
             if "ollama" in name.lower() and isinstance(pid, int) and pid > 0:
                 released[f"ollama-runner:{pid}"] = pid
-        room = int(await gm.get_free_vram_if_released(index, released))
+        try:
+            room = int(await gm.get_free_vram_if_released(index, released, measured=True))
+        except TypeError:  # a manager without the measured mode
+            room = int(await gm.get_free_vram_if_released(index, released))
         # The buffer is already out of ``room``; the threshold only bites when
         # it reserves more than the buffer.
         room -= max(0, (total - buffer) - int(total * threshold))
+        room -= PLAN_MARGIN_MB
         out.append(
             GpuBudget(
                 index=index,
@@ -239,6 +262,9 @@ class _Projector:
         self.unavailable = False
         #: MiB of MoE experts per layer (GGUF), to size the expert cache.
         self.expert_mb_by_layer: tuple[float, ...] = ()
+        #: The model's config sets its micro-batch: the plan keeps it.
+        section = self._extra.get("llama_cpp") if isinstance(self._extra, dict) else None
+        self.fixed_ubatch = bool(isinstance(section, dict) and section.get("ubatch_size"))
 
     async def __call__(self, gpus: list[int], overrides: dict[str, Any]) -> dict | None:
         extra = copy.deepcopy(self._extra)
@@ -257,6 +283,8 @@ class _Projector:
             "split_mode",
             "moe_cache_mib",
             "mmap",
+            "ubatch_size",
+            "batch_size",
         ):
             if key in overrides and overrides[key] is None:
                 section.pop(key, None)
@@ -559,6 +587,71 @@ async def _offload_on(
     moe: bool,
     base: dict[str, Any],
 ) -> tuple[int, dict[str, Any], dict | None]:
+    """``_split_to_ram``, also with ``OFFLOAD_UBATCH`` when the model does not
+    fix its micro-batch: kept if the context stays above the target and
+    ``OFFLOAD_UBATCH_KEEP_SHARE`` of ``OFFLOAD_UBATCH_KEEP_CONTEXT`` (or of
+    what it was without it)."""
+    plain = await _split_to_ram(
+        project, gpus, budgets, native, target, layers=layers, moe=moe, base=base
+    )
+    if project.fixed_ubatch:
+        return plain
+    big = {**base, "ubatch_size": OFFLOAD_UBATCH, "batch_size": OFFLOAD_UBATCH}
+    ctx, place, proj = await _split_to_ram(
+        project, gpus, budgets, native, target, layers=layers, moe=moe, base=big
+    )
+    keep = min(plain[0], OFFLOAD_UBATCH_KEEP_CONTEXT) * OFFLOAD_UBATCH_KEEP_SHARE
+    plain_place = plain[1]
+    decode_kept = _ram_layers(place, layers) <= (
+        _ram_layers(plain_place, layers) + OFFLOAD_UBATCH_EXTRA_RAM_LAYERS
+    ) and int(place.get("moe_cache_mib") or 0) * 2 >= int(plain_place.get("moe_cache_mib") or 0)
+    if ctx and ctx >= target and ctx >= keep and decode_kept:
+        return ctx, {**place, "ubatch_size": OFFLOAD_UBATCH}, proj
+    return plain
+
+
+def _ram_layers(placement: dict[str, Any], layers: int) -> int:
+    """Layers (dense) or expert layers (MoE) a placement leaves in RAM."""
+    if placement.get("n_cpu_moe"):
+        return int(placement["n_cpu_moe"])
+    gpu_layers = placement.get("gpu_layers")
+    return max(0, layers - int(gpu_layers)) if gpu_layers is not None else 0
+
+
+async def _with_offload_ubatch(
+    project: _Projector,
+    gpus: list[int],
+    over: dict[str, Any],
+    placement: dict[str, Any],
+    proj: dict | None,
+    max_ctx: int,
+    context: int,
+    budgets: dict[int, int],
+    native: int,
+) -> tuple[dict[str, Any], dict | None, int]:
+    """The editor's «Auto» split with ``OFFLOAD_UBATCH`` when it still holds
+    ``context`` (same split, no new search): ``(placement, projection, max)``."""
+    if project.fixed_ubatch:
+        return placement, proj, max_ctx
+    big = {**over, "ubatch_size": OFFLOAD_UBATCH, "batch_size": OFFLOAD_UBATCH}
+    big_proj = await project(gpus, {**big, "ctx_size": context})
+    if not _fits(big_proj, budgets):
+        return placement, proj, max_ctx
+    big_max, _ = await _max_context(project, gpus, big, budgets, native)
+    return {**placement, "ubatch_size": OFFLOAD_UBATCH}, big_proj, big_max
+
+
+async def _split_to_ram(
+    project: _Projector,
+    gpus: list[int],
+    budgets: dict[int, int],
+    native: int,
+    target: int,
+    *,
+    layers: int,
+    moe: bool,
+    base: dict[str, Any],
+) -> tuple[int, dict[str, Any], dict | None]:
     """Fewest layers/experts in RAM for ``target``, then the largest context
     with that split. Only within the RAM the host has free (``offload_limit_mb``)."""
     project.host_limit_mb = project.offload_limit_mb
@@ -851,6 +944,8 @@ async def _plan_setup(
     overrides = {"parallel_slots": DEFAULT_PARALLEL, **_split(all_gpus, budgets, mode)}
     if place.get("tensor_split"):
         overrides["tensor_split"] = place["tensor_split"]
+    if place.get("ubatch_size"):
+        overrides["ubatch_size"] = overrides["batch_size"] = place["ubatch_size"]
     plan.rungs.append(
         Rung(
             key="normal",
@@ -951,6 +1046,7 @@ async def apply_setup(registry: Any, profile: Any, plan: SetupPlan) -> list[str]
                         "n_cpu_moe",
                         "moe_cache_mib",
                         "mmap",
+                        "ubatch_size",
                     }
                 }
                 async with AsyncSessionLocal() as session:
@@ -1105,6 +1201,17 @@ async def plan_placement(
             if in_ram is not None:
                 max_ctx, place, _ = in_ram
                 best = await project(order, {**base, **place, "ctx_size": context})
+                place, best, max_ctx = await _with_offload_ubatch(
+                    project,
+                    order,
+                    {**base, **place},
+                    place,
+                    best,
+                    max_ctx,
+                    context,
+                    budgets,
+                    native,
+                )
                 return _out(True, {**place, **split}, best, max_ctx)
         found, best = await min_offload(
             project, order, budgets, context, base=base, layers=layers, moe=moe
@@ -1115,13 +1222,17 @@ async def plan_placement(
             base = {**base, "tensor_split": best["tensor_split"]}
         over = {**base, **offload_overrides(n_off, layers=layers, moe=moe)}
         max_ctx, _ = await _max_context(project, order, over, budgets, native)
+        placement = (
+            {"gpu_layers": None, "n_cpu_moe": n_off, **split}
+            if moe
+            else {"gpu_layers": max(0, layers - n_off), "n_cpu_moe": None, **split}
+        )
+        if found is not None:
+            placement, best, max_ctx = await _with_offload_ubatch(
+                project, order, over, placement, best, max_ctx, context, budgets, native
+            )
     finally:
         project.host_limit_mb = None
-    placement = (
-        {"gpu_layers": None, "n_cpu_moe": n_off, **split}
-        if moe
-        else {"gpu_layers": max(0, layers - n_off), "n_cpu_moe": None, **split}
-    )
     return _out(found is not None, placement, best, max_ctx)
 
 

@@ -655,6 +655,7 @@ export function toPresetPlacement(raw: unknown): import("@/types").PresetPlaceme
     nCpuMoe: num(raw.n_cpu_moe ?? raw.nCpuMoe),
     moeCacheMib: num(raw.moe_cache_mib ?? raw.moeCacheMib),
     mmap: typeof raw.mmap === "boolean" ? raw.mmap : null,
+    ubatchSize: num(raw.ubatch_size ?? raw.ubatchSize),
     auto: raw.auto === true ? true : null,
   };
 }
@@ -670,6 +671,7 @@ export function fromPresetPlacement(p: import("@/types").PresetPlacement | null)
     n_cpu_moe: p.nCpuMoe ?? null,
     moe_cache_mib: p.nCpuMoe ? p.moeCacheMib ?? null : null,
     mmap: p.nCpuMoe ? p.mmap ?? null : null,
+    ubatch_size: p.ubatchSize ?? null,
     auto: p.auto ? true : null,
   };
 }

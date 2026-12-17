@@ -744,6 +744,8 @@ export interface PresetPlacement {
   moeCacheMib?: number | null;
   /** false = pesos fijados en RAM (sin mmap): los expertos suben más rápido. */
   mmap?: boolean | null;
+  /** Micro-lote (--ubatch-size): con pesos en RAM, uno grande acelera mucho el prefill. */
+  ubatchSize?: number | null;
   /** Reparto calculado por oCabra (editor en «Automático»). */
   auto?: boolean | null;
 }
