@@ -9,8 +9,9 @@ siguiente: 14
 
 - [ ] #7 Esquinas del reparto: coste de expulsar, ping-pong, reintento en otro nodo, respaldo local caro, routers federados, nodos de pago
   - estado: borrador
+  - nota: Mínimo: estrategia prefer con fallback=false y excluir pods con benchmark. Falta reintento en otro peer, coste de evicción, anti ping-pong, routers federados y nodos de pago.
   - ref: docs/tasks/cloud-storage-privacy-plan.md#4. Esquinas
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-17
 - [ ] #8 Túnel: trama BYE al salir un nodo
   - estado: borrador
   - ref: docs/tasks/federation-tunnel-runpod-plan.md#Deuda / pendiente
@@ -29,8 +30,9 @@ siguiente: 14
   - actualizada: 2026-11-16
 - [ ] #12 Precarga en pods de modelos que no sean llama.cpp
   - estado: borrador
+  - nota: Parcial: ya se precargan diffusers y Ollama (core/cloud/preload.py REPLICABLE_BACKENDS). Falta vLLM, whisper, TTS y el resto.
   - ref: docs/tasks/federation-tunnel-runpod-plan.md#Ronda 1, cierre
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-17
 - [x] #13 El heartbeat lista todos los modelos cargados
   - estado: descartada
   - nota: Ya lo filtra federation_rules (Mi servidor, mis reglas)

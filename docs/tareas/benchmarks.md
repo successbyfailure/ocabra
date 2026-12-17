@@ -17,6 +17,6 @@ siguiente: 4
   - actualizada: 2026-12-01
 - [ ] #3 Diagnóstico de fallos en Corrala, Fulcrum y Escriba: comprobar si entregaron runs.jsonl + ocabra_replay.py y cablearlo
   - estado: borrador
-  - nota: Encargado el 26/11 a los tres proyectos; no consta si está entregado
+  - nota: Parcial: oCabra lo consume desde 0.141.0 (benchmarks/diagnosis/jobs.py); Fulcrum entregado (977a039e). Escriba sin ocabra_replay.py en /docker/escriba (último commit 08/11); Corrala sin copia local para comprobar.
   - ref: docs/tasks/benchmark-diagnosis-encargos.md#Contrato común
-  - actualizada: 2026-11-26
+  - actualizada: 2026-12-17

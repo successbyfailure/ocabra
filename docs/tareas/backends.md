@@ -8,7 +8,7 @@ siguiente: 29
 
 - [ ] #11 llama.cpp: la proyección con MTP suma 3,3 GB fijos con 4 slots (real ~450 MB, escala con el contexto) y bloquea MTP en modelos que caben
   - estado: borrador
-  - nota: vram_planner.mtp_draft_overhead_mb por slots; Ornith-35B con draft-mtp proyectó 25,8 GB y la admisión lo rechazó (17/12). Además MTP empeora MoE A3B que caben en VRAM (138 vs 173 t/s).
+  - nota: Sigue: vram_planner.py:194-221 tabla fija {1:321,2:1098,3:834} MB y 549 MB/slot desde 4 slots, sin escalar con el contexto. Ornith-35B con draft-mtp proyectó 25,8 GB y la admisión lo rechazó (17/12).
   - actualizada: 2026-12-17
 - [ ] #12 llama.cpp: la proyección de micro-lote 2048 + caché de expertos sobreestima ~1 GB y el plan acaba en ub1024 (prefill 1310 → 1000 en la 3060)
   - estado: borrador

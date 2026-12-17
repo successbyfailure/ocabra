@@ -8,8 +8,9 @@ siguiente: 25
 ---
 
 - [ ] #9 INF-10 · Valores por defecto contradictorios (vLLM, diffusers)
+  - nota: Parcial (b591cf7a): vLLM y diffusers ya coinciden entre config.py, compose y config-reference. Faltan los defaults propios de diffusers_worker.py (sin efecto práctico), 11 getattr(settings,...,default) y pools fijos (database pool 30, redis 200).
   - ref: docs/REVISION-2026-11-16.md#Infraestructura y calidad
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-17
 - [ ] #10 INF-15 · settings se muta en caliente
   - ref: docs/REVISION-2026-11-16.md#Infraestructura y calidad
   - actualizada: 2026-11-16
@@ -39,8 +40,9 @@ siguiente: 25
   - actualizada: 2026-11-16
 - [ ] #23 Ficheros y directorios a borrar
   - estado: borrador
+  - nota: Parcial: casi todo borrado. Quedan caddy/services/index.html, workers/ raíz (solo __pycache__), backends «a decidir» (sglang, tensorrt_llm, voxtral, tts, chatterbox, vibeasr, bitnet) y se han vuelto a acumular 82 ramas locales y 37 worktrees.
   - ref: docs/REVISION-2026-11-16.md#Ficheros y directorios a borrar
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-17
 - [x] #24 DUP-07 / DUP-10
   - estado: descartada
   - nota: Duplicación intencionada, se deja así
@@ -52,21 +54,25 @@ siguiente: 25
 - nota: REF-01..15 hechas; quedan las de abajo
 
 - [ ] #2 REF-05 paso 4: terminar de trocear model_manager
+  - nota: Ha empeorado: model_manager.py 7.993 líneas (ModelManager 197 métodos) frente a 6.201.
   - ref: docs/REVISION-2026-11-16.md#Parte 3 — Reestructuración
-  - actualizada: 2026-11-19
+  - actualizada: 2026-12-17
 - [ ] #3 REF-16 · Frontend: un único patrón de carga de datos
+  - nota: Mínimo: usePolling existe (90fa29e8) pero solo lo usa Stats; 36 .tsx con setInterval, 12 api.models.list().
   - ref: docs/REVISION-2026-11-16.md#Parte 3 — Reestructuración
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-17
 - [ ] #4 REF-17 · Frontend: tipos generados desde OpenAPI
   - ref: docs/REVISION-2026-11-16.md#Parte 3 — Reestructuración
   - actualizada: 2026-11-16
 - [ ] #5 REF-19 · Otras clases-dios (RealtimeSession, ServiceManager, BackendInstaller…)
   - estado: borrador
+  - nota: Han crecido: RealtimeSession 4.093 líneas/92 métodos, FederationManager 1.250, BackendInstaller 1.182, ServiceManager 1.158, ProfileRegistry 1.065.
   - ref: docs/REVISION-2026-11-16.md#Parte 3 — Reestructuración
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-17
 - [ ] #6 REF-20 · extra_config como cajón de sastre
+  - nota: Parcial: columnas promovidas + promoted_columns_from_extra_config. Falta que los lectores usen las columnas (~32 lecturas de extra_config) y borrar esas claves.
   - ref: docs/REVISION-2026-11-16.md#Parte 3 — Reestructuración
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-17
 - [ ] #7 REF-10: retirar el campo detail mantenido por compatibilidad
   - estado: borrador
   - nota: Cambio visible para clientes: changelog con Acción
@@ -82,17 +88,21 @@ siguiente: 25
 
 - [ ] #12 TST-01 · Organizar tests/ espejando ocabra/
   - estado: borrador
+  - nota: Ha empeorado: 203 test_*.py en la raíz de tests/ y 99 en core/.
   - ref: docs/REVISION-2026-11-16.md#Tests
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-17
 - [ ] #13 TST-02 · Integración con Postgres y Redis efímeros en el núcleo
+  - nota: Parcial: Postgres real con marker requires_db (30 ficheros) y servicio en CI. Falta Redis real (solo _FakeRedis) e integración de auth y scheduler.
   - ref: docs/REVISION-2026-11-16.md#Tests
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-17
 - [ ] #14 TST-03 · Módulos sin test
+  - nota: Parcial: ya tienen test services, estimate, sessions, files, cost_calculator, chat_glue. Faltan logical_models.py, piper_backend.py y tests propios de mageflow/flashvsr/upscaler.
   - ref: docs/REVISION-2026-11-16.md#Tests
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-17
 - [ ] #15 TST-04 · Tests del frontend (13 de 23 páginas sin test)
+  - nota: Parcial: ~10 de 24 páginas sin test (ApiKeys, Batches, Federation, Routers, Services, Sessions, Stats, Training?, TrtllmEngines, Users); e2e borrado.
   - ref: docs/REVISION-2026-11-16.md#Tests
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-17
 - [ ] #16 TST-05 · Test de invariante de la matriz de endpoints
   - ref: docs/REVISION-2026-11-16.md#Tests
   - actualizada: 2026-11-16
