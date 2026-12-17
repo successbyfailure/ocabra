@@ -3,7 +3,7 @@ nombre: backends
 prioridad: P2
 estado: activa
 creada: 2026-12-17
-siguiente: 22
+siguiente: 29
 ---
 
 - [ ] #11 llama.cpp: la proyección con MTP suma 3,3 GB fijos con 4 slots (real ~450 MB, escala con el contexto) y bloquea MTP en modelos que caben
@@ -56,6 +56,29 @@ siguiente: 22
   - nota: Superados por trabajo posterior (ruff limpio, REF-*, OCI)
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#Orden de ejecución
   - actualizada: 2026-11-16
+- [x] #22 Qwen4: borrador MTP nuevo (pesos 07/12) y medir sin MTP / MTP viejo / MTP nuevo
+  - nota: MTP 07/12 con draft_n 2 en producción (fichero renombrado al nombre del repo); 0.212.1. DFlash2 sin medir.
+  - hecho: 2026-12-17
+  - actualizada: 2026-12-17
+- [x] #23 llamacpp_mks: merge de upstream (b13432: caché de expertos, DFlash2 Qwen4, arreglo MUL_MAT_ID) y publicar por OCI
+  - nota: Fork 7ccc9a612 publicado en OCI (llamacpp_mks-20261217-e264b5e1ae), en el hub desde 0.212.1; vuelta atrás: /data/backends/.bak-llamacpp_mks-e9632e1 y etiqueta ocabra/elastic-kv-e9632e19b. Qwen4: tokenizador corregido (= HF), prefill largo ~2x más lento por QSA upstream #33007 (no es el ubatch: 512/1024 igual). qwen3:8b igual; Ornith tg +23 %.
+  - hecho: 2026-12-17
+  - actualizada: 2026-12-17
+- [x] #24 Actualizar modelos: bajar también los ficheros enlazados del mismo repo (mmproj, borrador, LoRA)
+  - nota: 0.212.1 (1081937c): companion_files en la descarga; 7 tests.
+  - hecho: 2026-12-17
+  - actualizada: 2026-12-17
+- [ ] #25 llama.cpp: micro-lote por defecto 128 (llama_cpp_ubatch_size) en todo modelo en VRAM sin ubatch del preset; medir 512/1024 y subir el valor por defecto si compensa
+  - actualizada: 2026-12-17
+- [ ] #26 gemma4:26b corre con MTP (draft-mtp) siendo un MoE que cabe en VRAM: medir sin MTP (en Ornith y Qwen4 el MTP viejo restaba)
+  - estado: borrador
+  - actualizada: 2026-12-17
+- [ ] #27 Qwen4: prefill de prompts largos ~2x más lento desde el merge de upstream (QSA por listas de filas, #33007); reportar upstream o seguir el arreglo
+  - estado: borrador
+  - actualizada: 2026-12-17
+- [ ] #28 Qwen4: medir el borrador DFlash2 de Unsloth (bajado en la carpeta del modelo)
+  - estado: borrador
+  - actualizada: 2026-12-17
 
 ## #1 Strata de punta a punta: descargar, preparar, configurar y servir
 - nota: Hoy solo sirve un modelo preparado a mano (0.212.0: model_name arreglado). Mínimo = tareas 1-4 (usable por API sin exec en el contenedor); completo = 5-9. Medido 17/12: llama mks gana o empata salvo prefill caliente del coder (2393 vs 984) — prioridad baja. Detalle y receta manual en memoria project_strata_vs_llamamks_dec17.
