@@ -57,11 +57,11 @@ siguiente: 29
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#Orden de ejecución
   - actualizada: 2026-11-16
 - [x] #22 Qwen4: borrador MTP nuevo (pesos 07/12) y medir sin MTP / MTP viejo / MTP nuevo
-  - nota: MTP 07/12 con draft_n 2 en producción (fichero renombrado al nombre del repo); 0.212.1. DFlash2 sin medir.
+  - nota: MTP 07/12 con draft_n 2 en producción (fichero renombrado al nombre del repo); 0.212.1. DFlash2 medido (#28): peor.
   - hecho: 2026-12-17
   - actualizada: 2026-12-17
 - [x] #23 llamacpp_mks: merge de upstream (b13432: caché de expertos, DFlash2 Qwen4, arreglo MUL_MAT_ID) y publicar por OCI
-  - nota: Fork 7ccc9a612 publicado en OCI (llamacpp_mks-20261217-e264b5e1ae), en el hub desde 0.212.1; vuelta atrás: /data/backends/.bak-llamacpp_mks-e9632e1 y etiqueta ocabra/elastic-kv-e9632e19b. Qwen4: tokenizador corregido (= HF), prefill largo ~2x más lento por QSA upstream #33007 (no es el ubatch: 512/1024 igual). qwen3:8b igual; Ornith tg +23 %.
+  - nota: Fork 7ccc9a612 publicado en OCI (llamacpp_mks-20261217-e264b5e1ae), en el hub desde 0.212.1; vuelta atrás: /data/backends/.bak-llamacpp_mks-e9632e1 y etiqueta ocabra/elastic-kv-e9632e19b. Qwen4: tokenización y prefill iguales que con el binario viejo (la regresión apuntada fue un error de medida: textos distintos py3.11/3.13). qwen3:8b igual; Ornith tg +23 %.
   - hecho: 2026-12-17
   - actualizada: 2026-12-17
 - [x] #24 Actualizar modelos: bajar también los ficheros enlazados del mismo repo (mmproj, borrador, LoRA)
@@ -73,11 +73,13 @@ siguiente: 29
 - [ ] #26 gemma4:26b corre con MTP (draft-mtp) siendo un MoE que cabe en VRAM: medir sin MTP (en Ornith y Qwen4 el MTP viejo restaba)
   - estado: borrador
   - actualizada: 2026-12-17
-- [ ] #27 Qwen4: prefill de prompts largos ~2x más lento desde el merge de upstream (QSA por listas de filas, #33007); reportar upstream o seguir el arreglo
-  - estado: borrador
+- [x] #27 Qwen4: prefill de prompts largos ~2x más lento desde el merge de upstream (QSA por listas de filas, #33007); reportar upstream o seguir el arreglo
+  - estado: descartada
+  - nota: Error de medida: el medidor generaba textos distintos en el host (py3.13) y en el contenedor (py3.11). Con el mismo texto, 1607-1694 t/s frente a 1567-2106 del binario viejo.
   - actualizada: 2026-12-17
-- [ ] #28 Qwen4: medir el borrador DFlash2 de Unsloth (bajado en la carpeta del modelo)
-  - estado: borrador
+- [x] #28 Qwen4: medir el borrador DFlash2 de Unsloth (bajado en la carpeta del modelo)
+  - nota: 17/12: DFlash2 (Unsloth 09/12) 64-80 t/s, aceptación 26-37 %; MTP 07/12 n2 76-96 t/s, 49-66 %. Se queda el MTP. El GGUF de Unsloth es anterior al arreglo del export de vocabulario (#34791).
+  - hecho: 2026-12-17
   - actualizada: 2026-12-17
 
 ## #1 Strata de punta a punta: descargar, preparar, configurar y servir
