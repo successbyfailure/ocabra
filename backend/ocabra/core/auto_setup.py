@@ -68,6 +68,10 @@ PLAN_MARGIN_MB = 384
 #: 23k prompt at 150 t/s with the default and 884 t/s with 2048 (2026-12-17).
 #: The cost is the compute buffer, i.e. context.
 OFFLOAD_UBATCH = 2048
+#: Tried largest first; the first that passes the rules below is kept. On a
+#: 6 GB card 2048 costs the expert cache, while 512 (4x the default 128)
+#: still fits (gpt-oss-20b on Mapache's GTX 1660, 2026-12-17).
+OFFLOAD_UBATCHES = (OFFLOAD_UBATCH, 1024, 512)
 #: The large micro-batch is kept while the context stays at least
 #: ``OFFLOAD_UBATCH_KEEP_SHARE`` of this (or of what the rung had without it,
 #: when that was already less): Mistral went from 152k to 100k for 5.9x.
@@ -254,6 +258,10 @@ class _Projector:
         #: this (see ``ram_need``) does not fit.
         self.host_limit_mb: int | None = None
         self.offload_limit_mb: int | None = None
+        #: The part of ``offload_limit_mb`` that is ZFS ARC: it makes room for
+        #: weights pinned in RAM, not for weights mapped from the file (see
+        #: host_memory.read_host_memory and ``_ram_fits``).
+        self.arc_mb: int = 0
         #: ``host_mb`` → RAM a load must keep resident (mlock, lookup tables).
         self.ram_need: Any = lambda host_mb: host_mb
         #: Some projection came back but went over ``host_limit_mb``.
@@ -544,7 +552,17 @@ async def moe_in_ram(
     pinned_mb = int(proj.get("host_mb") or 0)
     if project.offload_limit_mb and pinned_mb <= project.offload_limit_mb * PIN_RAM_SHARE:
         placement["mmap"] = False
+    elif not _mapped_fits(project, pinned_mb):
+        return None
     return ctx, placement, proj
+
+
+def _mapped_fits(project: _Projector, host_mb: int) -> bool:
+    """Whether weights mapped from the file (mmap, not pinned) fit in RAM
+    without counting the ZFS ARC, which does not give way to them."""
+    if not project.offload_limit_mb or not host_mb:
+        return True
+    return host_mb <= project.offload_limit_mb - project.arc_mb
 
 
 async def _fit_on(
@@ -587,7 +605,7 @@ async def _offload_on(
     moe: bool,
     base: dict[str, Any],
 ) -> tuple[int, dict[str, Any], dict | None]:
-    """``_split_to_ram``, also with ``OFFLOAD_UBATCH`` when the model does not
+    """``_split_to_ram``, also with ``OFFLOAD_UBATCHES`` (largest first) when the model does not
     fix its micro-batch: kept if the context stays above the target and
     ``OFFLOAD_UBATCH_KEEP_SHARE`` of ``OFFLOAD_UBATCH_KEEP_CONTEXT`` (or of
     what it was without it)."""
@@ -596,17 +614,18 @@ async def _offload_on(
     )
     if project.fixed_ubatch:
         return plain
-    big = {**base, "ubatch_size": OFFLOAD_UBATCH, "batch_size": OFFLOAD_UBATCH}
-    ctx, place, proj = await _split_to_ram(
-        project, gpus, budgets, native, target, layers=layers, moe=moe, base=big
-    )
     keep = min(plain[0], OFFLOAD_UBATCH_KEEP_CONTEXT) * OFFLOAD_UBATCH_KEEP_SHARE
     plain_place = plain[1]
-    decode_kept = _ram_layers(place, layers) <= (
-        _ram_layers(plain_place, layers) + OFFLOAD_UBATCH_EXTRA_RAM_LAYERS
-    ) and int(place.get("moe_cache_mib") or 0) * 2 >= int(plain_place.get("moe_cache_mib") or 0)
-    if ctx and ctx >= target and ctx >= keep and decode_kept:
-        return ctx, {**place, "ubatch_size": OFFLOAD_UBATCH}, proj
+    for ubatch in OFFLOAD_UBATCHES:
+        big = {**base, "ubatch_size": ubatch, "batch_size": ubatch}
+        ctx, place, proj = await _split_to_ram(
+            project, gpus, budgets, native, target, layers=layers, moe=moe, base=big
+        )
+        decode_kept = _ram_layers(place, layers) <= (
+            _ram_layers(plain_place, layers) + OFFLOAD_UBATCH_EXTRA_RAM_LAYERS
+        ) and int(place.get("moe_cache_mib") or 0) * 2 >= int(plain_place.get("moe_cache_mib") or 0)
+        if ctx and ctx >= target and ctx >= keep and decode_kept:
+            return ctx, {**place, "ubatch_size": ubatch}, proj
     return plain
 
 
@@ -633,12 +652,13 @@ async def _with_offload_ubatch(
     ``context`` (same split, no new search): ``(placement, projection, max)``."""
     if project.fixed_ubatch:
         return placement, proj, max_ctx
-    big = {**over, "ubatch_size": OFFLOAD_UBATCH, "batch_size": OFFLOAD_UBATCH}
-    big_proj = await project(gpus, {**big, "ctx_size": context})
-    if not _fits(big_proj, budgets):
-        return placement, proj, max_ctx
-    big_max, _ = await _max_context(project, gpus, big, budgets, native)
-    return {**placement, "ubatch_size": OFFLOAD_UBATCH}, big_proj, big_max
+    for ubatch in OFFLOAD_UBATCHES:
+        big = {**over, "ubatch_size": ubatch, "batch_size": ubatch}
+        big_proj = await project(gpus, {**big, "ctx_size": context})
+        if _fits(big_proj, budgets):
+            big_max, _ = await _max_context(project, gpus, big, budgets, native)
+            return {**placement, "ubatch_size": ubatch}, big_proj, big_max
+    return placement, proj, max_ctx
 
 
 async def _split_to_ram(
@@ -691,6 +711,10 @@ async def _split_to_ram(
         and host_mb <= project.offload_limit_mb * PIN_RAM_SHARE
     ):
         placement["mmap"] = False
+    elif ctx and not _mapped_fits(project, host_mb):
+        # Mapped, it would only fit by counting the ARC: the host would page.
+        project.hit_ram_limit = True
+        return 0, placement, proj
     return ctx, placement, proj
 
 
@@ -752,6 +776,7 @@ async def plan_setup(
     mem = host_memory.read_host_memory() if allow_cpu else None
     ram_limit = max(0, int(mem["available_mb"]) - host_memory.RAM_MARGIN_MB) if mem else None
     project = _Projector(backend, state)
+    project.arc_mb = int((mem or {}).get("arc_mb") or 0)
     from ocabra.core.cuda_probe import cuda_problem
 
     cuda_broken = cuda_problem() if gpus else None
@@ -1146,6 +1171,7 @@ async def plan_placement(
     project.offload_limit_mb = (
         max(0, int(mem["available_mb"]) - host_memory.RAM_MARGIN_MB) if mem else None
     )
+    project.arc_mb = int((mem or {}).get("arc_mb") or 0)
     arch = vp.arch_from_gguf(section.get("model_path")) if section.get("model_path") else None
     layers = int(getattr(arch, "layers", 0) or 0)
     moe = bool(getattr(arch, "expert_mb_by_layer", ()))

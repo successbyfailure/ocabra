@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.211.1 — 2026-12-17
+
+- **Los micro-lotes grandes también llegan a las GPU pequeñas.** En 0.211.0
+  la configuración automática solo probaba micro-lotes de 2048, que en una
+  tarjeta de 6 GB se comían la caché de expertos, así que esas máquinas se
+  quedaban con el de serie (128) y leían la entrada muy despacio. Ahora prueba
+  2048, 1024 y 512, y se queda con el mayor que quepa.
+- **Un modelo con pesos en RAM ya no hace paginar a la máquina en hosts con
+  ZFS.** Desde 0.210.1 la caché ARC de ZFS contaba como memoria libre; pero
+  solo cede ante memoria fijada, no ante pesos leídos del fichero por mmap.
+  Ornith-1.5-122B con 40 GB de expertos mapeados en una máquina con 25 GB
+  libres de verdad paginaba sin parar y generaba a 6 tokens/s en vez de 19.
+  Ahora la configuración automática solo cuenta la ARC para los pesos fijados
+  en RAM, y si no hay sitio deja más del modelo en las GPU.
+
 ## 0.211.0 — 2026-12-17
 
 - **llama.cpp genera más rápido en máquinas donde oCabra no tiene todos los

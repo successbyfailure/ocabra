@@ -503,7 +503,46 @@ def test_respeta_el_microlote_del_modelo_y_no_lo_usa_si_cuesta_demasiado_context
     costly = _UbatchBackend(weights=8000, kv_per_1k=10, compute=300)
     costly.c = 1200
     (rung,) = _plan_with({}, [(0, "GTX 1660", 6000)], costly, [0]).rungs
-    assert "ubatch_size" not in rung.placement
+    # (512 no cuesta nada en este juguete: ese sí vale)
+    assert rung.placement.get("ubatch_size") in (None, 512)
+
+
+def test_si_2048_no_cabe_prueba_microlotes_menores():
+    """En la 1660 de Mapache 2048 se comía la caché de expertos; 512 (4x el
+    de serie) sí cabía (2026-12-17)."""
+
+    class _Steep(_UbatchBackend):
+        async def project_memory(self, model_id, gpus, extra):
+            sec = extra.get("llama_cpp", {})
+            ub = int(sec.get("ubatch_size") or 128)
+            out = await _Backend.project_memory(self, model_id, gpus, extra)
+            extra_mb = {2048: 3000, 1024: 1500}.get(ub, 0)
+            out["vram_by_gpu"] = {g: mb + extra_mb for g, mb in out["vram_by_gpu"].items()}
+            return out
+
+    backend = _Steep(weights=8000, kv_per_1k=10, compute=100)
+    (rung,) = _plan_with({}, [(0, "GTX 1660", 4500)], backend, [0]).rungs
+    assert rung.placement["ubatch_size"] == 512
+
+
+def test_pesos_mapeados_no_cuentan_la_arc_de_zfs():
+    """Ornith-1.5-122B en asimov (2026-12-17): 40 GB de expertos mapeados con
+    25 GB libres + 21 GB de ARC; la máquina paginó y generaba a 6 t/s. La ARC
+    cede ante memoria fijada, no ante páginas mapeadas: sin contarla, todo en
+    RAM por mmap no cabe y queda el reparto parcial fijado."""
+    backend = _Backend(weights=15000, kv_per_1k=20, compute=500, expert=450)
+
+    def plan(arc):
+        with patch(
+            "ocabra.core.host_memory.read_host_memory",
+            return_value={"total_mb": 64000, "available_mb": 16000, "arc_mb": arc},
+        ):
+            return _plan([(0, "RTX", 9000)], backend, [0], True)
+
+    (rung,) = plan(0).rungs
+    assert rung.placement["n_cpu_moe"] == 30 and "mmap" not in rung.placement
+    (rung,) = plan(9000).rungs
+    assert rung.placement["n_cpu_moe"] < 30 and rung.placement["mmap"] is False
 
 
 def _placement(budgets, backend, gpus, cpu, context, *, slots=1, kv="q8", moe=True):

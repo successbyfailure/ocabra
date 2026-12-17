@@ -70,10 +70,16 @@ def zfs_arc_reclaimable_mb() -> int:
 
 
 def read_host_memory() -> dict[str, int] | None:
-    """``{"total_mb", "available_mb"}`` for this host (or container), or None.
+    """``{"total_mb", "available_mb", "arc_mb"}`` for this host (or container), or None.
 
     ``available_mb`` adds the reclaimable ZFS ARC to ``MemAvailable`` (see
-    ``zfs_arc_reclaimable_mb``), unless a container memory limit applies.
+    ``zfs_arc_reclaimable_mb``), unless a container memory limit applies;
+    ``arc_mb`` is how much of it is ARC. The ARC gives way to memory that is
+    allocated (weights pinned in RAM), not to pages mapped from a file: those
+    compete with it and lose. Ornith-1.5-122B with 40 GB of experts mapped
+    (mmap) on asimov, 25 GB free plus 21 GB of ARC: the host swapped, read the
+    experts from disk again and again, and decoded at 6 t/s instead of 19
+    (2026-12-17).
     """
     values: dict[str, int] = {}
     try:
@@ -86,14 +92,15 @@ def read_host_memory() -> dict[str, int] | None:
         return None
     if "MemTotal" not in values or "MemAvailable" not in values:
         return None
-    total, available = values["MemTotal"], values["MemAvailable"]
-    available = min(total, available + zfs_arc_reclaimable_mb())
+    total, plain = values["MemTotal"], values["MemAvailable"]
+    available = min(total, plain + zfs_arc_reclaimable_mb())
     limit = _cgroup_limit_mb()
     if limit is not None and limit < total:
         used = _cgroup_used_mb() or 0
         total = limit
         available = max(0, min(available, limit - used))
-    return {"total_mb": total, "available_mb": available}
+        plain = min(plain, available)
+    return {"total_mb": total, "available_mb": available, "arc_mb": max(0, available - plain)}
 
 
 def file_mb(path: str | os.PathLike[str] | None) -> int:
