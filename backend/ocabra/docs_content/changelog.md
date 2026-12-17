@@ -16,6 +16,19 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.210.5 — 2026-12-17
+
+- **Los modelos configurados con la configuración automática ya no se
+  rechazan enteros con 400.** La configuración automática dimensiona el
+  contexto con la proyección de llama.cpp, pero la tabla de capacidad lo
+  volvía a comprobar con una fórmula propia que sobrestima la caché KV en
+  modelos con ventana deslizante (gpt-oss) y no cuenta la caché de expertos
+  MoE. Si la fórmula daba menos contexto, el preset quedaba como «no cabe» y
+  **toda** petición al modelo devolvía 400 «profile has no enabled runtime
+  preset that fits», incluso un «hola» (gpt-oss-20b y gemma-4-26B en una GTX
+  1660). Ahora esos presets conservan su contexto; si de verdad no cupieran,
+  lo detectaría la carga.
+
 ## 0.210.4 — 2026-12-17
 
 - **Los modelos repartidos entre dos GPU con expertos en RAM ya cargan.** Al

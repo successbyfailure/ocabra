@@ -219,6 +219,41 @@ async def test_empirically_validated_fixed_pool_overrides_conservative_estimate(
 
 
 @pytest.mark.asyncio
+async def test_auto_setup_preset_keeps_its_fixed_context(monkeypatch) -> None:
+    """gpt-oss-20b on Mapache's 1660 (2026-12-17): llama-fit-params planned
+    131k; this table's formula said 90k, marked it «does not fit» and every
+    request got 400. A preset from the automatic setup keeps its context; a
+    hand-made one with the same numbers still does not fit."""
+    arch = ModelArch(32, 8, 128, 128, context_length=262_144)
+    monkeypatch.setattr(
+        "ocabra.core.runtime_preset_capacity.resolve_arch_and_weights",
+        AsyncMock(return_value=ArchResolution(arch, 20_000, "")),
+    )
+    state = SimpleNamespace(
+        backend_type="llamacpp_mks", preferred_gpu=1, extra_config={"llama_cpp": {}}
+    )
+
+    async def _row(placement):
+        preset = _preset("normal", mode="fixed", tokens=262_144, placement="forced", gpus=[1])
+        preset.placement = placement
+        profile = SimpleNamespace(
+            base_model_id="llamacpp_mks/m",
+            load_overrides=None,
+            runtime_policy=None,
+            runtime_presets=[preset],
+        )
+        rows = await resolve_profile_runtime_capacities(
+            profile, state, [SimpleNamespace(index=1, total_vram_mb=24_576)]
+        )
+        return rows[0]
+
+    hand = await _row({"n_cpu_moe": 20})
+    assert hand["fits"] is False and hand["effective_context"] < 262_144
+    auto = await _row({"n_cpu_moe": 20, "auto": True})
+    assert auto["fits"] is True and auto["effective_context"] == 262_144
+
+
+@pytest.mark.asyncio
 async def test_non_ollama_backend_does_not_fake_explicit_multi_gpu_capacity(
     monkeypatch,
 ) -> None:

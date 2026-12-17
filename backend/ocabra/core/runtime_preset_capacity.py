@@ -469,6 +469,38 @@ def _apply_validated_context_override(
     return validated, max(hardware_max, validated), []
 
 
+def _apply_auto_setup_context(
+    ctx: _PlanContext,
+    preset: Any,
+    *,
+    effective: int,
+    hardware_max: int,
+    warnings: list[str],
+) -> tuple[int, int, list[str]]:
+    """Trust the fixed context of a llama.cpp preset the automatic setup sized.
+
+    ``placement.auto`` marks a preset planned with ``llama-fit-params``, the
+    same projection admission checks at load. This table's own formula
+    overestimates KV with sliding-window attention and ignores the MoE expert
+    cache: gpt-oss-20b on Mapache's 1660 (131k planned, 90k by the formula)
+    and gemma-4-26B came out «does not fit», and every request got 400 «no
+    enabled runtime preset that fits» (2026-12-17). A real misfit still stops
+    at admission, which uses the projection.
+    """
+    if (
+        not is_llama_cpp_family(ctx.backend)
+        or preset.context_mode != "fixed"
+        or not preset.context_tokens
+        or not preset_placement(preset).get("auto")
+    ):
+        return effective, hardware_max, warnings
+    requested = int(preset.context_tokens)
+    if effective >= requested:
+        return effective, hardware_max, warnings
+    kept = [w for w in warnings if "no cabe" not in w and "aproximada" not in w]
+    return requested, max(hardware_max, requested), kept
+
+
 def resolve_effective_parallelism(state: Any, requested: int) -> tuple[int, str | None]:
     """Apply a model/runtime parallelism cap before sizing KV memory.
 
@@ -638,6 +670,9 @@ def _clamp_effective(
         effective=effective,
         hardware_max=hardware_max,
         warnings=warnings,
+    )
+    effective, hardware_max, warnings = _apply_auto_setup_context(
+        ctx, preset, effective=effective, hardware_max=hardware_max, warnings=warnings
     )
     if ctx.unified_pool and ctx.model_max is not None and effective > ctx.model_max:
         if preset.context_mode != "max":
