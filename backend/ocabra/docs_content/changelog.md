@@ -21,15 +21,10 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 - **Qwen4-35B-A3B genera un 25-30 % más rápido.** Usa ya la cabeza MTP que
   Qwen publicó el 07/12 (la anterior aceptaba muchos menos tokens y en este
   hardware restaba velocidad en vez de sumarla), con dos tokens de borrador:
-  de 64-76 a 78-100 tokens/s generando.
-- **Qwen4-35B-A3B tokeniza bien los prompts.** El llama.cpp anterior partía
-  el texto con un pre-tokenizador que no coincidía con el de Qwen: daba un
-  7 % menos de tokens que el tokenizador oficial, así que el modelo veía una
-  segmentación distinta de la de su entrenamiento. Ahora coincide. Lo notarás
-  en `usage.prompt_tokens`, que sube en esa proporción para el mismo texto.
-  A cambio, con el llama.cpp nuevo el prefill de prompts muy largos de Qwen4
-  es más lento (unos 1.000 tokens/s a 20k frente a ~2.000 antes); los
-  prompts cortos van igual.
+  de 64-76 a 78-100 tokens/s generando. El prefill y el recuento de tokens
+  no cambian. (Una versión anterior de esta nota decía que Qwen4 tokenizaba
+  distinto y que el prefill largo iba más lento: era un error de medida,
+  comparaba dos textos diferentes.)
 - **llama.cpp actualizado** (upstream del 17/12). Los modelos MoE con los
   expertos en RAM generan más rápido (Ornith-1.5-35B en una RTX 3060: +23 %).
 - **«Actualizar modelo» baja también los ficheros que acompañan al GGUF**
