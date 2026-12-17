@@ -250,7 +250,14 @@ class _Projector:
         section.pop("disabled_gpus", None)
         section.pop("main_gpu", None)
         section.update({k: v for k, v in overrides.items() if v is not None})
-        for key in ("n_cpu_moe", "tensor_split", "gpu_layers", "split_mode", "moe_cache_mib", "mmap"):
+        for key in (
+            "n_cpu_moe",
+            "tensor_split",
+            "gpu_layers",
+            "split_mode",
+            "moe_cache_mib",
+            "mmap",
+        ):
             if key in overrides and overrides[key] is None:
                 section.pop(key, None)
         extra["llama_cpp"] = section
@@ -396,18 +403,30 @@ async def min_offload(
     ``(None, None)`` when not even everything in RAM fits.
     """
 
+    # Searched on the GPU side alone: each layer moved to RAM frees VRAM but
+    # takes RAM, so with a RAM limit «everything in RAM» is no longer the
+    # split that surely fits. Mistral Small 4 (48 GB) on 3060+3090 with 37 GB
+    # of RAM free: all experts in RAM needed 48 GB of it, the search gave up
+    # there and the plan said it did not fit, while ~15 GB in RAM did
+    # (2026-12-17). The fewest layers in RAM that fit the GPUs is also the
+    # split that needs the least RAM: if that one is over, none fits.
     async def _try(n: int) -> dict | None:
         proj = await project(
             gpus, {**base, **offload_overrides(n, layers=layers, moe=moe), "ctx_size": context}
         )
-        return proj if _fits(proj, budgets) else None
+        if proj is None:
+            return None
+        return proj if _fits({**proj, "over_ram": False}, budgets) else None
+
+    def _result(n: int, proj: dict) -> tuple[int | None, dict | None]:
+        return (None, None) if proj.get("over_ram") else (n, proj)
 
     best = await _try(layers)
     if best is None:
         return None, None
     lo, hi = -1, layers  # lo: known not to fit (-1 = untried 0), hi: fits
     if (proj := await _try(0)) is not None:
-        return 0, proj
+        return _result(0, proj)
     lo = 0
     while hi - lo > 1:
         mid = (lo + hi) // 2
@@ -416,7 +435,7 @@ async def min_offload(
             hi, best = mid, proj
         else:
             lo = mid
-    return hi, best
+    return _result(hi, best)
 
 
 async def moe_in_ram(
@@ -517,6 +536,15 @@ async def _offload_on(
         if moe
         else {"gpu_layers": max(0, layers - n_off), "n_cpu_moe": None}
     )
+    # Same rule as moe_in_ram: weights in RAM read pinned when it has room.
+    host_mb = int((proj or {}).get("host_mb") or 0)
+    if (
+        ctx
+        and host_mb
+        and project.offload_limit_mb
+        and host_mb <= project.offload_limit_mb * PIN_RAM_SHARE
+    ):
+        placement["mmap"] = False
     return ctx, placement, proj
 
 
@@ -861,7 +889,14 @@ async def apply_setup(registry: Any, profile: Any, plan: SetupPlan) -> list[str]
                     for k, v in rung.placement.items()
                     if v is not None
                     and k
-                    in {"split_mode", "tensor_split", "gpu_layers", "n_cpu_moe", "moe_cache_mib", "mmap"}
+                    in {
+                        "split_mode",
+                        "tensor_split",
+                        "gpu_layers",
+                        "n_cpu_moe",
+                        "moe_cache_mib",
+                        "mmap",
+                    }
                 }
                 async with AsyncSessionLocal() as session:
                     await registry.create_runtime_preset(
@@ -879,7 +914,9 @@ async def apply_setup(registry: Any, profile: Any, plan: SetupPlan) -> list[str]
                             "enabled": True,
                             "is_default": priority == 1,
                             "priority": priority * 10,
-                            "placement": {**placement, "auto": True} if rung.gpus else (placement or None),
+                            "placement": {**placement, "auto": True}
+                            if rung.gpus
+                            else (placement or None),
                         },
                     )
             break

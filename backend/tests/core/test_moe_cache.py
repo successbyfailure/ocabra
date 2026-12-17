@@ -33,19 +33,30 @@ class _Backend:
         per = {g: int(total * s / sum(split)) + self.c for g, s in zip(gpus, split, strict=True)}
         for g, mb in moe_cache_split_mb(sec, list(gpus)).items():
             per[g] += mb
-        return {"vram_by_gpu": per, "estimated_vram_mb": sum(per.values()), "host_mb": int(n * EXPERT_MB)}
+        return {
+            "vram_by_gpu": per,
+            "estimated_vram_mb": sum(per.values()),
+            "host_mb": int(n * EXPERT_MB),
+        }
 
 
 def _arch():
-    return SimpleNamespace(layers=LAYERS, expert_mb_by_layer=(EXPERT_MB,) * LAYERS, context_length=262144)
+    return SimpleNamespace(
+        layers=LAYERS, expert_mb_by_layer=(EXPERT_MB,) * LAYERS, context_length=262144
+    )
 
 
 def _ram(mb):
-    return patch("ocabra.core.host_memory.read_host_memory", return_value={"total_mb": 128000, "available_mb": mb})
+    return patch(
+        "ocabra.core.host_memory.read_host_memory",
+        return_value={"total_mb": 128000, "available_mb": mb},
+    )
 
 
 def _placement(budget, context=32768, ram=64000):
-    state = SimpleNamespace(backend_model_id="m", extra_config={"llama_cpp": {"model_path": "/m.gguf"}})
+    state = SimpleNamespace(
+        backend_model_id="m", extra_config={"llama_cpp": {"model_path": "/m.gguf"}}
+    )
     blist = [au.GpuBudget(0, "GTX 1660", budget, budget)]
     with (
         patch.object(au, "gpu_budgets", return_value=blist),
@@ -53,7 +64,9 @@ def _placement(budget, context=32768, ram=64000):
         _ram(ram),
     ):
         return asyncio.get_event_loop().run_until_complete(
-            au.plan_placement(None, _Backend(), state, gpus=[0], allow_cpu=True, context=context, slots=4, kv="q8")
+            au.plan_placement(
+                None, _Backend(), state, gpus=[0], allow_cpu=True, context=context, slots=4, kv="q8"
+            )
         )
 
 
@@ -67,7 +80,9 @@ def test_split_follows_the_layers():
 
 def test_no_cache_without_experts_in_ram():
     assert moe_cache_split_mb({"moe_cache_mib": 3000}, [0]) == {}
-    assert moe_cache_split_mb({"moe_cache_mib": 3000, "override_tensor": "blk\\.[0-9]+\\.ffn_.*_exps\\.=CPU"}, [0]) == {0: 3000}
+    assert moe_cache_split_mb(
+        {"moe_cache_mib": 3000, "override_tensor": "blk\\.[0-9]+\\.ffn_.*_exps\\.=CPU"}, [0]
+    ) == {0: 3000}
 
 
 def test_a_moe_that_does_not_fit_keeps_all_its_experts_in_ram_with_a_cache():
@@ -75,7 +90,9 @@ def test_a_moe_that_does_not_fit_keeps_all_its_experts_in_ram_with_a_cache():
     pl = out["placement"]
     assert out["fits"] and pl["n_cpu_moe"] == LAYERS
     cache = pl["moe_cache_mib"]
-    assert au.MOE_CACHE_MIN_MB <= cache <= au.MOE_CACHE_SHARE * LAYERS * EXPERT_MB and cache % 256 == 0
+    assert (
+        au.MOE_CACHE_MIN_MB <= cache <= au.MOE_CACHE_SHARE * LAYERS * EXPERT_MB and cache % 256 == 0
+    )
     assert out["vram_by_gpu"][0] <= 9000 and out["max_context"] >= 32768
 
 
@@ -92,11 +109,14 @@ def test_too_little_vram_for_a_cache_still_moves_every_expert():
     assert "moe_cache_mib" not in out["placement"]
 
 
-def test_ram_that_cannot_hold_every_expert_gives_no_plan_as_before():
-    # min_offload starts from «every layer in RAM» and gives up when that does
-    # not fit the RAM, so neither strategy finds a split here (unchanged).
+def test_ram_that_cannot_hold_every_expert_keeps_only_the_rest_in_ram():
+    # Every expert in RAM (13.5 GB) does not fit 10 GB free: the fallback
+    # leaves on the GPU what fits there and only the rest in RAM. It used to
+    # start from «every layer in RAM» and give up (Mistral Small 4, 12-17).
     out = _placement(budget=9000, ram=10000)
-    assert not out["fits"]
+    assert out["fits"] and 0 < out["placement"]["n_cpu_moe"] < LAYERS
+    assert out["host_mb"] <= 10000
+    assert not _placement(budget=2700, ram=10000)["fits"]
 
 
 def test_the_formula_projection_counts_the_cache():
@@ -136,7 +156,14 @@ def test_the_cache_reaches_the_worker_flags(tmp_path):
 
         _stub_settings(s, str(tmp_path))
         asyncio.get_event_loop().run_until_complete(
-            backend.load("demo", [1], port=18097, extra_config={"llama_cpp": {"n_cpu_moe": 40, "moe_cache_mib": 3328, "moe_cache_cpu_share": 0}})
+            backend.load(
+                "demo",
+                [1],
+                port=18097,
+                extra_config={
+                    "llama_cpp": {"n_cpu_moe": 40, "moe_cache_mib": 3328, "moe_cache_cpu_share": 0}
+                },
+            )
         )
     argv = list(create.await_args.args)[2:]
     old = sys.argv

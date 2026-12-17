@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.210.2 — 2026-12-17
+
+- **La configuración automática ya encuentra sitio a los MoE grandes cuando
+  la RAM libre no da para todos sus expertos.** Un modelo que no cabía en las
+  GPU solo se planificaba si cabía con *todas* sus capas de expertos en RAM;
+  si eso pedía más RAM de la libre (Mistral Small 4 de 48 GB con 37 GB
+  libres), respondía «no cabe ni repartido entre GPU y RAM» aunque sí cabía
+  dejando en las GPU todo lo posible y solo el resto en RAM. Ahora prueba ese
+  reparto, y si la RAM da de sobra fija esos pesos en ella (`mmap: false`),
+  que en las medidas va más rápido.
+
 ## 0.210.1 — 2026-12-17
 
 - **Un nodo con la GPU visible pero CUDA roto ya no lo esconde.** Si el

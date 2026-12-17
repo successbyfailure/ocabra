@@ -379,7 +379,9 @@ async def test_auto_configure_usa_todas_las_gpus_y_la_cpu_por_defecto(monkeypatc
 
     monkeypatch.setattr(au, "plan_setup", fake_plan)
     monkeypatch.setattr(au, "apply_setup", fake_apply)
-    gm = SimpleNamespace(get_all_states=lambda: _aw([SimpleNamespace(index=0), SimpleNamespace(index=1)]))
+    gm = SimpleNamespace(
+        get_all_states=lambda: _aw([SimpleNamespace(index=0), SimpleNamespace(index=1)])
+    )
     state = SimpleNamespace(model_id="llamacpp_mks/m", backend_type="llamacpp_mks")
     mm = SimpleNamespace(get_state=lambda mid: _aw(state), _gpu_manager=gm)
     backend = SimpleNamespace(project_memory=lambda *a: None)
@@ -395,6 +397,22 @@ async def test_auto_configure_usa_todas_las_gpus_y_la_cpu_por_defecto(monkeypatc
     llm.category = "embedding"
     assert await au.auto_configure(app_state, "llamacpp_mks/m") == []
     assert applied == []  # sin peldaños para embeddings
+
+
+def test_moe_grande_deja_en_ram_solo_lo_que_no_cabe_en_las_gpus():
+    """Mistral Small 4 (48 GB) en 3060+3090 con 37 GB de RAM libre: todos los
+    expertos en RAM pedían 48 GB de ella y la búsqueda se rendía ahí, aunque
+    con ~15 GB en RAM cabía (2026-12-17)."""
+    backend = _Backend(weights=48000, kv_per_1k=5, compute=500, expert=1500)
+    with _with_ram(37000):
+        plan = _plan(RTX, backend, [0, 1], True)
+    assert plan.rungs, plan.warnings
+    rung = plan.rungs[0]
+    assert 0 < rung.placement["n_cpu_moe"] < 30
+    assert rung.host_mb <= 37000
+    with _with_ram(12000):
+        plan = _plan(RTX, backend, [0, 1], True)
+    assert not plan.rungs and any("RAM libre" in w for w in plan.warnings)
 
 
 def _placement(budgets, backend, gpus, cpu, context, *, slots=1, kv="q8", moe=True):
