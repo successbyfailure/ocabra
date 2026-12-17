@@ -44,13 +44,13 @@ def _ram(mb):
     return patch("ocabra.core.host_memory.read_host_memory", return_value={"total_mb": 128000, "available_mb": mb})
 
 
-def _placement(budget, context=32768):
+def _placement(budget, context=32768, ram=64000):
     state = SimpleNamespace(backend_model_id="m", extra_config={"llama_cpp": {"model_path": "/m.gguf"}})
     blist = [au.GpuBudget(0, "GTX 1660", budget, budget)]
     with (
         patch.object(au, "gpu_budgets", return_value=blist),
         patch("ocabra.core.vram_planner.arch_from_gguf", return_value=_arch()),
-        _ram(64000),
+        _ram(ram),
     ):
         return asyncio.get_event_loop().run_until_complete(
             au.plan_placement(None, _Backend(), state, gpus=[0], allow_cpu=True, context=context, slots=4, kv="q8")
@@ -68,6 +68,35 @@ def test_split_follows_the_layers():
 def test_no_cache_without_experts_in_ram():
     assert moe_cache_split_mb({"moe_cache_mib": 3000}, [0]) == {}
     assert moe_cache_split_mb({"moe_cache_mib": 3000, "override_tensor": "blk\\.[0-9]+\\.ffn_.*_exps\\.=CPU"}, [0]) == {0: 3000}
+
+
+def test_a_moe_that_does_not_fit_keeps_all_its_experts_in_ram_with_a_cache():
+    out = _placement(budget=9000)
+    pl = out["placement"]
+    assert out["fits"] and pl["n_cpu_moe"] == LAYERS
+    cache = pl["moe_cache_mib"]
+    assert au.MOE_CACHE_MIN_MB <= cache <= au.MOE_CACHE_SHARE * LAYERS * EXPERT_MB and cache % 256 == 0
+    assert out["vram_by_gpu"][0] <= 9000 and out["max_context"] >= 32768
+
+
+def test_pinned_when_the_ram_has_room():
+    assert _placement(budget=9000, ram=64000)["placement"]["mmap"] is False
+    # 13.5 GB of experts pinned is too much of 16 GB free: stays mapped.
+    assert "mmap" not in _placement(budget=9000, ram=16000)["placement"]
+
+
+def test_too_little_vram_for_a_cache_still_moves_every_expert():
+    # 15000 - 30*450 = 1500 of non-expert weights + 640 KV + 500: no room left.
+    out = _placement(budget=2700)
+    assert out["fits"] and out["placement"]["n_cpu_moe"] == LAYERS
+    assert "moe_cache_mib" not in out["placement"]
+
+
+def test_ram_that_cannot_hold_every_expert_gives_no_plan_as_before():
+    # min_offload starts from «every layer in RAM» and gives up when that does
+    # not fit the RAM, so neither strategy finds a split here (unchanged).
+    out = _placement(budget=9000, ram=10000)
+    assert not out["fits"]
 
 
 def test_the_formula_projection_counts_the_cache():

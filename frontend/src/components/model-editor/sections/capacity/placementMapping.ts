@@ -171,9 +171,11 @@ export function writePresetPlacement(form: RuntimePresetCreate, next: Placement,
   // The expert cache only means something with experts in RAM; it stays
   // with them while the user edits the rest of the rung.
   const moeCacheMib = nCpuMoe ? form.placement?.moeCacheMib ?? null : null
+  const mmap = nCpuMoe ? form.placement?.mmap ?? null : null
   const placement: PresetPlacement = {
     splitPolicy, splitMode, tensorSplit, gpuLayers, nCpuMoe,
     ...(moeCacheMib != null ? { moeCacheMib } : {}),
+    ...(mmap != null ? { mmap } : {}),
   }
   const empty = Object.values(placement).every((v) => v == null)
   return { ...form, placementPolicy, preferredGpus, placement: empty ? null : placement }

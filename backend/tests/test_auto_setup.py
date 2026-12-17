@@ -83,15 +83,20 @@ def test_no_cabe_sin_cpu_lo_dice():
     assert any("CPU" in w for w in plan.warnings)
 
 
-def test_moe_con_cpu_saca_los_menos_expertos_posibles():
+def test_moe_que_no_cabe_deja_todos_los_expertos_en_ram():
+    """Medido 2026-12-17 (qwen3-coder:30b, 3090): todos los expertos en RAM con
+    caché en GPU van 2,3 veces más rápido que capas fijas con la misma VRAM.
+    Antes este test dependía de la RAM libre de la máquina (leía MemAvailable
+    real) y fallaba cuando había poca."""
     backend = _Backend(weights=15000, kv_per_1k=20, compute=500, expert=450)
-    plan = _plan([(0, "GTX 1660", 4500)], backend, [0], True)
+    with patch(
+        "ocabra.core.host_memory.read_host_memory",
+        return_value={"total_mb": 64000, "available_mb": 32000},
+    ):
+        plan = _plan([(0, "GTX 1660", 4500)], backend, [0], True)
     (rung,) = plan.rungs
-    n = rung.placement["n_cpu_moe"]
-    assert 0 < n <= 30 and rung.context >= 8192 and "RAM" in rung.label
-    # Con un experto menos en RAM ya no llegaría al contexto objetivo.
-    gpu_menos_uno = 15000 - (n - 1) * 450 + 20 * min(262144, au.TARGET_CONTEXT) / 1024 + 500
-    assert gpu_menos_uno > 4500
+    assert rung.placement["n_cpu_moe"] == 30 and rung.context >= au.TARGET_CONTEXT
+    assert "RAM" in rung.label
 
 
 def test_denso_con_cpu_baja_capas():

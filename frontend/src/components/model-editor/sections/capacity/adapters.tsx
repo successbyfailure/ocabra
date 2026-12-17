@@ -267,6 +267,7 @@ function writeAutoPlacement(form: RuntimePresetCreate, marked: number[], res: Au
       gpuLayers: pl.gpu_layers ?? null,
       nCpuMoe: pl.n_cpu_moe ?? null,
       moeCacheMib: pl.n_cpu_moe ? pl.moe_cache_mib ?? null : null,
+      mmap: pl.n_cpu_moe ? pl.mmap ?? null : null,
       auto: true,
     },
   }

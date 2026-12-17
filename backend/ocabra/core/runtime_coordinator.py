@@ -559,6 +559,8 @@ def _apply_preset_placement_options(
     moe_cache = placement.get("moe_cache_mib")
     if moe_cache is not None:
         section["moe_cache_mib"] = int(moe_cache) if n_cpu_moe else None
+    if placement.get("mmap") is not None:
+        section["mmap"] = bool(placement["mmap"])
     selected = list(dict.fromkeys(int(index) for index in preset.gpu_indices))
     if len(selected) > 1:
         split_mode = placement.get("split_mode")

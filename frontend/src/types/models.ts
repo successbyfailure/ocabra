@@ -742,6 +742,8 @@ export interface PresetPlacement {
   nCpuMoe: number | null;
   /** Caché en GPU (MiB) para esos expertos (--moe-cache-mib). */
   moeCacheMib?: number | null;
+  /** false = pesos fijados en RAM (sin mmap): los expertos suben más rápido. */
+  mmap?: boolean | null;
   /** Reparto calculado por oCabra (editor en «Automático»). */
   auto?: boolean | null;
 }

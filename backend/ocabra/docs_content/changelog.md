@@ -16,6 +16,21 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.210.0 — 2026-12-17
+
+- **Los modelos MoE que no caben en la GPU van bastante más rápido.** Al
+  configurarse solos (al descargarlos o con «Configurar automáticamente»),
+  dejaban en la RAM los menos expertos posibles, en capas enteras. Ahora
+  dejan todos los expertos en la RAM, guardan en la GPU una caché con los
+  más usados y, si la RAM da, los fijan en memoria para subirlos más rápido.
+  Medido con qwen3-coder:30b en una RTX 3090: de 22 a 73 t/s generando y de
+  960 a 1.480 t/s de prefill. Los modelos que caben en la GPU no cambian, y
+  los ya configurados tampoco hasta que se vuelvan a configurar.
+
+**Acción:** ninguna.
+
+---
+
 ## 0.209.0 — 2026-12-17
 
 - **Caché en GPU para los expertos MoE que se quedan en RAM.** Un modelo MoE

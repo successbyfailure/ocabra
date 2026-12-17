@@ -41,6 +41,17 @@ GRANULARITY = 4096
 MIN_CONTEXT = 8192
 #: Context a rung with weights in RAM aims for before trading speed for more.
 TARGET_CONTEXT = 32768
+#: A MoE that does not fit the GPU keeps ALL its experts in RAM and gives the
+#: GPU a cache of the most used (--moe-cache-mib) aiming at this share of them.
+#: Measured 2026-12-17, qwen3-coder:30b on one RTX 3090: 30 layers of experts
+#: in RAM 22 t/s; all of them in RAM + 6 GB of cache (37 %) 50 t/s, same
+#: prefill; pinned (no mmap) 73 t/s and prefill +55 %.
+MOE_CACHE_SHARE = 0.35
+#: Below this a cache is not worth the VRAM it takes from the context.
+MOE_CACHE_MIN_MB = 512
+#: Pin the weights in RAM only when they take at most this share of the RAM
+#: free now: pinned memory cannot be reclaimed, and the host runs other things.
+PIN_RAM_SHARE = 0.75
 #: Ceiling of any rung: a model's native context can be 1M, but a 256k window
 #: is what the clients use and what the cards here hold (user, 2026-12-02:
 #: «llegar a 250k o el máximo del modelo»).
@@ -226,6 +237,8 @@ class _Projector:
         self.hit_ram_limit = False
         #: The backend returned no projection at all (no llama-fit-params).
         self.unavailable = False
+        #: MiB of MoE experts per layer (GGUF), to size the expert cache.
+        self.expert_mb_by_layer: tuple[float, ...] = ()
 
     async def __call__(self, gpus: list[int], overrides: dict[str, Any]) -> dict | None:
         extra = copy.deepcopy(self._extra)
@@ -237,7 +250,7 @@ class _Projector:
         section.pop("disabled_gpus", None)
         section.pop("main_gpu", None)
         section.update({k: v for k, v in overrides.items() if v is not None})
-        for key in ("n_cpu_moe", "tensor_split", "gpu_layers", "split_mode", "moe_cache_mib"):
+        for key in ("n_cpu_moe", "tensor_split", "gpu_layers", "split_mode", "moe_cache_mib", "mmap"):
             if key in overrides and overrides[key] is None:
                 section.pop(key, None)
         extra["llama_cpp"] = section
@@ -406,6 +419,39 @@ async def min_offload(
     return hi, best
 
 
+async def moe_in_ram(
+    project: _Projector,
+    gpus: list[int],
+    base: dict[str, Any],
+    budgets: dict[int, int],
+    native: int,
+    target: int,
+    layers: int,
+) -> tuple[int, dict[str, Any], dict | None] | None:
+    """Every expert in RAM and the largest GPU cache (up to
+    ``MOE_CACHE_SHARE`` of them) that still leaves ``target`` context, pinned
+    when the RAM has room. ``(context, placement, projection)``, or None when
+    not even that fits (GPU or RAM): the caller falls back to whole layers."""
+    over = {**base, "gpu_layers": 999, "n_cpu_moe": layers}
+    cache = int(sum(project.expert_mb_by_layer) * MOE_CACHE_SHARE) // 256 * 256
+    while True:
+        candidate = {**over, "moe_cache_mib": cache} if cache >= MOE_CACHE_MIN_MB else over
+        ctx, proj = await _max_context(project, gpus, candidate, budgets, native)
+        if ctx >= target or cache < MOE_CACHE_MIN_MB:
+            break
+        cache = cache // 2 // 256 * 256
+    if ctx < target or proj is None:
+        return None
+    placement: dict[str, Any] = {"gpu_layers": None, "n_cpu_moe": layers}
+    if "moe_cache_mib" in candidate:
+        placement["moe_cache_mib"] = candidate["moe_cache_mib"]
+    # Pinned, the whole CPU side is read into locked RAM (no lookup savings).
+    pinned_mb = int(proj.get("host_mb") or 0)
+    if project.offload_limit_mb and pinned_mb <= project.offload_limit_mb * PIN_RAM_SHARE:
+        placement["mmap"] = False
+    return ctx, placement, proj
+
+
 async def _fit_on(
     project: _Projector,
     gpus: list[int],
@@ -450,6 +496,10 @@ async def _offload_on(
     with that split. Only within the RAM the host has free (``offload_limit_mb``)."""
     project.host_limit_mb = project.offload_limit_mb
     try:
+        if moe and project.expert_mb_by_layer:
+            in_ram = await moe_in_ram(project, gpus, base, budgets, native, target, layers)
+            if in_ram is not None:
+                return in_ram
         found, _ = await min_offload(
             project, gpus, budgets, target, base=base, layers=layers, moe=moe
         )
@@ -573,6 +623,7 @@ async def _plan_setup(
     arch = vp.arch_from_gguf(model_file) if model_file else None
     layers = int(getattr(arch, "layers", 0) or 0)
     moe = bool(getattr(arch, "expert_mb_by_layer", ()))
+    project.expert_mb_by_layer = tuple(getattr(arch, "expert_mb_by_layer", ()) or ())
     native = int(getattr(arch, "context_length", 0) or section.get("ctx_size") or 32768)
     native = max(MIN_CONTEXT, min(native, MAX_CONTEXT) // GRANULARITY * GRANULARITY)
 
@@ -800,7 +851,8 @@ async def apply_setup(registry: Any, profile: Any, plan: SetupPlan) -> list[str]
                     k: v
                     for k, v in rung.placement.items()
                     if v is not None
-                    and k in {"split_mode", "tensor_split", "gpu_layers", "n_cpu_moe", "moe_cache_mib"}
+                    and k
+                    in {"split_mode", "tensor_split", "gpu_layers", "n_cpu_moe", "moe_cache_mib", "mmap"}
                 }
                 async with AsyncSessionLocal() as session:
                     await registry.create_runtime_preset(
@@ -896,6 +948,7 @@ async def plan_placement(
     arch = vp.arch_from_gguf(section.get("model_path")) if section.get("model_path") else None
     layers = int(getattr(arch, "layers", 0) or 0)
     moe = bool(getattr(arch, "expert_mb_by_layer", ()))
+    project.expert_mb_by_layer = tuple(getattr(arch, "expert_mb_by_layer", ()) or ())
     native = int(getattr(arch, "context_length", 0) or section.get("ctx_size") or 32768)
     native = max(MIN_CONTEXT, min(native, MAX_CONTEXT) // GRANULARITY * GRANULARITY)
     base_mode = str(section.get("split_mode") or "")
@@ -941,6 +994,12 @@ async def plan_placement(
         return _out(False, {"gpu_layers": None, "n_cpu_moe": None, **split}, proj, max_ctx)
     project.host_limit_mb = project.offload_limit_mb
     try:
+        if moe and project.expert_mb_by_layer:
+            in_ram = await moe_in_ram(project, order, base, budgets, native, context, layers)
+            if in_ram is not None:
+                max_ctx, place, _ = in_ram
+                best = await project(order, {**base, **place, "ctx_size": context})
+                return _out(True, {**place, **split}, best, max_ctx)
         found, best = await min_offload(
             project, order, budgets, context, base=base, layers=layers, moe=moe
         )

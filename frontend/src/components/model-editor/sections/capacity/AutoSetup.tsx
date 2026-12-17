@@ -18,10 +18,11 @@ export function describeOffload(placement: Record<string, unknown>, gpus: number
   const moe = Number(placement.n_cpu_moe ?? 0)
   const layers = placement.gpu_layers
   const cache = Number(placement.moe_cache_mib ?? 0)
+  const pinned = placement.mmap === false ? " (fijados en RAM)" : ""
   if (moe > 0)
     return cache > 0
-      ? `expertos de ${moe} capas en RAM, con ${fmtMb(cache)} de los más usados en la GPU`
-      : `expertos de ${moe} capas en RAM`
+      ? `expertos de ${moe} capas en RAM${pinned}, con ${fmtMb(cache)} de los más usados en la GPU`
+      : `expertos de ${moe} capas en RAM${pinned}`
   if (gpus.length === 0 || layers === 0) return "todo en CPU (RAM)"
   if (typeof layers === "number" && layers < 999) return `${layers} capas en GPU, el resto en RAM`
   return null

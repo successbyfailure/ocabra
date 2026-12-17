@@ -119,6 +119,9 @@ class PresetPlacement(BaseModel):
     n_cpu_moe: int | None = Field(default=None, ge=0)
     # GPU cache in MiB for those experts (--moe-cache-mib).
     moe_cache_mib: int | None = Field(default=None, ge=0)
+    # False = read the weights into pinned RAM (--load-mode none) instead of
+    # mapping the file: the experts in RAM reach the GPU ~55 % faster.
+    mmap: bool | None = None
     # The layer distribution above was computed by oCabra for the preset's
     # devices, context, slots and KV (editor «Reparto: Automático», and the
     # rungs of «Configurar automáticamente»): the editor recomputes it when any
