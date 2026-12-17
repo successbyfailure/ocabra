@@ -395,6 +395,7 @@ class _LoadPlacement:
 #: the encoder's compute buffers for the first image.
 _VISION_ROOM_MARGIN_MB = 512
 
+
 class ModelManager:
     def __init__(self, worker_pool, gpu_manager=None, gpu_scheduler=None) -> None:
         self._worker_pool = worker_pool
@@ -1846,9 +1847,7 @@ class ModelManager:
         chain_deadline = time.monotonic() + max(0.0, float(settings.eviction_followup_max_chain_s))
         while True:
             if self.is_busy(candidate_id):
-                if not drain or not await self._drain_or_preempt(
-                    requesting_model_id, candidate_id
-                ):
+                if not drain or not await self._drain_or_preempt(requesting_model_id, candidate_id):
                     return None
             if not drain or not await self._followup_grace(
                 requesting_model_id, candidate_id, chain_deadline
@@ -2701,9 +2700,7 @@ class ModelManager:
                 error=str(exc),
             )
 
-    async def _estimate_load_footprint(
-        self, state: "ModelState", backend: Any
-    ) -> tuple[int, bool]:
+    async def _estimate_load_footprint(self, state: "ModelState", backend: Any) -> tuple[int, bool]:
         """Pre-load VRAM estimate (MB) plus whether it is a hand-validated
         measurement. Behaviour-preserving seam of :meth:`_load_model` (REF-05)."""
         model_id = state.model_id
@@ -2734,9 +2731,7 @@ class ModelManager:
             if projected:
                 vram_needed = projected
             runtime_meta = (
-                state.extra_config.get("_runtime")
-                if isinstance(state.extra_config, dict)
-                else None
+                state.extra_config.get("_runtime") if isinstance(state.extra_config, dict) else None
             )
             calibrated_vram = (
                 runtime_meta.get("capacity_vram_mb")
@@ -2826,11 +2821,7 @@ class ModelManager:
         base_allowed_gpus: list[int] | None = None
         base_allow_split = True
         split_rebalance: dict | None = None
-        if (
-            is_llama_cpp_family(state.backend_type)
-            and gpu_managed
-            and not required_gpu_indices
-        ):
+        if is_llama_cpp_family(state.backend_type) and gpu_managed and not required_gpu_indices:
             (
                 always_gpus,
                 base_allowed_gpus,
@@ -2848,7 +2839,20 @@ class ModelManager:
             tensor_split = (
                 llama_config.get("tensor_split") if isinstance(llama_config, dict) else None
             )
-            if isinstance(tensor_split, list) and len(tensor_split) == len(required_gpu_indices):
+            # llama.cpp's own projection per GPU first: shares of the split
+            # are layers, not memory. With MoE experts in RAM the first
+            # layers are light, so «total × ratio» asked 25.8 GB of the 3090
+            # for Mistral Small 4 (23.1 projected), the load-time rebalance
+            # moved layers to the 3060 and the load ran out of memory there
+            # (2026-12-17).
+            required_gpu_vram_mb = self._projected_shares(
+                model_id, required_gpu_indices, vram_needed
+            )
+            if (
+                required_gpu_vram_mb is None
+                and isinstance(tensor_split, list)
+                and len(tensor_split) == len(required_gpu_indices)
+            ):
                 try:
                     ratios = [max(0.0, float(value)) for value in tensor_split]
                     ratio_total = sum(ratios)
@@ -2979,9 +2983,7 @@ class ModelManager:
                     # no-ops on falsy ctx and the load
                     # keeps whatever stale ctx_size was
                     # already in extra_config.
-                    gpu_total = sum(
-                        g.total_vram_mb for g in gpu_states if g.index in gpu_indices
-                    )
+                    gpu_total = sum(g.total_vram_mb for g in gpu_states if g.index in gpu_indices)
                 else:
                     target_gpu = gpu_indices[0] if gpu_indices else state.preferred_gpu
                     if target_gpu is None and gpu_states:
@@ -3035,9 +3037,7 @@ class ModelManager:
         # pick): the scheduler's GPUs are only its accounting.
         backend_gpu_indices = gpu_indices
         monitor_task = (
-            asyncio.create_task(
-                self._monitor_load_vram_progress(model_id, backend_gpu_indices)
-            )
+            asyncio.create_task(self._monitor_load_vram_progress(model_id, backend_gpu_indices))
             if backend_gpu_indices and self._gpu_manager
             else None
         )
@@ -3104,9 +3104,7 @@ class ModelManager:
                 )
         if model_id in self._last_projection and actual_gpu_indices:
             spawn(
-                self._calibrate_after_load(
-                    model_id, worker_info.pid, list(actual_gpu_indices)
-                ),
+                self._calibrate_after_load(model_id, worker_info.pid, list(actual_gpu_indices)),
                 name=f"llama-fit-calibrate:{model_id}",
             )
         state.worker_info = worker_info
@@ -3491,9 +3489,7 @@ class ModelManager:
                     state,
                     model_id,
                     backend_to_unload=(
-                        backend
-                        if "backend_loaded" in locals() and backend_loaded
-                        else None
+                        backend if "backend_loaded" in locals() and backend_loaded else None
                     ),
                     assigned_port=assigned_port if "assigned_port" in locals() else 0,
                     cleanup_log_event="model_load_cleanup_failed",
@@ -3521,9 +3517,7 @@ class ModelManager:
                         state,
                         model_id,
                         backend_to_unload=(
-                            backend
-                            if "backend_loaded" in locals() and backend_loaded
-                            else None
+                            backend if "backend_loaded" in locals() and backend_loaded else None
                         ),
                         assigned_port=assigned_port if "assigned_port" in locals() else 0,
                         cleanup_log_event="model_load_cleanup_failed",
@@ -3541,9 +3535,7 @@ class ModelManager:
                     state,
                     model_id,
                     backend_to_unload=(
-                        backend
-                        if "backend_loaded" in locals() and backend_loaded
-                        else None
+                        backend if "backend_loaded" in locals() and backend_loaded else None
                     ),
                     assigned_port=assigned_port if "assigned_port" in locals() else 0,
                     cleanup_log_event="model_load_cleanup_failed",
@@ -4400,9 +4392,7 @@ class ModelManager:
             raise first_error  # type: ignore[misc]
         for gpu_idx in gpu_indices:
             if gpu_idx not in short:
-                await free_card(
-                    gpu_idx, new_required[gpu_idx], f"GPU {gpu_idx} shard (rebalanced)"
-                )
+                await free_card(gpu_idx, new_required[gpu_idx], f"GPU {gpu_idx} shard (rebalanced)")
         split_rebalance["tensor_split"] = rebalanced_ratios(
             order, ratios, required_gpu_vram_mb, new_required
         )
@@ -6142,6 +6132,22 @@ class ModelManager:
         finally:
             self._regrow_pending.discard(model_id)
 
+    def _projected_shares(
+        self, model_id: str, gpus: list[int], vram_needed: int
+    ) -> dict[int, int] | None:
+        """``vram_needed`` split across ``gpus`` as the last llama.cpp
+        projection for ``model_id`` splits it, or None without one that
+        covers every GPU."""
+        projection = self._last_projection.get(model_id) or {}
+        try:
+            per_gpu = {int(g): int(mb) for g, mb in (projection.get("vram_by_gpu") or {}).items()}
+        except (TypeError, ValueError):
+            return None
+        if not gpus or any(per_gpu.get(int(g), 0) <= 0 for g in gpus):
+            return None
+        total = sum(per_gpu[int(g)] for g in gpus)
+        return {int(g): math.ceil(vram_needed * per_gpu[int(g)] / total) for g in gpus}
+
     async def _project_llama_cpp_vram(self, state: ModelState, backend: Any) -> int:
         """Total VRAM llama.cpp projects for ``state``'s next load, or 0.
 
@@ -6149,6 +6155,9 @@ class ModelManager:
         else every GPU. 0 when the backend cannot project (tool not installed,
         weights missing), so the caller keeps the formula estimate.
         """
+        # A projection left from an earlier load (other preset, failed load)
+        # must not stand in for this one's split across GPUs.
+        self._last_projection.pop(state.model_id, None)
         project = getattr(backend, "project_memory", None)
         if not callable(project):
             return 0

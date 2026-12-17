@@ -1765,6 +1765,52 @@ async def test_strata_uses_validated_asymmetric_per_gpu_reservations() -> None:
 
 
 @pytest.mark.asyncio
+async def test_llama_cpp_shards_follow_the_projection_not_the_tensor_split() -> None:
+    """Mistral Small 4 on 3090+3060 with experts in RAM (2026-12-17): the
+    split's shares are layers, and the light first layers made «total ×
+    ratio» ask 25.8 GB of the 3090 (23.1 projected); the load-time rebalance
+    then put 13.9 GB on the 3060 and the load ran out of memory."""
+    from ocabra.core.model_manager import ModelState
+
+    wp = WorkerPool()
+    backend = _PortRequiredBackend()
+    backend.get_vram_estimate_mb = AsyncMock(return_value=30_000)
+    backend.project_memory = AsyncMock(
+        return_value={"vram_by_gpu": {1: 23_154, 0: 9_078}, "estimated_vram_mb": 32_232}
+    )
+    wp.register_backend("llamacpp_mks", backend)
+    gpu_manager = AsyncMock()
+    gpu_manager.get_all_states = AsyncMock(
+        return_value=[
+            SimpleNamespace(index=0, total_vram_mb=12_288),
+            SimpleNamespace(index=1, total_vram_mb=24_576),
+        ]
+    )
+    mm = ModelManager(wp, gpu_manager=gpu_manager)
+    model_id = "llamacpp_mks/mistral4::abc"
+    with (
+        patch("ocabra.core.model_manager.publish", new=AsyncMock()),
+        patch("ocabra.core.model_manager.set_key", new=AsyncMock()),
+        patch.object(mm, "_record_model_load_stat", new=AsyncMock()),
+        patch.object(mm, "_admit_gpu_load", new=AsyncMock(return_value=[1, 0])) as admit,
+    ):
+        mm._states[model_id] = ModelState(
+            model_id=model_id,
+            display_name="Mistral Small 4",
+            backend_type="llamacpp_mks",
+            load_policy=LoadPolicy.ON_DEMAND,
+            extra_config={
+                "llama_cpp": {"tensor_split": [80.08, 19.92], "n_cpu_moe": 15},
+                "_runtime": {"gpu_indices": [1, 0]},
+            },
+        )
+        mm._load_locks[model_id] = asyncio.Lock()
+        await mm.load(model_id)
+    required = admit.await_args.kwargs["required_gpu_vram_mb"]
+    assert abs(required[1] - 23_154) <= 1 and abs(required[0] - 9_078) <= 1
+
+
+@pytest.mark.asyncio
 async def test_multi_gpu_admission_evicts_for_each_tensor_shard() -> None:
     gpu_manager = AsyncMock()
     gpu_manager.get_free_vram = AsyncMock(

@@ -16,6 +16,16 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.210.4 — 2026-12-17
+
+- **Los modelos repartidos entre dos GPU con expertos en RAM ya cargan.** Al
+  cargar, la memoria que se pedía a cada GPU se calculaba repartiendo el
+  total en proporción al `tensor_split`, que reparte capas y no memoria. Con
+  expertos en RAM eso pedía de más a una GPU, y el reajuste automático pasaba
+  capas a la otra hasta que la carga fallaba por falta de memoria (Mistral
+  Small 4 en 3090 + 3060 respondía 503). Ahora se usa lo que proyecta el
+  propio llama.cpp para cada GPU.
+
 ## 0.210.3 — 2026-12-17
 
 - **Con dos GPU y parte de un MoE en RAM, las dos GPU se llenan.** El
