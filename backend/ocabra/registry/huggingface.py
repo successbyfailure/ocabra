@@ -452,6 +452,7 @@ class HuggingFaceRegistry:
         target_dir: Path,
         progress_callback: Callable[[float, float | None], None],
         artifact: str | None = None,
+        companion_files: list[str] | None = None,
     ) -> Path:
         await asyncio.to_thread(target_dir.mkdir, parents=True, exist_ok=True)
         info = await asyncio.to_thread(
@@ -501,7 +502,10 @@ class HuggingFaceRegistry:
                 or "This Hugging Face repo is not compatible with the current vLLM stack"
             )
         allow_patterns = self._download_allow_patterns(
-            sibling_names, backend_hint, artifact=resolved_artifact
+            sibling_names,
+            backend_hint,
+            artifact=resolved_artifact,
+            companion_files=companion_files,
         )
 
         from tqdm.auto import tqdm as _BaseTqdm
@@ -754,6 +758,7 @@ class HuggingFaceRegistry:
         siblings: list[str],
         backend_hint: str,
         artifact: str | None = None,
+        companion_files: list[str] | None = None,
     ) -> list[str] | None:
         names = [name.lower() for name in siblings]
         if artifact:
@@ -775,6 +780,14 @@ class HuggingFaceRegistry:
                 base = shard_match.group(1)
                 shard_total = shard_match.group(2)
                 patterns.append(f"{base}-*-of-{shard_total}.gguf")
+            # Files the deployment loads next to the weights (mmproj, MTP/draft
+            # head, LoRA). Only exact names the repo still has: one renamed or
+            # removed upstream is left alone instead of failing the download.
+            # Glob metacharacters are escaped so a literal "[" can't widen it.
+            available = set(siblings)
+            for name in companion_files or []:
+                if name in available and name != artifact:
+                    patterns.append(re.sub(r"([*?\[\]])", r"[\1]", name))
             return patterns
 
         if backend_hint == "diffusers" or any("model_index.json" in name for name in names):

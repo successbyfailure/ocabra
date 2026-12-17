@@ -204,6 +204,10 @@ class DownloadJob(BaseModel):
     source: Literal["huggingface", "ollama", "bitnet"]
     model_ref: str
     artifact: str | None = None
+    # Repo-relative files fetched together with ``artifact`` when they exist
+    # upstream: the projector, MTP/draft head or LoRA a llama.cpp deployment
+    # loads from the same folder (set by «Actualizar modelo»).
+    companion_files: list[str] | None = None
     register_config: dict[str, Any] | None = None
     status: Literal["queued", "downloading", "completed", "failed", "cancelled"]
     progress_pct: float

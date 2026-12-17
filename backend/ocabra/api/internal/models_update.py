@@ -10,7 +10,9 @@ checks digests, HuggingFace checks ETags, so unchanged files are skipped.
 
 from __future__ import annotations
 
-from pathlib import Path
+import posixpath
+from pathlib import Path, PurePosixPath
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -32,6 +34,78 @@ class UpdateAllResponse(BaseModel):
 class RefreshMetadataResponse(BaseModel):
     refreshed: list[str]
     skipped: list[dict]
+
+
+def _llama_cpp_option(extra: dict, key: str) -> Any:
+    """Option of the ``llama_cpp`` section, falling back to the top level
+    (same precedence as ``LlamaCppBackend._get_option``)."""
+    section = extra.get("llama_cpp")
+    if isinstance(section, dict) and section.get(key) is not None:
+        return section[key]
+    return extra.get(key)
+
+
+def _linked_file_paths(extra: dict, descriptor: dict) -> list[str]:
+    """Paths of the files a llama.cpp deployment loads besides its weights:
+    projector (mmproj), speculative draft (MTP head or external draft) and
+    LoRA adapters. Read from the artifact descriptor and from extra_config
+    (where the descriptor's paths are materialized, and where LoRA lives)."""
+    out: list[str] = []
+    for label in ("mmproj", "draft"):
+        sub = descriptor.get(label)
+        if isinstance(sub, dict) and sub.get("source") != "ollama" and sub.get("path"):
+            out.append(str(sub["path"]))
+    for key in ("mmproj_model_id", "mmproj_path"):
+        value = _llama_cpp_option(extra, key)
+        if isinstance(value, str):
+            out.append(value)
+    speculative = _llama_cpp_option(extra, "speculative")
+    if isinstance(speculative, dict) and isinstance(speculative.get("draft_model_id"), str):
+        out.append(speculative["draft_model_id"])
+    lora = _llama_cpp_option(extra, "lora")
+    for item in lora if isinstance(lora, list) else [lora]:
+        if isinstance(item, dict):
+            item = item.get("path")
+        if isinstance(item, str):
+            out.append(item)
+    return [p.strip() for p in out if p and p.strip()]
+
+
+def _companion_files(extra: dict, descriptor: dict, artifact: str | None) -> list[str] | None:
+    """Repo-relative names of the linked files that live in the same
+    download folder as the weights, so an update re-pulls them too.
+
+    The folder is the model path minus the artifact's repo-relative parts
+    (``.../<dir>/IQ1_M/x.gguf`` with artifact ``IQ1_M/x.gguf`` → ``.../<dir>``).
+    Only absolute paths inside it count: a canonical model id or a path into
+    another folder belongs to another repo or another registered model, whose
+    own update (if any) refreshes it. Whether the name exists upstream is
+    checked against the repo listing at download time.
+    """
+    if not artifact:
+        return None
+    model_path = str(descriptor.get("path") or "").strip() or _llama_cpp_option(extra, "model_path")
+    if not isinstance(model_path, str) or not posixpath.isabs(model_path):
+        return None
+    artifact_parts = PurePosixPath(artifact).parts
+    model = PurePosixPath(posixpath.normpath(model_path))
+    if model.parts[-len(artifact_parts) :] != artifact_parts:
+        return None
+    root = PurePosixPath(*model.parts[: -len(artifact_parts)])
+    if len(root.parts) < 2:
+        # Weights straight under "/": "the same folder" would be everything.
+        return None
+    names: list[str] = []
+    for raw in _linked_file_paths(extra, descriptor):
+        if not posixpath.isabs(raw):
+            continue
+        path = PurePosixPath(posixpath.normpath(raw))
+        if not path.is_relative_to(root) or path == model:
+            continue
+        name = path.relative_to(root).as_posix()
+        if name not in names and name != artifact:
+            names.append(name)
+    return names or None
 
 
 def _build_update_request(state) -> tuple[DownloadCreateRequest | None, str | None]:
@@ -80,6 +154,11 @@ def _build_update_request(state) -> tuple[DownloadCreateRequest | None, str | No
                 source="bitnet" if backend_type == "bitnet" else "huggingface",
                 model_ref=resolved_repo,
                 artifact=resolved_file,
+                companion_files=(
+                    _companion_files(extra, descriptor, resolved_file)
+                    if is_llama_cpp_family(backend_type)
+                    else None
+                ),
             ), None
 
     # Older repo/tree descriptors were recorded as source=local even though
@@ -87,7 +166,9 @@ def _build_update_request(state) -> tuple[DownloadCreateRequest | None, str | No
     if artifact_kind in {"hf_repo", "ctranslate2"} and "/" in artifact_ref:
         return DownloadCreateRequest(source="huggingface", model_ref=artifact_ref), None
 
-    model_path = extra.get("model_path") if isinstance(extra, dict) else None
+    if not isinstance(extra, dict):
+        extra = {}
+    model_path = extra.get("model_path")
     legacy_artifact = Path(model_path).name if model_path else None
     artifact_name = (
         artifact_file or (Path(artifact_path).name if artifact_path else None) or legacy_artifact
@@ -109,16 +190,14 @@ def _build_update_request(state) -> tuple[DownloadCreateRequest | None, str | No
         )
 
     if is_llama_cpp_family(backend_type):
-        if artifact_repo and artifact_name:
-            return DownloadCreateRequest(
-                source="huggingface", model_ref=artifact_repo, artifact=artifact_name
-            ), None
         if not artifact_name:
             return None, "local-only GGUF (no remote artifact recorded)"
-        return (
-            DownloadCreateRequest(source="huggingface", model_ref=repo_id, artifact=artifact_name),
-            None,
-        )
+        return DownloadCreateRequest(
+            source="huggingface",
+            model_ref=artifact_repo or repo_id,
+            artifact=artifact_name,
+            companion_files=_companion_files(extra, descriptor, artifact_name),
+        ), None
 
     if backend_type == "piper":
         # Piper voices never go through DownloadManager at all — the worker
@@ -188,6 +267,7 @@ async def _enqueue_update(req: DownloadCreateRequest, state) -> DownloadJob:
         source=req.source,
         model_ref=req.model_ref,
         artifact=req.artifact,
+        companion_files=req.companion_files,
         register_config={
             "backend_type": state.backend_type,
             "model_key": model_key,
@@ -337,7 +417,7 @@ async def update_all_models(
             state.model_id,
         ),
     )
-    owners: dict[tuple[str, str, str | None], str] = {}
+    owners: dict[tuple[str, str, str | None], tuple[DownloadCreateRequest, object]] = {}
     for state in states:
         req, reason = _build_update_request(state)
         if req is None:
@@ -346,17 +426,27 @@ async def update_all_models(
         key = (req.source, req.model_ref, req.artifact)
         owner = owners.get(key)
         if owner is not None:
+            # One job per set of weights, but it has to bring every linked
+            # file any of the deployments sharing them loads (one may use the
+            # projector, another the MTP head).
+            owner_req, owner_state = owner
+            if req.companion_files:
+                merged = list(owner_req.companion_files or [])
+                merged += [f for f in req.companion_files if f not in merged]
+                owner_req.companion_files = merged
             skipped.append(
                 {
                     "model_id": state.model_id,
-                    "reason": f"shares update source with '{owner}'",
+                    "reason": f"shares update source with '{owner_state.model_id}'",
                 }
             )
             continue
+        owners[key] = (req, state)
+
+    for req, state in owners.values():
         try:
             job = await _enqueue_update(req, state)
             enqueued.append(job)
-            owners[key] = state.model_id
         except Exception as exc:
             skipped.append({"model_id": state.model_id, "reason": f"enqueue failed: {exc}"})
 

@@ -41,6 +41,8 @@ class DownloadCreateRequest(BaseModel):
     source: Literal["huggingface", "ollama", "bitnet"]
     model_ref: str
     artifact: str | None = None
+    # Extra repo-relative files fetched next to ``artifact`` (see ``DownloadJob``).
+    companion_files: list[str] | None = None
     register_config: dict | None = None
     # Exact-files mode, Hugging Face only (see ``DownloadJob``).
     allow_patterns: list[str] | None = None
@@ -162,6 +164,7 @@ class DownloadManager:
         local_dir: str | None = None,
         revision: str | None = None,
         register: bool = True,
+        companion_files: list[str] | None = None,
     ) -> DownloadJob:
         if source not in {"huggingface", "ollama", "bitnet"}:
             raise ValueError("source must be 'huggingface', 'ollama' or 'bitnet'")
@@ -180,6 +183,7 @@ class DownloadManager:
             source=source,
             model_ref=model_ref,
             artifact=artifact,
+            companion_files=companion_files or None,
             register_config=register_config,
             status="queued",
             progress_pct=0.0,
@@ -329,6 +333,7 @@ class DownloadManager:
                     target_dir=self._hf_download_dir(downloading),
                     progress_callback=_progress,
                     artifact=downloading.artifact,
+                    companion_files=downloading.companion_files,
                 )
             elif downloading.source == "bitnet":
                 if not downloading.artifact:

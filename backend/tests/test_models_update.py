@@ -285,3 +285,224 @@ async def test_update_all_prefers_configured_alias_over_discovered_inventory(mon
             "reason": "shares update source with 'ollama/zzz-friendly-name'",
         }
     ]
+
+
+# ── Ficheros enlazados (mmproj, MTP/borrador, LoRA) ──────────────────────────
+#
+# 17/12: «Actualizar modelo» solo pedía los shards; upstream actualizó el
+# mtp-*.gguf de Qwen4 el 07/12 y la actualización no lo habría bajado.
+
+_QWEN4_DIR = (
+    "/data/models/huggingface/ggml-org--Qwen4-35B-A3B-GGUF--Qwen4-35B-A3B-Q4_K_M-00001-of-00003"
+)
+_QWEN4_ID = "llamacpp_mks/ggml-org/Qwen4-35B-A3B-GGUF::Qwen4-35B-A3B-Q4_K_M-00001-of-00003"
+
+
+def _qwen4_state(extra_config: dict | None = None, draft_path: str | None = None):
+    # Forma real de la fila en producción: descriptor «local» con las tres
+    # rutas, y extra_config materializado como lo ve el ModelState.
+    draft = draft_path or f"{_QWEN4_DIR}/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+    return _state(
+        _QWEN4_ID,
+        "llamacpp_mks",
+        artifact={
+            "ref": "ggml-org/Qwen4-35B-A3B-GGUF::Qwen4-35B-A3B-Q4_K_M-00001-of-00003",
+            "kind": "gguf",
+            "path": f"{_QWEN4_DIR}/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+            "draft": {"path": draft, "source": "local"},
+            "mmproj": {"path": f"{_QWEN4_DIR}/mmproj-Qwen4-35B-A3B-Q8_0.gguf", "source": "local"},
+            "source": "local",
+        },
+        extra_config=extra_config
+        or {
+            "llama_cpp": {
+                "model_path": f"{_QWEN4_DIR}/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+                "mmproj_model_id": f"{_QWEN4_DIR}/mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+                "speculative": {"spec_type": "draft-mtp", "draft_model_id": draft},
+            }
+        },
+    )
+
+
+def test_qwen4_update_brings_mmproj_and_mtp_from_the_same_folder() -> None:
+    req, reason = _build_update_request(_qwen4_state())
+
+    assert reason is None
+    assert req is not None
+    assert req.source == "huggingface"
+    assert req.model_ref == "ggml-org/Qwen4-35B-A3B-GGUF"
+    assert req.artifact == "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"
+    assert req.companion_files == [
+        "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+        "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+    ]
+
+
+def test_draft_outside_the_model_folder_is_not_added() -> None:
+    # Borrador de otro repo (caso real del coder IQ1_M con el MTP de ggml-org).
+    other = "/data/models/huggingface/ggml-org--Qwen3.8-Flash-Next-GGUF/mtp-Qwen3.8-Q4_0.gguf"
+    req, reason = _build_update_request(_qwen4_state(draft_path=other))
+
+    assert reason is None
+    assert req is not None
+    assert req.companion_files == ["mmproj-Qwen4-35B-A3B-Q8_0.gguf"]
+
+
+def test_canonical_ids_and_relative_paths_are_not_companions() -> None:
+    state = _state(
+        "llama_cpp/org/repo",
+        "llama_cpp",
+        artifact={
+            "kind": "gguf",
+            "source": "local",
+            "path": "/data/models/huggingface/org--repo--m/m.gguf",
+        },
+        extra_config={
+            "llama_cpp": {
+                "mmproj_model_id": "llama_cpp/org/other-mmproj",
+                "speculative": {"draft_model_id": "draft.gguf"},
+            }
+        },
+    )
+
+    req, _ = _build_update_request(state)
+
+    assert req is not None
+    assert req.artifact == "m.gguf"
+    assert req.companion_files is None
+
+
+def test_lora_in_the_same_folder_and_subfolder_artifact() -> None:
+    root = "/data/models/huggingface/org--repo--m-00001-of-00002"
+    state = _state(
+        "llamacpp_mks/coder",
+        "llamacpp_mks",
+        artifact={
+            "kind": "gguf",
+            "source": "hf",
+            "repo": "org/repo",
+            "file": "IQ1_M/m-00001-of-00002.gguf",
+            "path": f"{root}/IQ1_M/m-00001-of-00002.gguf",
+        },
+        extra_config={
+            "llama_cpp": {
+                "lora": [
+                    {"path": f"{root}/adapters/pi.gguf", "scale": 0.8},
+                    "/data/models/loras/otro.gguf",
+                ],
+                "mmproj_model_id": f"{root}/IQ1_M/mmproj.gguf",
+            }
+        },
+    )
+
+    req, reason = _build_update_request(state)
+
+    assert reason is None
+    assert req is not None
+    assert req.model_ref == "org/repo"
+    assert req.artifact == "IQ1_M/m-00001-of-00002.gguf"
+    assert req.companion_files == ["IQ1_M/mmproj.gguf", "adapters/pi.gguf"]
+
+
+def test_single_file_without_links_and_other_sources_carry_no_companions() -> None:
+    single = _state(
+        "llama_cpp/org/repo",
+        "llama_cpp",
+        extra_config={"model_path": "/data/models/huggingface/org--repo/model.Q4_K_M.gguf"},
+    )
+    ollama = _state(
+        "llamacpp_mks/gemma4:26b",
+        "llamacpp_mks",
+        artifact={
+            "kind": "gguf",
+            "source": "ollama",
+            "ref": "gemma4:26b",
+            "mmproj": {"source": "ollama", "layer": "projector"},
+        },
+    )
+    bitnet = _state(
+        "bitnet/b",
+        "bitnet",
+        artifact={"kind": "gguf", "source": "hf", "repo": "p/b", "file": "b.gguf"},
+        extra_config={"bitnet": {"model_path": "/data/models/x/b.gguf"}},
+    )
+    explicit = _state(
+        _QWEN4_ID,
+        "llamacpp_mks",
+        extra_config={
+            "update_source": {"source": "huggingface", "model_ref": "o/r", "artifact": "a.gguf"},
+            "llama_cpp": {"mmproj_model_id": f"{_QWEN4_DIR}/mmproj.gguf"},
+        },
+    )
+
+    for state in (single, ollama, bitnet, explicit):
+        req, _ = _build_update_request(state)
+        assert req is not None
+        assert req.companion_files is None, state.model_id
+
+
+@pytest.mark.asyncio
+async def test_update_all_merges_companions_of_deployments_sharing_weights(monkeypatch) -> None:
+    with_mtp = _qwen4_state()
+    only_weights = _state(
+        "llama_cpp/ggml-org/Qwen4-35B-A3B-GGUF::Qwen4-35B-A3B-Q4_K_M-00001-of-00003",
+        "llama_cpp",
+        extra_config={
+            "llama_cpp": {
+                "model_path": f"{_QWEN4_DIR}/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+            }
+        },
+    )
+    model_manager = SimpleNamespace(list_states=AsyncMock(return_value=[only_weights, with_mtp]))
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(model_manager=model_manager))
+    )
+    enqueue = AsyncMock(return_value=DownloadJob.model_construct())
+    monkeypatch.setattr("ocabra.api.internal.models_update._enqueue_update", enqueue)
+
+    response = await update_all_models(request, None)
+
+    enqueue.assert_awaited_once()
+    assert enqueue.await_args.args[0].companion_files == [
+        "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+        "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+    ]
+    assert len(response.skipped) == 1
+
+
+def test_allow_patterns_include_companions_that_exist_upstream() -> None:
+    from ocabra.registry.huggingface import HuggingFaceRegistry
+
+    siblings = [
+        "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+        "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+        "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+        "Qwen4-35B-A3B-Q8_0.gguf",
+        "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+        "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+        "weird[1].gguf",
+    ]
+    patterns = HuggingFaceRegistry()._download_allow_patterns(
+        siblings,
+        "llama_cpp",
+        artifact="Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+        companion_files=[
+            "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+            "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+            "gone-upstream.gguf",
+            "weird[1].gguf",
+        ],
+    )
+
+    import fnmatch
+
+    selected = {s for s in siblings if any(fnmatch.fnmatch(s, p) for p in patterns)}
+    assert selected == {
+        "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+        "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+        "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+        "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+        "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+        "weird[1].gguf",
+    }
+    assert "gone-upstream.gguf" not in patterns
