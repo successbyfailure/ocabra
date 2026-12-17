@@ -283,6 +283,17 @@ async def _startup(app: FastAPI, teardown: _Teardown) -> None:
     os.environ["CUDA_DEVICE_ORDER"] = settings.cuda_device_order or "PCI_BUS_ID"
     ensure_login_name()
     await gpu_manager.start()
+    # NVML can list the GPUs while CUDA compute is broken in this container;
+    # llama.cpp then runs every model on the CPU without saying so.
+    try:
+        from ocabra.core.cuda_probe import cuda_problem
+
+        if await gpu_manager.get_all_states():
+            problem = await asyncio.to_thread(cuda_problem)
+            if problem:
+                logger.error("cuda_unavailable_with_gpus", detail=problem)
+    except Exception:  # noqa: BLE001 - a diagnostic must not stop the startup
+        logger.debug("cuda_probe_failed", exc_info=True)
     gpu_manager.fix_default_gpu_index()
     teardown.push("gpu_manager", gpu_manager.stop)
     gpu_scheduler = GPUScheduler(gpu_manager)

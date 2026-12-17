@@ -50,9 +50,31 @@ export function toGpuState(raw: unknown): GPUState {
 }
 
 
+/** Si CUDA funciona en el nodo (GET /ocabra/gpus/cuda). `message` no es null
+ *  cuando las GPU se ven pero CUDA falla: los modelos corren en la CPU. */
+export interface CudaStatus {
+  ok: boolean | null
+  error: string | null
+  driverCuda: string | null
+  gpusSeen: number
+  message: string | null
+}
+
+export function toCudaStatus(raw: unknown): CudaStatus {
+  const d = isRecord(raw) ? raw : {};
+  return {
+    ok: typeof d.ok === "boolean" ? d.ok : null,
+    error: d.error == null ? null : String(d.error),
+    driverCuda: d.driver_cuda == null ? null : String(d.driver_cuda),
+    gpusSeen: Number(d.gpus_seen ?? 0),
+    message: d.message == null ? null : String(d.message),
+  };
+}
+
 export const gpusApiModule = {
   gpus: {
     list: async () =>
       (await request<unknown[]>("GET", "/ocabra/gpus")).map(toGpuState),
+    cuda: async () => toCudaStatus(await request<unknown>("GET", "/ocabra/gpus/cuda")),
   },
 };

@@ -1,10 +1,11 @@
-import { useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { Header } from "./Header"
 import { Sidebar } from "./Sidebar"
 import { DownloadQueue } from "@/components/downloads/DownloadQueue"
 import { useWebSocket } from "@/hooks/useWebSocket"
 import { useLocation } from "react-router"
-import { ArrowLeft, MonitorSmartphone } from "lucide-react"
+import { AlertTriangle, ArrowLeft, MonitorSmartphone } from "lucide-react"
+import { api } from "@/api/client"
 import { getRemoteNode, leaveRemoteNode, REMOTE_HIDDEN_ROUTES, type RemoteNode } from "@/lib/remoteNode"
 
 interface LayoutProps {
@@ -37,6 +38,29 @@ function RemoteBanner({ remote, connected }: { remote: RemoteNode; connected: bo
       >
         <ArrowLeft size={12} /> Volver a este servidor
       </button>
+    </div>
+  )
+}
+
+/** Las GPU se ven pero CUDA no funciona: todo lo de llama.cpp va a la CPU sin
+ *  avisar (Mapache, 2026-12-17). Se mira una vez al cargar el panel. */
+function CudaBanner() {
+  const [message, setMessage] = useState<string | null>(null)
+  useEffect(() => {
+    let alive = true
+    api.gpus
+      .cuda()
+      .then((status) => alive && setMessage(status.message))
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [])
+  if (!message) return null
+  return (
+    <div role="alert" className="mb-4 flex items-start gap-2 rounded-md border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm text-red-800 dark:text-red-200">
+      <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+      <span>{message}</span>
     </div>
   )
 }
@@ -80,6 +104,7 @@ export function Layout({ children }: LayoutProps) {
 
       <main className="relative z-10 flex-1 overflow-y-auto p-4 lg:p-6">
         {remote && <RemoteBanner remote={remote} connected={connected} />}
+        <CudaBanner />
         <Header
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => setSidebarOpen((isOpen) => !isOpen)}

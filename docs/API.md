@@ -637,6 +637,7 @@ TRELLIS.2, ComfyUI, A1111, ACE-Step y Unsloth Studio. Los propios servicios llam
 | Método | Ruta | Qué hace | Acceso |
 |---|---|---|---|
 | GET | `/ocabra/gpus` | List all GPUs | `user` |
+| GET | `/ocabra/gpus/cuda` | Whether CUDA works on this node (GPUs visible but CUDA broken = models on CPU) | `user` |
 | GET | `/ocabra/gpus/hardware` | GPU hardware details | `user` |
 | GET | `/ocabra/gpus/{index}` | Get GPU state | `user` |
 | GET | `/ocabra/gpus/{index}/stats` | Get GPU historical stats | `user` |

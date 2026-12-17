@@ -35,6 +35,36 @@ async def list_gpus(
 
 
 @router.get(
+    "/gpus/cuda",
+    summary="Whether CUDA works on this node",
+    description=(
+        "``ok`` false while the GPUs are visible means CUDA compute is broken "
+        "here: llama.cpp models load but run on the CPU. ``message`` says what "
+        "to do; null when everything is fine or there is no NVIDIA driver."
+    ),
+)
+async def cuda_status(
+    request: Request,
+    _user: UserContext = Depends(require_role("user")),
+) -> dict:
+    """CUDA state of this node.
+
+    Response: ``ok`` (true / false / null without driver), ``devices``,
+    ``error``, ``driver_cuda`` (newest CUDA the driver supports), ``gpus_seen``
+    (GPUs NVML reports) and ``message`` (the problem and its fix, or null).
+    """
+    import asyncio
+
+    from ocabra.core.cuda_probe import cuda_problem, probe_cuda
+
+    result = dict(await asyncio.to_thread(probe_cuda))
+    states = await request.app.state.gpu_manager.get_all_states()
+    result["gpus_seen"] = len(states)
+    result["message"] = await asyncio.to_thread(cuda_problem) if states else None
+    return result
+
+
+@router.get(
     "/gpus/hardware",
     summary="GPU hardware details",
     description=(

@@ -578,6 +578,13 @@ async def plan_setup(
     mem = host_memory.read_host_memory() if allow_cpu else None
     ram_limit = max(0, int(mem["available_mb"]) - host_memory.RAM_MARGIN_MB) if mem else None
     project = _Projector(backend, state)
+    from ocabra.core.cuda_probe import cuda_problem
+
+    cuda_broken = cuda_problem() if gpus else None
+    if cuda_broken:
+        # Without CUDA llama-fit-params sees no GPU and every projection
+        # "does not fit": plan for what will really run (the CPU), and say why.
+        gpus = []
     plan = await _plan_setup(
         model_manager,
         backend,
@@ -590,6 +597,8 @@ async def plan_setup(
     )
     if project.unavailable and plan.rungs:
         plan.warnings.insert(0, PROJECTION_ESTIMATED)
+    if cuda_broken:
+        plan.warnings.insert(0, cuda_broken)
     warn_ram(plan, mlock=mlock, model_file_mb=model_file_mb, lookup_mb=lookup_mb)
     return plan
 
@@ -927,7 +936,11 @@ async def plan_placement(
     """
     from ocabra.core import host_memory
     from ocabra.core import vram_planner as vp
+    from ocabra.core.cuda_probe import cuda_problem
 
+    cuda_broken = cuda_problem() if gpus else None
+    if cuda_broken:
+        gpus = []  # see plan_setup: plan for the CPU it will really run on
     budgets_list = await gpu_budgets(model_manager, list(gpus))
     budgets = {b.index: b.budget_mb for b in budgets_list}
     project = _Projector(backend, state)
@@ -967,6 +980,7 @@ async def plan_placement(
 
     def _out(fits: bool, placement: dict[str, Any], proj: dict | None, max_ctx: int) -> dict:
         return {
+            "warning": cuda_broken,
             "fits": fits,
             "placement": placement,
             "vram_by_gpu": {

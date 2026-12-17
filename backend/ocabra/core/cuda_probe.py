@@ -57,3 +57,29 @@ def probe_cuda() -> dict[str, Any]:
         return _RESULT
     _RESULT = {"ok": True, "devices": count.value, "error": None, "driver_cuda": driver_cuda}
     return _RESULT
+
+
+#: What to do about it, in the user's words: the usual cause is a container
+#: started before the driver created /dev/nvidia* (boot, driver update), and
+#: recreating it brings the GPU back.
+CUDA_BROKEN_HINT = (
+    "Recrea el contenedor del api (docker compose up -d --force-recreate api); "
+    "si sigue igual, reinicia la máquina o revisa el driver de NVIDIA."
+)
+
+
+def cuda_problem() -> str | None:
+    """A message when the driver is there but CUDA does not work (``ok`` is
+    False); None when CUDA works or there is no NVIDIA driver at all.
+
+    Mapache, 2026-12-17: ``cuInit`` returned error 100 (no device) for weeks
+    while NVML showed the GTX 1660; every llama.cpp model loaded "on GPU 0"
+    and ran on the CPU, and the automatic setup said models did not fit.
+    """
+    result = probe_cuda()
+    if result.get("ok") is not False:
+        return None
+    return (
+        f"La GPU se ve pero CUDA no funciona en este nodo ({result.get('error')}): "
+        f"los modelos de llama.cpp corren en la CPU. {CUDA_BROKEN_HINT}"
+    )

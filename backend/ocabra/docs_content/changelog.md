@@ -16,6 +16,22 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.210.1 — 2026-12-17
+
+- **Un nodo con la GPU visible pero CUDA roto ya no lo esconde.** Si el
+  contenedor del api arranca antes de que el driver de NVIDIA cree sus
+  dispositivos (al reiniciar la máquina o tras actualizar el driver), la GPU
+  se sigue viendo pero CUDA no funciona: los modelos de llama.cpp decían estar
+  «en la GPU» y corrían en la CPU, muy despacio, y la configuración
+  automática respondía que ningún modelo cabía. Ahora el panel lo avisa con
+  un banner rojo que dice cómo arreglarlo (recrear el contenedor del api), la
+  configuración automática lo explica y planifica para la CPU, y
+  `GET /ocabra/gpus/cuda` devuelve el estado.
+
+**Acción:** ninguna.
+
+---
+
 ## 0.210.0 — 2026-12-17
 
 - **Los modelos MoE que no caben en la GPU van bastante más rápido.** Al
