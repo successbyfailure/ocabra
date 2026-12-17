@@ -92,3 +92,28 @@ async def test_a_draft_with_experts_in_ram_counts_on_the_host(tmp_path, monkeypa
     out = await backend.project_memory("m", [0], extra)
     assert out["host_breakdown"]["draft"] == 40
     assert out["host_mb"] == 540
+
+
+def test_the_reclaimable_zfs_arc_counts_as_available(tmp_path, monkeypatch):
+    """MemAvailable leaves out the ZFS ARC, which ZFS gives back under
+    pressure: 8.3 GB «free» with 24 GB of ARC above its minimum (2026-12-17)."""
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemTotal:  98000000 kB\nMemAvailable:  8500000 kB\n")
+    arc = tmp_path / "arcstats"
+    arc.write_text(
+        "13 1 0x01 123 33456 1 2\nname type data\n"
+        f"size 4 {27 * 1024**3}\nc_min 4 {3 * 1024**3}\nc_max 4 {93 * 1024**3}\n"
+    )
+    import builtins
+
+    real_open = builtins.open
+    monkeypatch.setattr(builtins, "open", lambda p, *a, **k: real_open(meminfo if p == "/proc/meminfo" else p, *a, **k))
+    monkeypatch.setattr(host_memory, "_ARCSTATS", arc)
+    monkeypatch.setattr(host_memory, "_cgroup_limit_mb", lambda: None)
+    mem = host_memory.read_host_memory()
+    assert mem["available_mb"] == 8500000 // 1024 + 24 * 1024
+
+
+def test_no_zfs_no_change(tmp_path, monkeypatch):
+    monkeypatch.setattr(host_memory, "_ARCSTATS", tmp_path / "missing")
+    assert host_memory.zfs_arc_reclaimable_mb() == 0

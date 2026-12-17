@@ -27,6 +27,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
   un banner rojo que dice cómo arreglarlo (recrear el contenedor del api), la
   configuración automática lo explica y planifica para la CPU, y
   `GET /ocabra/gpus/cuda` devuelve el estado.
+- **La memoria libre cuenta la caché de ZFS.** En nodos con los modelos en
+  ZFS, leer un modelo llena su caché (ARC), que Linux da por ocupada aunque ZFS
+  la devuelve cuando hace falta. Tras descargar un modelo de 48 GB, oCabra
+  creía tener 8 GB libres de 34 y se negaba a dejar pesos en la RAM: un modelo
+  grande se quedaba sin configurar. Ahora la caché que ZFS puede soltar cuenta
+  como libre.
 
 **Acción:** ninguna.
 

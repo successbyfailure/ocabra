@@ -44,8 +44,37 @@ def _cgroup_used_mb() -> int | None:
         return None
 
 
+_ARCSTATS = Path("/proc/spl/kstat/zfs/arcstats")
+
+
+def zfs_arc_reclaimable_mb() -> int:
+    """MiB of the ZFS ARC above its minimum: cache ZFS gives back under memory
+    pressure, but that ``MemAvailable`` counts as used. 0 without ZFS.
+
+    On the hub the models live on ZFS and reading a GGUF fills the ARC:
+    right after downloading Mistral Small 4 (48 GB) MemAvailable said 8.3 GB
+    with 24 GB of ARC reclaimable, and the automatic setup refused to put any
+    weights in RAM (2026-12-17).
+    """
+    try:
+        values = {}
+        for line in _ARCSTATS.read_text(encoding="ascii").splitlines()[2:]:
+            parts = line.split()
+            if len(parts) == 3 and parts[0] in ("size", "c_min"):
+                values[parts[0]] = int(parts[2])
+    except (OSError, ValueError):
+        return 0
+    if "size" not in values:
+        return 0
+    return max(0, values["size"] - values.get("c_min", 0)) // (1024 * 1024)
+
+
 def read_host_memory() -> dict[str, int] | None:
-    """``{"total_mb", "available_mb"}`` for this host (or container), or None."""
+    """``{"total_mb", "available_mb"}`` for this host (or container), or None.
+
+    ``available_mb`` adds the reclaimable ZFS ARC to ``MemAvailable`` (see
+    ``zfs_arc_reclaimable_mb``), unless a container memory limit applies.
+    """
     values: dict[str, int] = {}
     try:
         with open("/proc/meminfo", encoding="ascii") as fh:
@@ -58,6 +87,7 @@ def read_host_memory() -> dict[str, int] | None:
     if "MemTotal" not in values or "MemAvailable" not in values:
         return None
     total, available = values["MemTotal"], values["MemAvailable"]
+    available = min(total, available + zfs_arc_reclaimable_mb())
     limit = _cgroup_limit_mb()
     if limit is not None and limit < total:
         used = _cgroup_used_mb() or 0
