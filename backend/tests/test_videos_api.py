@@ -493,3 +493,84 @@ async def test_borrar_un_modelo_de_video_no_toca_la_carpeta_compartida(tmp_path)
         )
     assert deleted is None
     assert (folder / "diffusion_models").is_dir()
+
+
+@pytest.mark.asyncio
+async def test_cancelar_un_video_no_para_la_cola():
+    """El cancel de Actividad corta la tarea que hizo begin_request: si era la
+    del bucle de la cola, la mataba y los vídeos siguientes no salían nunca."""
+    import asyncio
+    import uuid as _uuid
+
+    from ocabra.core.video_jobs import PendingVideo, VideoJobManager
+
+    state = SimpleNamespace(
+        model_id="comfyui_video/video",
+        backend_type="comfyui_video",
+        backend_model_id="video",
+        capabilities=SimpleNamespace(video_generation=True),
+        current_gpu=[1],
+    )
+    tasks: list[asyncio.Task] = []
+    started = asyncio.Event()
+
+    def _begin(*_a, **_k):
+        tasks.append(asyncio.current_task())
+        return "r"
+
+    async def _generate(*_a, **_k):
+        if len(tasks) == 1:
+            started.set()
+            await asyncio.sleep(60)
+        return b"MP4", {}
+
+    backend = MagicMock(generate_video=_generate, get_progress=AsyncMock(return_value=None))
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            model_manager=MagicMock(begin_request=_begin),
+            worker_pool=MagicMock(get_backend=AsyncMock(return_value=backend)),
+            profile_registry=MagicMock(),
+            router_resolver=None,
+        )
+    )
+    manager = VideoJobManager(app, MagicMock())
+    statuses: dict = {}
+
+    async def _set(job_id, **values):
+        statuses.setdefault(job_id, []).append(values.get("status"))
+
+    async def _fail(job_id, code, message, *, only_running=False):
+        statuses.setdefault(job_id, []).append(f"failed:{code}")
+
+    manager._set = _set
+    manager._fail = _fail
+    first, second = _uuid.uuid4(), _uuid.uuid4()
+    for job_id in (first, second):
+        await manager.submit(
+            PendingVideo(
+                job_id=job_id,
+                model="ltx-2.5",
+                params={"prompt": "x", "width": 640, "height": 384, "seconds": 1, "fps": 24},
+                user=None,
+                request=None,
+            )
+        )
+    with (
+        patch(
+            "ocabra.core.inference.resolution.resolve_profile",
+            AsyncMock(return_value=(SimpleNamespace(), state)),
+        ),
+        patch("ocabra.stats.collector.record_direct_request", AsyncMock()),
+        patch("ocabra.core.video_jobs.videos_dir", lambda: Path(__import__("tempfile").mkdtemp())),
+    ):
+        runner = asyncio.create_task(manager._runner())
+        await asyncio.wait_for(started.wait(), 5)
+        tasks[0].cancel()  # lo que hace cancel_request
+        for _ in range(200):
+            if "completed" in statuses.get(second, []):
+                break
+            await asyncio.sleep(0.01)
+        assert not runner.done()
+        runner.cancel()
+    assert statuses[first][-1] == "failed:cancelled"
+    assert statuses[second][-1] == "completed"

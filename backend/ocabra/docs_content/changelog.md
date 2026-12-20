@@ -27,6 +27,20 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
   «Pasar el HF_TOKEN» activo, el hub se lo entrega por el túnel y el pod lo
   tiene solo en memoria, en cualquier modo de privacidad (antes, fuera de
   0 data, iba en las variables del pod, que RunPod guarda y muestra).
+- **Cancelar un vídeo ya no deja parada la cola de `/v1/videos`.** El
+  cancelar de Actividad mataba también el bucle que procesa la cola: el vídeo
+  se quedaba `in_progress` para siempre y los siguientes, `queued` sin
+  arrancar nunca. Ahora el cancelado acaba `failed` con el código
+  `cancelled` y la cola sigue.
+- **Arreglado un 502 «Could not activate vision…» al cargar un modelo de
+  chat justo después del de vídeo** en la misma tarjeta. ComfyUI reserva su
+  memoria al cargar pero no la ocupa hasta el primer vídeo, y la admisión de
+  los presets validados solo miraba la memoria libre física: cargaba el
+  modelo de chat encima y los dos se quedaban sin memoria. Ahora cuenta
+  también lo reservado y expulsa uno de los dos.
+- **Nota sobre LTX-2.5:** el modelo es destilado y corre con CFG 1, así que
+  `negative_prompt` no cambia el resultado. Todo lo que quieras pedir (o
+  evitar) va en `prompt`.
 
 ## 0.212.1 — 2026-12-17
 

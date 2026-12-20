@@ -1953,6 +1953,41 @@ async def test_validated_preset_uses_physical_capacity_at_measured_edge() -> Non
 
 
 @pytest.mark.asyncio
+async def test_validated_preset_counts_memory_reserved_but_not_yet_allocated() -> None:
+    """ComfyUI video reserves 23.5 GB at load but takes it on the first video:
+    a validated gemma4 read the card as empty and loaded on top (2026-12-20)."""
+    from ocabra.core.model_manager import ModelState
+    from ocabra.core.scheduler import InsufficientVRAMError
+
+    gpu_manager = AsyncMock()
+    gpu_manager.get_free_vram = AsyncMock(return_value=0)
+    gpu_manager.get_state = AsyncMock(
+        return_value=SimpleNamespace(free_vram_mb=23_000, total_vram_mb=24_576)
+    )
+    gpu_manager.locks_snapshot = MagicMock(return_value={"comfyui_video/ltx-2.5": 23_500})
+    mm = ModelManager(WorkerPool(), gpu_manager=gpu_manager)
+    model_id = "llamacpp_mks/gemma4:26b"
+    mm._states[model_id] = ModelState(
+        model_id=model_id,
+        display_name="gemma4",
+        backend_type="llamacpp_mks",
+        extra_config={"_runtime": {"capacity_validated": True}},
+    )
+
+    with pytest.raises(InsufficientVRAMError):
+        await mm._admit_gpu_load(
+            model_id=model_id,
+            vram_needed=21_500,
+            preferred_gpu=1,
+            gpu_managed=True,
+            enforce_vllm_headroom=False,
+            vllm_gpu_memory_utilization=None,
+            required_gpu_indices=[1],
+            allow_pressure_eviction=False,
+        )
+
+
+@pytest.mark.asyncio
 async def test_last_resort_waits_for_busy_soft_pin_to_drain(monkeypatch) -> None:
     from ocabra.core.model_manager import ModelState
 

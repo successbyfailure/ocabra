@@ -133,9 +133,29 @@ class VideoJobManager:
         while True:
             pending = await self._queue.get()
             self._current = pending.job_id
+            # Cada trabajo en su propia tarea: begin_request apunta la tarea
+            # actual para que «cancelar» desde Actividad la corte, y si fuese
+            # la de este bucle el cancel lo mataba y la cola se quedaba
+            # parada para siempre (un trabajo in_progress y el resto queued).
+            job = asyncio.create_task(self._run(pending))
             try:
-                await self._run(pending)
+                await asyncio.wait({job})
+                if job.cancelled():
+                    logger.info("video_job_cancelled", job_id=str(pending.job_id))
+                    await self._fail(
+                        pending.job_id, "cancelled", "The video was cancelled.", only_running=True
+                    )
+                elif job.exception() is not None:
+                    logger.error(
+                        "video_job_crashed",
+                        job_id=str(pending.job_id),
+                        error=repr(job.exception()),
+                    )
+                    await self._fail(
+                        pending.job_id, "server_error", "The video job crashed.", only_running=True
+                    )
             except asyncio.CancelledError:
+                job.cancel()
                 raise
             except Exception:  # noqa: BLE001 — un trabajo roto no para la cola
                 logger.exception("video_job_crashed", job_id=str(pending.job_id))
@@ -285,13 +305,25 @@ class VideoJobManager:
                         work_size_meta=work,
                     )
 
-    async def _fail(self, job_id: uuid.UUID, code: str, message: str) -> None:
-        await self._set(
-            job_id,
-            status="failed",
-            completed_at=datetime.now(UTC),
-            error={"code": code, "message": message[:2000]},
-        )
+    async def _fail(
+        self, job_id: uuid.UUID, code: str, message: str, *, only_running: bool = False
+    ) -> None:
+        values = {
+            "status": "failed",
+            "completed_at": datetime.now(UTC),
+            "error": {"code": code, "message": message[:2000]},
+        }
+        if not only_running:
+            await self._set(job_id, **values)
+            return
+        # Sin pisar un resultado que el trabajo ya dejó escrito.
+        async with self._session_factory() as session:
+            await session.execute(
+                update(VideoJob)
+                .where(VideoJob.id == job_id, VideoJob.status.in_(("queued", "in_progress")))
+                .values(**values)
+            )
+            await session.commit()
 
     async def _follow_progress(
         self, job_id: uuid.UUID, backend: Any, backend_model_id: str

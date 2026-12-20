@@ -4158,6 +4158,39 @@ class ModelManager:
                         live_free_mb=live,
                     )
                     free = live
+                # The physical figure misses memory another model reserved
+                # but hasn't allocated yet: ComfyUI video takes its 23.5 GB on
+                # the first video, not at load. Seen live 2026-12-20: gemma4
+                # (validated) loaded onto GPU1 just after ltx-2.5, both ran
+                # out of memory with the first video and the vision request
+                # failed. Cap by the reservations as get_free_vram does,
+                # without its generic buffer.
+                from ocabra.core.gpu_manager import is_reservation
+
+                snapshot = getattr(self._gpu_manager, "locks_snapshot", None)
+                locks = snapshot(gpu_index) if callable(snapshot) else None
+                if inspect.iscoroutine(locks):  # an async double: no reservations
+                    locks.close()
+                    locks = None
+                if isinstance(locks, dict) and locks:
+                    model_locked = sum(
+                        int(mb)
+                        for key, mb in locks.items()
+                        if key != model_id and not is_reservation(key)
+                    )
+                    service_locked = sum(int(mb) for key, mb in locks.items() if is_reservation(key))
+                    total = int(getattr(gpu_state, "total_vram_mb", 0) or 0)
+                    if total > 0:
+                        capped = min(free, total - model_locked) - service_locked
+                        if capped < free:
+                            logger.info(
+                                "admission_reserved_vram_counted",
+                                model_id=model_id,
+                                gpu_index=gpu_index,
+                                physical_free_mb=free,
+                                free_mb=capped,
+                            )
+                        free = max(0, capped)
                 return free
 
             async def admission_free_vram_after_eviction(gpu_index: int, required_mb: int) -> int:
