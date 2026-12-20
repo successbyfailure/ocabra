@@ -369,11 +369,12 @@ async def test_el_disco_del_pod_se_elige_al_lanzar(hub):
 
 
 @requires_db
-async def test_hf_token_only_when_enabled(hub):
+async def test_hf_token_never_goes_in_the_pod_env(hub):
+    # It travels over the tunnel once the node is up (_deliver_hf_token).
     fm, fake = hub
     await fm.cloud.update_provider("runpod", settings={"pass_hf_token": True})
     await fm.cloud.launch(gpu_type_id="3090")
-    assert fake.created[0].env["HF_TOKEN"] == "hf_secret"
+    assert "HF_TOKEN" not in fake.created[0].env
 
 
 @requires_db
@@ -788,7 +789,7 @@ async def test_update_image_restarts_the_pod_and_it_joins_again(hub):
     ((pid, image, env),) = fake.updated
     assert pid == pod_id and image == "ghcr.io/successbyfailure/ocabra-node:0.96.0"
     # Everything stays but the invite: a new single-use one.
-    assert env["HF_TOKEN"] == "hf_secret" and env["FEDERATION_JOIN_URL"] == "https://hub.example"
+    assert "HF_TOKEN" not in env and env["FEDERATION_JOIN_URL"] == "https://hub.example"
     assert env["FEDERATION_JOIN_INVITE"] != first
     assert fake.restarted == [pod_id]
     assert all(p.peer_id != old_peer for p in fm.get_all_peers())

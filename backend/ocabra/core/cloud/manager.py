@@ -613,10 +613,9 @@ class CloudNodeManager:
             # doesn't strictly need.
             env["PRIVACY_MODE"] = "zero_data"
             cloud_type = "SECURE"
-        elif cfg.get("pass_hf_token"):
-            hf = getattr(self.fm.settings, "hf_token", "") or ""
-            if hf:
-                env["HF_TOKEN"] = hf
+        # «Pass HF token» never goes in the RunPod env (RunPod stores it and
+        # shows it in its console): the hub hands it over the tunnel once the
+        # node is up, in memory only (_deliver_hf_token).
 
         data_center = None
         if volume_id:
@@ -726,19 +725,18 @@ class CloudNodeManager:
         return backend_items + items
 
     async def _deliver_hf_token(self, row: Any, peer: Any, cfg: dict[str, Any]) -> None:
-        """Hand the hub's HF token to a zero_data node, in memory only.
+        """Hand the hub's HF token to a node, in memory only.
 
-        A zero_data pod does not get ``HF_TOKEN`` in its RunPod ``env`` (RunPod
-        stores and shows it): when «pass HF token» is on, the hub sends it over
-        the tunnel and the node keeps it in its process (``PUT
+        No pod gets ``HF_TOKEN`` in its RunPod ``env`` (RunPod stores and shows
+        it): when «pass HF token» is on, the hub sends it over the tunnel and
+        the node keeps it in its process (``PUT
         /ocabra/config/hf-token``). The heartbeat says whether it has one, so a
         restarted pod gets it again. Nodes older than 0.172.4 report nothing
         (``hf_token is None``) and are left as they were.
         """
         token = getattr(self.fm.settings, "hf_token", "") or ""
         if (
-            row.privacy_mode != "zero_data"
-            or not cfg.get("pass_hf_token")
+            not cfg.get("pass_hf_token")
             or not token
             or getattr(peer, "hf_token", None) is not False
         ):

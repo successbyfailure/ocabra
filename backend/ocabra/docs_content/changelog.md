@@ -16,6 +16,18 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.213.0 — 2026-12-20
+
+- **Los pods de la nube pueden llevar el modelo de vídeo (LTX-2.5).** Se
+  copia como los de imagen: el pod instala ComfyUI, baja los mismos ficheros
+  de Hugging Face en la misma revisión y lo registra; luego se usa desde el
+  Playground del nodo o con `POST /v1/videos` contra él. Pide un host con
+  CUDA 13 (el torch de ComfyUI es cu130).
+- **El token de Hugging Face ya no viaja en la configuración del pod.** Con
+  «Pasar el HF_TOKEN» activo, el hub se lo entrega por el túnel y el pod lo
+  tiene solo en memoria, en cualquier modo de privacidad (antes, fuera de
+  0 data, iba en las variables del pod, que RunPod guarda y muestra).
+
 ## 0.212.1 — 2026-12-17
 
 - **Qwen4-35B-A3B genera un 25-30 % más rápido.** Usa ya la cabeza MTP que

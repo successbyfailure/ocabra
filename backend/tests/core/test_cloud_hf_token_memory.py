@@ -37,7 +37,7 @@ def _manager(token: str):
 
 
 @pytest.mark.asyncio
-async def test_el_hub_lo_entrega_a_nodos_0_data_sin_token(monkeypatch):
+async def test_el_hub_lo_entrega_a_nodos_sin_token(monkeypatch):
     from ocabra.core.cloud import preload
 
     calls = []
@@ -55,15 +55,18 @@ async def test_el_hub_lo_entrega_a_nodos_0_data_sin_token(monkeypatch):
         calls == [("PUT", "/ocabra/config/hf-token", {"token": "hf_hub"})] and peer.hf_token is True
     )
 
-    # No se manda: modo funcional (va en el env del pod), opción apagada,
-    # hub sin token, nodo que ya lo tiene o versión antigua (None).
+    # También en modo funcional: ningún pod lo lleva ya en su env de RunPod.
+    calls.clear()
+    await _manager("hf_hub")._deliver_hf_token(
+        SimpleNamespace(privacy_mode="functional", name="x"),
+        SimpleNamespace(peer_id="p3", hf_token=False),
+        {"pass_hf_token": True},
+    )
+    assert calls == [("PUT", "/ocabra/config/hf-token", {"token": "hf_hub"})]
+
+    # No se manda: opción apagada, hub sin token, nodo que ya lo tiene o
+    # versión antigua (None).
     cases = [
-        (
-            SimpleNamespace(privacy_mode="functional", name="x"),
-            False,
-            {"pass_hf_token": True},
-            "hf_hub",
-        ),
         (row, False, {"pass_hf_token": False}, "hf_hub"),
         (row, False, {"pass_hf_token": True}, ""),
         (row, True, {"pass_hf_token": True}, "hf_hub"),

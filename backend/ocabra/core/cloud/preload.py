@@ -7,6 +7,10 @@ it has joined, the cloud watchdog walks each one through a short list of
 * llama.cpp — ``download`` (same Ollama tag or Hugging Face GGUF as ours, with
   our settings minus what only makes sense on this machine; the node registers
   it itself) → ``load``.
+* comfyui_video (LTX-2.5) — ``backend`` (ComfyUI on the node) → ``download``
+  of the weight files we have, from the Hugging Face repo in
+  ``comfyui_video.hf_repo`` at the revision our download recorded →
+  ``register`` → ``load``. Needs a CUDA 13 host (its torch is cu130).
 * diffusers — ``backend`` (install diffusers on the node if it isn't) →
   ``download`` of exactly the files we have of each Hugging Face repo (the base
   pipeline without the transformer weights we don't use, the GGUF transformer)
@@ -339,6 +343,112 @@ def _diffusers_plan(model_row: Any, models_dir: str) -> dict[str, Any]:
     }
 
 
+#: comfyui_video's torch is a cu130 build: only hosts whose driver gives CUDA 13.
+COMFYUI_VIDEO_MIN_CUDA = "13.0"
+
+
+def _local_dir_revision(folder: str) -> str | None:
+    """Commit a ``huggingface_hub`` download into *folder* (``local_dir``)
+    came from: the first line of its ``.cache/huggingface/download/*.metadata``
+    (the most common one if files came from different commits)."""
+    meta_root = os.path.join(folder, ".cache", "huggingface", "download")
+    seen: dict[str, int] = {}
+    for dirpath, _dirs, names in os.walk(meta_root):
+        for name in names:
+            if not name.endswith(".metadata"):
+                continue
+            try:
+                with open(os.path.join(dirpath, name), encoding="utf-8") as fh:
+                    commit = fh.readline().strip()
+            except OSError:
+                continue
+            if re.fullmatch(r"[0-9a-f]{40}", commit):
+                seen[commit] = seen.get(commit, 0) + 1
+    return max(seen, key=seen.get) if seen else None
+
+
+def _weight_files(folder: str) -> tuple[list[str], int]:
+    """The files of a ``local_dir`` download (not its ``.cache`` bookkeeping)."""
+    files: list[str] = []
+    total = 0
+    for dirpath, dirs, names in os.walk(folder, followlinks=True):
+        dirs[:] = [d for d in dirs if d != ".cache"]
+        for name in names:
+            full = os.path.join(dirpath, name)
+            files.append(os.path.relpath(full, folder))
+            try:
+                total += os.stat(full).st_size
+            except OSError:
+                pass
+    return sorted(files), total
+
+
+def _comfyui_video_plan(model_row: Any, models_dir: str) -> dict[str, Any]:
+    """Steps to rebuild one of our ComfyUI video models (LTX-2.5) on a node."""
+    extra = copy.deepcopy(
+        model_row.extra_config if isinstance(model_row.extra_config, dict) else {}
+    )
+    section = extra.get("comfyui_video") if isinstance(extra.get("comfyui_video"), dict) else {}
+    repo = str(section.get("hf_repo") or "").strip()
+    if not repo:
+        raise CloudError(
+            "Este modelo de vídeo no se puede replicar: falta comfyui_video.hf_repo "
+            "(el repo de Hugging Face de sus pesos)",
+            400,
+        )
+    model_dir = str(section.get("model_dir") or "video").strip("/")
+    folder = os.path.join(models_dir, model_dir)
+    if not os.path.isdir(folder):
+        raise CloudError(f"No encuentro los pesos de este modelo en {folder}", 400)
+    revision = str(section.get("hf_revision") or "") or _local_dir_revision(folder)
+    files, size = _weight_files(folder)
+    if not files:
+        raise CloudError(f"No hay ficheros de pesos en {folder}", 400)
+    for key in (*_HOST_SPECIFIC, "vram_mb", "comfy_args"):
+        section.pop(key, None)
+    section["model_dir"] = model_dir
+    extra["comfyui_video"] = section
+    for key in _HOST_SPECIFIC:
+        extra.pop(key, None)
+    leftovers = _absolute_paths(extra)
+    if leftovers:
+        raise CloudError(
+            "Este modelo no se puede replicar: apunta a ficheros de este servidor "
+            f"({', '.join(leftovers)})",
+            400,
+        )
+    body: dict[str, Any] = {
+        "source": "huggingface",
+        "model_ref": repo,
+        "allow_patterns": files,
+        "local_dir": model_dir,
+        "register": False,
+    }
+    if revision:
+        body["revision"] = revision
+    return {
+        "node_model_id": str(model_row.model_id),
+        "steps": [
+            {"kind": "backend", "backend": "comfyui_video"},
+            {"kind": "download", "label": repo, "body": body},
+            {
+                "kind": "register",
+                "body": {
+                    "model_id": str(model_row.model_id),
+                    "backend_type": "comfyui_video",
+                    "display_name": model_row.display_name or None,
+                    "load_policy": "on_demand",
+                    "extra_config": extra,
+                },
+            },
+            {"kind": "load"},
+        ],
+        "size_bytes": size,
+        "min_node_version": EXACT_FILES_MIN_VERSION,
+        "min_cuda": COMFYUI_VIDEO_MIN_CUDA,
+    }
+
+
 def plan_replication(
     model_row: Any,
     gpu_total_mb: int | None,
@@ -356,6 +466,10 @@ def plan_replication(
         from ocabra.config import settings
 
         return _diffusers_plan(model_row, models_dir or settings.models_dir)
+    if str(model_row.backend_type) == "comfyui_video" and backend in (None, "comfyui_video"):
+        from ocabra.config import settings
+
+        return _comfyui_video_plan(model_row, models_dir or settings.models_dir)
     node_model_id, body = replication_request(model_row, gpu_total_mb, backend, gpus)
     return {
         "node_model_id": node_model_id,
@@ -366,7 +480,7 @@ def plan_replication(
     }
 
 
-REPLICABLE_BACKENDS = ("diffusers", "ollama")
+REPLICABLE_BACKENDS = ("diffusers", "ollama", "comfyui_video")
 
 
 async def load_model_rows(session_factory: Any, model_ids: list[str]) -> dict[str, Any]:
@@ -582,17 +696,24 @@ async def required_cuda(session_factory: Any, model_ids: list[str]) -> str | Non
     from ocabra.config import settings
     from ocabra.core.oci_registry import cuda_tuple, inspect_backend
 
-    if not model_ids or not settings.backend_oci_repository:
+    if not model_ids:
         return None
     rows = await replication_rows(session_factory, model_ids)
     backends: set[str] = set()
+    best: str | None = None
     for row, backend in rows.values():
         try:
             plan = await asyncio.to_thread(plan_replication, row, None, None, backend)
         except CloudError:
             continue
         backends |= {s["backend"] for s in plan["steps"] if s["kind"] == "backend"}
-    best: str | None = None
+        # A backend installed from source on the node (no prebuilt image to
+        # ask) can still need a minimum: comfyui_video's cu130 torch.
+        need = plan.get("min_cuda")
+        if need and (best is None or cuda_tuple(need) > cuda_tuple(best)):
+            best = need
+    if not settings.backend_oci_repository:
+        return best
     for backend in sorted(backends):
         try:
             found = await inspect_backend(settings.backend_oci_repository, backend)

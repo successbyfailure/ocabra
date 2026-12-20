@@ -1535,3 +1535,68 @@ def test_un_tag_de_ollama_hecho_a_mano_se_baja_de_su_origen_en_hf():
     # Sin origen, un tag de Ollama sigue siendo un pull de Ollama.
     art.pop("origin")
     assert download_source(art) == {"source": "ollama", "model_ref": "qwen3.8:27b-abliterated"}
+
+
+def _ltx_tree(tmp_path):
+    models = tmp_path / "models"
+    video = models / "video"
+    for rel, size in (
+        ("diffusion_models/ltx.safetensors", 100),
+        ("vae/ltx-vae.safetensors", 10),
+        ("README.md", 1),
+    ):
+        (video / rel).parent.mkdir(parents=True, exist_ok=True)
+        (video / rel).write_bytes(b"x" * size)
+    meta = video / ".cache" / "huggingface" / "download" / "vae"
+    meta.mkdir(parents=True)
+    (meta / "ltx-vae.safetensors.metadata").write_text("a" * 40 + "\netag\n1.0\n")
+    (meta.parent / "README.md.metadata").write_text("a" * 40 + "\netag\n1.0\n")
+    return str(models)
+
+
+def _ltx_row(**section):
+    return SimpleNamespace(
+        backend_type="comfyui_video",
+        model_id="comfyui_video/ltx-2.5",
+        display_name="LTX-2.5",
+        extra_config={
+            "comfyui_video": {"model_dir": "video", "vram_mb": 23500, **section},
+            "preferred_gpus": [1],
+        },
+    )
+
+
+def test_comfyui_video_plan_downloads_our_files_at_our_revision(tmp_path):
+    from ocabra.core.cloud.preload import plan_replication
+
+    plan = plan_replication(_ltx_row(hf_repo="Lightricks/LTX-2.5"), None, _ltx_tree(tmp_path))
+    assert [s["kind"] for s in plan["steps"]] == ["backend", "download", "register", "load"]
+    assert plan["steps"][0]["backend"] == "comfyui_video"
+    assert plan["steps"][1]["body"] == {
+        "source": "huggingface",
+        "model_ref": "Lightricks/LTX-2.5",
+        "revision": "a" * 40,
+        "allow_patterns": [
+            "README.md",
+            "diffusion_models/ltx.safetensors",
+            "vae/ltx-vae.safetensors",
+        ],
+        "local_dir": "video",
+        "register": False,
+    }
+    reg = plan["steps"][2]["body"]
+    assert reg["backend_type"] == "comfyui_video"
+    # Our GPU choice and VRAM figure stay here; the node measures its own.
+    assert reg["extra_config"] == {
+        "comfyui_video": {"model_dir": "video", "hf_repo": "Lightricks/LTX-2.5"}
+    }
+    assert plan["size_bytes"] == 111
+    assert plan["min_cuda"] == "13.0"
+
+
+def test_comfyui_video_without_repo_is_not_replicable(tmp_path):
+    from ocabra.core.cloud.preload import plan_replication
+
+    with pytest.raises(CloudError) as exc:
+        plan_replication(_ltx_row(), None, _ltx_tree(tmp_path))
+    assert "hf_repo" in str(exc.value)

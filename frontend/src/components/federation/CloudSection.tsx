@@ -263,7 +263,8 @@ function SettingsDialog({
                 Pasar el HF_TOKEN a los pods
                 <span className="block text-xs text-muted-foreground">
                   Necesario para modelos con acceso restringido en Hugging Face. El token viaja a una máquina de terceros.
-                  En modo 0 data no va en la configuración del pod: el hub se lo pasa por el túnel y solo vive en memoria.
+                  Nunca va en la configuración del pod (RunPod la guarda y la muestra): el hub se lo pasa por el túnel y
+                  solo vive en memoria.
                 </span>
               </span>
             </label>
