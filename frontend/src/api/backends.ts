@@ -179,8 +179,10 @@ export const backendsApiModule = {
     install: (
       backendType: string,
       method: import("@/types").BackendInstallMethod = "auto",
+      flavor?: import("@/types").BackendBuildFlavor,
     ): EventSource => {
       const qs = new URLSearchParams({ method });
+      if (flavor) qs.set("flavor", flavor);
       return new EventSource(
         sseUrl(`/ocabra/backends/${encodeURIComponent(backendType)}/install?${qs.toString()}`),
       );

@@ -107,6 +107,9 @@ def _compose(*, services_profile: bool = False) -> list[str]:
     # for the api. Same rule: only that known file.
     if "docker-compose.amd.yml" in compose_file:
         argv += ["-f", f"{project_dir}/docker-compose.amd.yml"]
+    # And /dev/kfd for the ROCm build when the host has it (docker-compose.rocm.yml).
+    if "docker-compose.rocm.yml" in compose_file:
+        argv += ["-f", f"{project_dir}/docker-compose.rocm.yml"]
     return argv + ["--env-file", f"{project_dir}/.env"]
 
 

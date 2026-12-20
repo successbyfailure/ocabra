@@ -1,6 +1,7 @@
 import { create } from "zustand"
 import { api, toBackendModuleState } from "@/api/client"
 import type {
+  BackendBuildFlavor,
   BackendInstallMethod,
   BackendModuleState,
 } from "@/types"
@@ -21,7 +22,7 @@ interface BackendsStore {
   // Active install streams keyed by backendType
   streams: Record<string, EventSource>
   fetchAll: () => Promise<void>
-  install: (backendType: string, method: BackendInstallMethod) => void
+  install: (backendType: string, method: BackendInstallMethod, flavor?: BackendBuildFlavor) => void
   cancelInstall: (backendType: string) => void
   uninstall: (backendType: string) => Promise<void>
   upsert: (state: BackendModuleState) => void
@@ -60,7 +61,7 @@ export const useBackendsStore = create<BackendsStore>((set, get) => ({
       backends: prev.backends.filter((b) => b.backendType !== backendType),
     })),
 
-  install: (backendType, method) => {
+  install: (backendType, method, flavor) => {
     const store = get()
 
     // Optimistically mark as "installing" so the UI reacts immediately.
@@ -78,7 +79,7 @@ export const useBackendsStore = create<BackendsStore>((set, get) => ({
     const existing = store.streams[backendType]
     if (existing) existing.close()
 
-    const source = api.backends.install(backendType, method)
+    const source = api.backends.install(backendType, method, flavor)
     source.onmessage = (ev) => {
       try {
         const payload = JSON.parse(ev.data)

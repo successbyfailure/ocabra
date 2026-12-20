@@ -639,3 +639,14 @@ async def test_amd_install_recreates_with_the_amd_override_too(argvs, monkeypatc
         "/opt/ocabra/docker-compose.cpu.yml",
         "/opt/ocabra/docker-compose.amd.yml",
     ]
+
+
+@pytest.mark.asyncio
+async def test_rocm_install_adds_the_kfd_override(argvs, monkeypatch):
+    monkeypatch.setenv(
+        "COMPOSE_FILE",
+        "docker-compose.yml:docker-compose.cpu.yml:docker-compose.amd.yml:docker-compose.rocm.yml",
+    )
+    await ops.run("ollama.recreate", {})
+    files = [argvs[0][i + 1] for i, a in enumerate(argvs[0]) if a == "-f"]
+    assert files[-1] == "/opt/ocabra/docker-compose.rocm.yml"

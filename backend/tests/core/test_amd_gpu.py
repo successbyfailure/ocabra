@@ -70,7 +70,9 @@ def sysfs(tmp_path: Path) -> dict[str, Path]:
     node = kfd / "1"
     node.mkdir(parents=True)
     # 0000:03:00.0 → location_id = 3 << 8 = 768
-    (node / "properties").write_text("gfx_target_version 100302\nlocation_id 768\ndomain 0\n")
+    (node / "properties").write_text(
+        "gfx_target_version 100302\nlocation_id 768\ndomain 0\nunique_id 1311768467463790320\n"
+    )
     return {"drm": drm, "kfd": kfd, "root": tmp_path}
 
 
@@ -80,6 +82,7 @@ def test_discover_keeps_the_discrete_card_and_drops_the_apu(sysfs) -> None:
         (0, "card1", "0000:03:00.0", 8192)
     ]
     assert cards[0].gfx_target == "gfx1032"
+    assert cards[0].rocm_uuid == "GPU-123456789abcdef0"
     assert cards[0].device_id == "0x73ef"
     assert cards[0].name.startswith("AMD")
 
@@ -180,3 +183,20 @@ async def test_gpu_manager_uses_amd_cards_without_nvml(sysfs, tmp_path: Path) ->
             assert gm.admission_ceiling_mb(0, physical=True) == 8192 - 548 - 64
         finally:
             await gm.stop()
+
+
+def test_rocm_env_selects_by_uuid_and_overrides_rdna2_siblings(sysfs, monkeypatch) -> None:
+    cards = amd_gpu.discover(sysfs["drm"], sysfs["kfd"])
+    monkeypatch.delenv("HSA_OVERRIDE_GFX_VERSION", raising=False)
+    assert amd_gpu.rocm_env([0], cards) == {
+        "ROCR_VISIBLE_DEVICES": "GPU-123456789abcdef0",
+        "HSA_OVERRIDE_GFX_VERSION": "10.3.0",
+    }
+    # What the operator set wins.
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "10.3.1")
+    assert "HSA_OVERRIDE_GFX_VERSION" not in amd_gpu.rocm_env([0], cards)
+    assert amd_gpu.rocm_env([], cards)["ROCR_VISIBLE_DEVICES"] == "-1"
+    # Cards ROCm has kernels for, or that disagree, get no override.
+    assert amd_gpu.hsa_override(["gfx1030"]) is None
+    assert amd_gpu.hsa_override(["gfx1032", "gfx1103"]) is None
+    assert amd_gpu.hardware_info(cards)["gpus"][0]["hsaOverride"] == "10.3.0"

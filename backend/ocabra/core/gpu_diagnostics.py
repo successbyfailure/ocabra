@@ -58,10 +58,19 @@ def _server_bin(folder: Path, meta: dict[str, Any]) -> Path | None:
     return None
 
 
-async def list_devices(server_bin: Path) -> dict[str, Any]:
-    """``llama-server --list-devices``: the GPUs this build can use right now."""
+async def list_devices(server_bin: Path, runtime: str | None = None) -> dict[str, Any]:
+    """``llama-server --list-devices``: the GPUs this build can use right now.
+
+    A ROCm build gets the environment a worker on every AMD card would get
+    (``ROCR_VISIBLE_DEVICES``, ``HSA_OVERRIDE_GFX_VERSION``), so it reports
+    what a model would see.
+    """
     env = dict(os.environ)
     env.update(llama_fit.vulkan_driver_env(server_bin))
+    if runtime == "rocm":
+        cards = await asyncio.to_thread(amd_gpu.discover)
+        if cards:
+            env.update(amd_gpu.rocm_env([c.index for c in cards], cards))
     env["LD_LIBRARY_PATH"] = str(server_bin.parent) + (
         f":{env['LD_LIBRARY_PATH']}" if env.get("LD_LIBRARY_PATH") else ""
     )
@@ -101,6 +110,7 @@ async def _llama_build(folder: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         meta = {}
     server = _server_bin(folder, meta)
+    runtime = llama_fit.binary_gpu_runtime(server) if server else None
     info: dict[str, Any] = {
         "backend": folder.name,
         "installed": server is not None,
@@ -108,14 +118,16 @@ async def _llama_build(folder: Path) -> dict[str, Any]:
         "installSource": meta.get("install_source"),
         "ociRef": meta.get("oci_ref"),
         "installedAt": meta.get("installed_at"),
-        "gpuRuntime": llama_fit.binary_gpu_runtime(server) if server else None,
+        "gpuRuntime": runtime,
         "mesa": meta.get("mesa"),
+        "rocm": meta.get("rocm"),
+        "hipTargets": meta.get("hip_targets"),
         "cuda": meta.get("cuda"),
         "server": str(server) if server else None,
         "listDevices": None,
     }
     if server is not None:
-        info["listDevices"] = await list_devices(server)
+        info["listDevices"] = await list_devices(server, runtime)
     return info
 
 
@@ -127,6 +139,8 @@ def _host() -> dict[str, Any]:
         "groups": sorted(os.getgroups()),
         "renderNodes": amd_gpu.render_nodes(),
         "kfd": os.path.exists("/dev/kfd"),
+        "kfdAccessible": os.access("/dev/kfd", os.R_OK | os.W_OK),
+        "hsaOverrideEnv": os.environ.get("HSA_OVERRIDE_GFX_VERSION") or None,
         "nvidiaDevices": sorted(p.name for p in Path("/dev").glob("nvidia[0-9]*")),
         "composeFile": os.environ.get("COMPOSE_FILE") or None,
         "python": sys.version.split()[0],
@@ -154,12 +168,32 @@ def problems(report: dict[str, Any]) -> list[str]:
             )
         for build in builds:
             runtime = build.get("gpuRuntime")
-            if runtime != "vulkan":
+            sees_nothing = build.get("listDevices") and not build["listDevices"].get("devices")
+            if runtime not in ("vulkan", "rocm"):
                 out.append(
                     f"{build['backend']} es el build {runtime} en un nodo AMD: reinstálalo "
-                    "desde Backends (baja el de Vulkan) para usar la GPU."
+                    "desde Backends (Vulkan o ROCm) para usar la GPU."
                 )
-            elif build.get("listDevices") and not build["listDevices"].get("devices"):
+            elif runtime == "rocm" and not host.get("kfd"):
+                out.append(
+                    f"{build['backend']} es el build ROCm pero la api no tiene /dev/kfd: "
+                    "vuelve a ejecutar setup.sh --amd (añade docker-compose.rocm.yml si el "
+                    "host tiene /dev/kfd) o reinstálalo como Vulkan."
+                )
+            elif runtime == "rocm" and not host.get("kfdAccessible"):
+                out.append(
+                    f"La api ve /dev/kfd pero no puede abrirlo (la api tiene "
+                    f"{host.get('groups')}): pon en OCABRA_VIDEO_GID el grupo de /dev/kfd "
+                    "del host y recrea la api."
+                )
+            elif runtime == "rocm" and sees_nothing:
+                out.append(
+                    f"{build['backend']} (ROCm) no ve ninguna GPU: mira su salida de "
+                    "--list-devices; si la tarjeta no está entre sus objetivos "
+                    f"({build.get('hipTargets') or '?'}) y no hay HSA_OVERRIDE_GFX_VERSION "
+                    "que la cubra, usa el build Vulkan."
+                )
+            elif sees_nothing:
                 out.append(
                     f"{build['backend']} (Vulkan) no ve ninguna GPU: mira su salida de "
                     "--list-devices (driver RADV, permisos de /dev/dri)."
@@ -194,6 +228,8 @@ async def collect(gpu_manager: Any, backends_dir: str | os.PathLike[str]) -> dic
                 "pciSlot": c.pci_slot,
                 "deviceId": c.device_id,
                 "gfxTarget": c.gfx_target,
+                "hsaOverride": amd_gpu.hsa_override([c.gfx_target]),
+                "rocmUuid": c.rocm_uuid,
                 "vramTotalMb": c.total_vram_mb,
             }
             for c in await asyncio.to_thread(amd_gpu.discover)

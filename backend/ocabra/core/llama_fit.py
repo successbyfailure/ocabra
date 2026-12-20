@@ -122,7 +122,12 @@ def visibility_env(runtime: str, visible: list[int], gpu_layers: int | None) -> 
     """Environment that restricts a worker (or the projection) to ``visible``."""
     ids = ",".join(str(g) for g in visible) if _uses_gpu(visible, gpu_layers) else ""
     if runtime == "rocm":
-        return {"HIP_VISIBLE_DEVICES": ids or "-1", "CUDA_VISIBLE_DEVICES": ""}
+        from ocabra.core import amd_gpu
+
+        # By card UUID and with the gfx override a card outside ROCm's list
+        # needs (RX 6600/6700: gfx1032/1031 run gfx1030's kernels).
+        chosen = list(visible) if ids else []
+        return {**amd_gpu.rocm_env(chosen), "CUDA_VISIBLE_DEVICES": ""}
     if runtime == "vulkan":
         return {"CUDA_VISIBLE_DEVICES": ""}
     return {"CUDA_VISIBLE_DEVICES": ids}

@@ -114,3 +114,42 @@ def test_amd_hosts_take_the_vulkan_build_of_llama_cpp_only() -> None:
         patch("ocabra.core.amd_gpu.discover", return_value=[]),
     ):
         assert backend_installer.prebuilt_flavor("llamacpp_mks") is None
+
+
+def test_requested_and_installed_flavors() -> None:
+    with (
+        patch.object(backend_installer, "cuda_driver_available", return_value=True),
+        patch("ocabra.core.amd_gpu.discover", return_value=[]),
+    ):
+        assert backend_installer.prebuilt_flavor("llama_cpp", "rocm") == "rocm"
+        assert backend_installer.prebuilt_flavor("llama_cpp", "auto", "rocm") == "rocm"
+        assert backend_installer.prebuilt_flavor("llama_cpp", None, "cuda") is None
+        assert backend_installer.prebuilt_flavor("llama_cpp", "cuda", "vulkan") is None
+        assert backend_installer.prebuilt_flavor("whisper_cpp", "rocm") is None
+
+
+def _rocm_build(devices: list[dict] | None = None) -> dict:
+    return {
+        "backend": "llama_cpp",
+        "installed": True,
+        "gpuRuntime": "rocm",
+        "hipTargets": "gfx1030;gfx1100",
+        "listDevices": {"devices": devices if devices is not None else [{"name": "ROCm0"}]},
+    }
+
+
+def test_rocm_build_needs_dev_kfd() -> None:
+    host = {
+        "renderNodes": [{"path": "/dev/dri/renderD128", "gid": 992, "accessible": True}],
+        "groups": [1000, 992],
+    }
+    no_kfd = gpu_diagnostics.problems(_report(host=host, llamaBuilds=[_rocm_build()]))
+    assert any("/dev/kfd" in p and "setup.sh --amd" in p for p in no_kfd)
+    closed = gpu_diagnostics.problems(
+        _report(host={**host, "kfd": True, "kfdAccessible": False}, llamaBuilds=[_rocm_build()])
+    )
+    assert any("OCABRA_VIDEO_GID" in p for p in closed)
+    fine = {**host, "kfd": True, "kfdAccessible": True}
+    assert gpu_diagnostics.problems(_report(host=fine, llamaBuilds=[_rocm_build()])) == []
+    blind = gpu_diagnostics.problems(_report(host=fine, llamaBuilds=[_rocm_build([])]))
+    assert any("(ROCm) no ve ninguna GPU" in p and "Vulkan" in p for p in blind)

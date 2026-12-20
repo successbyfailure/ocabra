@@ -279,6 +279,13 @@ def remote_change_allowed(rules: PeerRules, method: str, path: str) -> tuple[boo
     return False, "read_only"
 
 
+def _changing_get(path: str) -> bool:
+    """GETs that change the node: the EventSource alias of a backend install
+    (a browser's EventSource can only GET). They need the same permission as
+    the POST, not just the panel view."""
+    return path.startswith("/ocabra/backends/") and path.endswith("/install")
+
+
 def remote_view_allowed(rules: PeerRules) -> bool:
     """Whether the peer's panel may look at this node at all (GETs)."""
     return bool(
@@ -312,7 +319,7 @@ async def gate(
             503, "outside_hours", f"This node serves the federation from {start}:00 to {end}:00"
         )
     if clean.startswith("/ocabra/") and clean != "/ocabra/federation/heartbeat":
-        if method == "GET":
+        if method == "GET" and not _changing_get(clean):
             if not remote_view_allowed(rules):
                 return _refuse(403, "panel_not_allowed", "This node does not open its panel to you")
         else:

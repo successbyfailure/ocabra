@@ -16,6 +16,11 @@
 #   ENABLE_VULKAN             "ON" | "OFF"   (default OFF): ggml's Vulkan backend
 #                             (AMD/Intel GPUs). Implies ENABLE_CUDA=OFF.
 #   VULKAN_CMAKE_FLAGS        extra cmake flags for it (e.g. -DVulkan_INCLUDE_DIR=...)
+#   ENABLE_HIP                "ON" | "OFF"   (default OFF): ggml's HIP backend
+#                             (AMD GPUs with ROCm). Implies ENABLE_CUDA=OFF and
+#                             needs a ROCm toolchain (hipconfig) in PATH.
+#   HIP_TARGETS               AMDGPU_TARGETS for it (default RDNA2/3/4:
+#                             "gfx1030;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201")
 #
 # Output: ${BIN_DIR}/llama-server, plus any libggml*.so/libllama*.so referenced
 # by the binary, copied next to it for LD_LIBRARY_PATH-free loading.
@@ -44,6 +49,18 @@ BUILD_JOBS="${BUILD_JOBS:-$(( $(nproc 2>/dev/null || echo 4) / 2 ))}"
 [[ "${BUILD_JOBS}" -gt 8 ]] && BUILD_JOBS=8
 
 ENABLE_VULKAN="${ENABLE_VULKAN:-OFF}"
+ENABLE_HIP="${ENABLE_HIP:-OFF}"
+HIP_TARGETS="${HIP_TARGETS:-gfx1030;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201}"
+HIP_FLAGS=(-DGGML_HIP=OFF)
+if [[ "${ENABLE_HIP}" == "ON" ]]; then
+    # gfx1031/1032 (RX 6700/6600) run the gfx1030 kernels through
+    # HSA_OVERRIDE_GFX_VERSION, which oCabra sets at launch (amd_gpu.rocm_env).
+    HIP_FLAGS=(-DGGML_HIP=ON "-DAMDGPU_TARGETS=${HIP_TARGETS}" "-DGPU_TARGETS=${HIP_TARGETS}")
+    export HIPCXX="${HIPCXX:-$(hipconfig -l)/clang}"
+    export HIP_PATH="${HIP_PATH:-$(hipconfig -R)}"
+    ENABLE_CUDA=OFF
+    ENABLE_VULKAN=OFF
+fi
 if [[ "${ENABLE_VULKAN}" == "ON" ]]; then
     # One GPU backend per package (llama_fit.binary_gpu_runtime tells them
     # apart by the library next to the binary).
@@ -52,7 +69,7 @@ fi
 LLAMA_CUDA_NCCL="${LLAMA_CUDA_NCCL:-ON}"
 NCCL_VERSION="${NCCL_VERSION:-2.31.2}"
 
-echo "[install_llama_cpp] cmake build (CUDA=${ENABLE_CUDA}, VULKAN=${ENABLE_VULKAN}, archs=${LLAMA_CUDA_ARCHITECTURES}, jobs=${BUILD_JOBS}, nccl=${LLAMA_CUDA_NCCL})"
+echo "[install_llama_cpp] cmake build (CUDA=${ENABLE_CUDA}, VULKAN=${ENABLE_VULKAN}, HIP=${ENABLE_HIP}, archs=${LLAMA_CUDA_ARCHITECTURES}, jobs=${BUILD_JOBS}, nccl=${LLAMA_CUDA_NCCL})"
 
 # CUDA driver stub — the build links against libcuda for symbol resolution but
 # the real driver is provided at runtime by the host via /usr/lib/.../libcuda.so.1.
@@ -118,6 +135,7 @@ cmake -S . -B build \
     -DGGML_CUDA="${ENABLE_CUDA}" \
     -DGGML_VULKAN="${ENABLE_VULKAN}" \
     ${VULKAN_CMAKE_FLAGS:-} \
+    "${HIP_FLAGS[@]}" \
     -DCMAKE_CUDA_ARCHITECTURES="${LLAMA_CUDA_ARCHITECTURES}" \
     -DLLAMA_CURL=OFF \
     -DLLAMA_USE_PREBUILT_UI=OFF \
@@ -134,7 +152,7 @@ else
     echo "[install_llama_cpp] WARN: llama-fit-params not built; memory estimates use oCabra's formulas"
 fi
 
-# llama-bench (optional, LLAMA_BUILD_BENCH=ON): the Vulkan package carries it
+# llama-bench (optional, LLAMA_BUILD_BENCH=ON): the Vulkan/ROCm packages carry it
 # so a node with a new kind of GPU can be measured without a toolchain.
 BENCH_BUILT=0
 if [[ "${LLAMA_BUILD_BENCH:-OFF}" == "ON" ]] \

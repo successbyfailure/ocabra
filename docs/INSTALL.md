@@ -205,13 +205,31 @@ through **Vulkan**; nothing from AMD (ROCm) is needed on the host, only the
 - Only llama.cpp uses the card. Backends built for CUDA (vLLM, diffusers,
   faster-whisper, the optional services) run on the CPU or not at all.
 
+**ROCm (optional, faster on RDNA2 and newer).** Vulkan is the default because
+it works on any Radeon. For more speed on an RX 6000/7000/9000, install the
+ROCm build: **Backends → llama.cpp → Cambiar build → ROCm** (or
+`POST /ocabra/backends/llamacpp_mks/install` with
+`{"method": "oci", "flavor": "rocm"}`). It carries its own ROCm runtime and
+the rocBLAS kernels for gfx1030, gfx1100–1102 and gfx1200–1201; the host
+still needs only the `amdgpu` driver, plus `/dev/kfd`, which setup.sh hands
+to the api (`docker-compose.rocm.yml`) whenever the host has it.
+
+- Cards outside that list but close to one run its kernels through
+  `HSA_OVERRIDE_GFX_VERSION`, which oCabra sets per worker: the RX 6700/6600/
+  6500 (gfx1031/1032/1034) as gfx1030, the 780M (gfx1103) as gfx1100. A value
+  you set yourself in the api's environment wins.
+- Updates keep the build you chose. **Cambiar build → Vulkan** goes back.
+- If the ROCm build does not see the card, the diagnostics below say why
+  (no `/dev/kfd`, no permission, a target it has no kernels for).
+
 **Diagnosing a node**: `GET /ocabra/diagnostics/gpu` (or the federation's
 **Diagnóstico** dialog on the hub) shows the vendor, whether the api can open
 `/dev/dri`, what each installed llama.cpp sees (`llama-server
 --list-devices`) and what to do when something is wrong. The full log of a
 model's llama.cpp worker is under `/ocabra/diagnostics/worker-logs`.
 
-The Vulkan package also ships `llama-bench` to measure the card:
+The Vulkan and ROCm packages also ship `llama-bench` to measure the card
+(the ROCm one needs no `VK_ADD_DRIVER_FILES`):
 
 ```bash
 docker compose exec api sh -c 'B=/data/backends/llamacpp_mks/bin; \

@@ -66,6 +66,8 @@ class AmdCard:
     #: ``gfx1032``-style target from the KFD topology (None without it). Tells
     #: whether a ROCm build would need ``HSA_OVERRIDE_GFX_VERSION``.
     gfx_target: str | None = None
+    #: ROCm's id for the card (``GPU-<unique_id>``, ``ROCR_VISIBLE_DEVICES``).
+    rocm_uuid: str | None = None
     extra: dict = field(default_factory=dict)
 
 
@@ -131,34 +133,88 @@ def _hwmon_dir(device_dir: Path) -> Path | None:
     return None
 
 
-def _gfx_target(pci_slot: str, kfd_nodes: Path = SYSFS_KFD_NODES) -> str | None:
-    """``gfx1032`` for the KFD node at this PCI address, if KFD is there."""
+def _kfd_node(pci_slot: str, kfd_nodes: Path = SYSFS_KFD_NODES) -> dict[str, int]:
+    """Properties of the KFD node at this PCI address (empty without KFD)."""
     try:
         domain, bus, devfn = pci_slot.split(":")
         dev, fn = devfn.split(".")
         location = (int(bus, 16) << 8) | (int(dev, 16) << 3) | int(fn, 16)
         domain_id = int(domain, 16)
     except ValueError:
-        return None
+        return {}
     try:
         nodes = sorted(kfd_nodes.iterdir())
     except OSError:
-        return None
+        return {}
     for node in nodes:
         props: dict[str, int] = {}
         for line in (_read(node / "properties") or "").splitlines():
             parts = line.split()
             if len(parts) == 2 and parts[1].lstrip("-").isdigit():
                 props[parts[0]] = int(parts[1])
-        if props.get("location_id") != location or props.get("domain", 0) != domain_id:
-            continue
-        version = props.get("gfx_target_version")
-        if not version:
-            return None
-        # 100302 → gfx1032; 90010 → gfx90a (minor/stepping in hex).
-        major, minor, step = version // 10000, (version // 100) % 100, version % 100
-        return f"gfx{major}{minor:x}{step:x}"
-    return None
+        if props.get("location_id") == location and props.get("domain", 0) == domain_id:
+            return props
+    return {}
+
+
+def _gfx_target(props: dict[str, int]) -> str | None:
+    version = props.get("gfx_target_version")
+    if not version:
+        return None
+    # 100302 → gfx1032; 90010 → gfx90a (minor/stepping in hex).
+    major, minor, step = version // 10000, (version // 100) % 100, version % 100
+    return f"gfx{major}{minor:x}{step:x}"
+
+
+def _rocm_uuid(props: dict[str, int]) -> str | None:
+    unique = props.get("unique_id")
+    return f"GPU-{unique:016x}" if unique else None
+
+
+#: Cards ROCm has no kernels for that run those of a close relative. The RDNA2
+#: siblings of the RX 6800 (gfx1030: RX 6700/6600/6500, gfx1031/1032/1034)
+#: are the classic case; the 780M APU (gfx1103) runs gfx1100's.
+_HSA_OVERRIDES = {
+    "gfx1031": "10.3.0",
+    "gfx1032": "10.3.0",
+    "gfx1033": "10.3.0",
+    "gfx1034": "10.3.0",
+    "gfx1035": "10.3.0",
+    "gfx1036": "10.3.0",
+    "gfx1103": "11.0.0",
+}
+
+
+def hsa_override(gfx_targets: list[str | None]) -> str | None:
+    """``HSA_OVERRIDE_GFX_VERSION`` for these cards, if they need one (and
+    agree on it: it applies to the whole process)."""
+    wanted = {_HSA_OVERRIDES.get(g or "") for g in gfx_targets}
+    wanted.discard(None)
+    return wanted.pop() if len(wanted) == 1 else None
+
+
+def rocm_env(visible: list[int], cards: list[AmdCard] | None = None) -> dict[str, str]:
+    """Environment for a ROCm worker restricted to oCabra's GPUs ``visible``.
+
+    ``ROCR_VISIBLE_DEVICES`` by card UUID, so an APU that ROCm also lists
+    cannot shift the numbering; the HIP devices are then ``0..n-1`` in the
+    order given (what ``llama_fit.device_name`` assumes). Plus the
+    ``HSA_OVERRIDE_GFX_VERSION`` a card outside ROCm's list needs, unless the
+    operator already set one.
+    """
+    if not visible:
+        return {"ROCR_VISIBLE_DEVICES": "-1", "HIP_VISIBLE_DEVICES": "-1"}
+    by_index = {c.index: c for c in (cards if cards is not None else discover())}
+    chosen = [by_index.get(i) for i in visible]
+    env: dict[str, str] = {}
+    if chosen and all(c is not None and c.rocm_uuid for c in chosen):
+        env["ROCR_VISIBLE_DEVICES"] = ",".join(c.rocm_uuid for c in chosen)  # type: ignore[union-attr]
+    else:
+        env["HIP_VISIBLE_DEVICES"] = ",".join(str(i) for i in visible)
+    override = hsa_override([c.gfx_target for c in chosen if c is not None])
+    if override and not os.environ.get("HSA_OVERRIDE_GFX_VERSION"):
+        env["HSA_OVERRIDE_GFX_VERSION"] = override
+    return env
 
 
 def discover(root: Path = SYSFS_DRM, kfd_nodes: Path = SYSFS_KFD_NODES) -> list[AmdCard]:
@@ -186,6 +242,7 @@ def discover(root: Path = SYSFS_DRM, kfd_nodes: Path = SYSFS_KFD_NODES) -> list[
     cards: list[AmdCard] = []
     for slot in sorted(found):
         card, device_dir, device_id = found[slot]
+        props = _kfd_node(slot, kfd_nodes)
         cards.append(
             AmdCard(
                 index=0,
@@ -196,7 +253,8 @@ def discover(root: Path = SYSFS_DRM, kfd_nodes: Path = SYSFS_KFD_NODES) -> list[
                 device_dir=device_dir,
                 hwmon_dir=_hwmon_dir(device_dir),
                 total_vram_mb=_mb(_read_int(device_dir / "mem_info_vram_total")),
-                gfx_target=_gfx_target(slot, kfd_nodes),
+                gfx_target=_gfx_target(props),
+                rocm_uuid=_rocm_uuid(props),
             )
         )
     if any(c.total_vram_mb >= DISCRETE_MIN_VRAM_MB for c in cards):
@@ -306,6 +364,7 @@ def hardware_info(cards: list[AmdCard]) -> dict:
                 "pciSlot": card.pci_slot,
                 "deviceId": card.device_id,
                 "gfxTarget": card.gfx_target,
+                "hsaOverride": _HSA_OVERRIDES.get(card.gfx_target or ""),
                 "vramTotalMb": card.total_vram_mb,
                 "powerLimitW": round(cap / 1e6, 1) if cap else None,
                 "powerDefaultLimitW": round(cap_default / 1e6, 1) if cap_default else None,

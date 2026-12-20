@@ -73,6 +73,16 @@ class InstallRequest(BaseModel):
             "backend updates it (the old folder is kept until the new one is in place)."
         ),
     )
+    flavor: Literal["auto", "vulkan", "rocm", "cuda"] | None = Field(
+        default=None,
+        description=(
+            "Which prebuilt llama.cpp build to download (llama_cpp and llamacpp_mks "
+            "only): 'vulkan' runs on any AMD (or NVIDIA) GPU with its own Mesa "
+            "driver; 'rocm' is faster on RDNA2+ AMD cards but needs /dev/kfd; "
+            "'cuda' is the NVIDIA build. 'auto'/omitted keeps the flavor already "
+            "installed, else picks Vulkan on AMD-only hosts and CUDA otherwise."
+        ),
+    )
 
 
 class BackendStateResponse(BaseModel):
@@ -255,7 +265,8 @@ async def install_backend(
 
     Args:
         backend_type: Backend identifier.
-        payload: ``InstallRequest`` with ``method`` (``auto``, ``oci`` or ``source``).
+        payload: ``InstallRequest`` with ``method`` (``auto``, ``oci`` or ``source``)
+            and, for llama.cpp, ``flavor`` (``auto``, ``vulkan``, ``rocm``, ``cuda``).
 
     Returns:
         ``text/event-stream`` with one ``data:`` line (backend state JSON) per
@@ -283,7 +294,9 @@ async def install_backend(
 
     async def _event_stream():
         try:
-            async for state in installer.install(backend_type, method=payload.method):
+            async for state in installer.install(
+                backend_type, method=payload.method, flavor=payload.flavor
+            ):
                 data = json.dumps(_state_to_dict(state))
                 yield f"data: {data}\n\n"
         except BackendAlreadyInstallingError as exc:
@@ -312,7 +325,7 @@ async def install_backend(
     "/backends/{backend_type}/install",
     summary="Install a backend (GET alias for EventSource)",
     description=(
-        "GET variant of install that accepts `method` as a query parameter. Exists "
+        "GET variant of install that accepts `method` (and `flavor`) as query parameters. Exists "
         "because the browser `EventSource` API only issues GET requests. Same SSE "
         "behaviour as POST."
     ),
@@ -329,6 +342,7 @@ async def install_backend_get(
     backend_type: str,
     request: Request,
     method: str = "auto",
+    flavor: str | None = None,
     _user: UserContext = Depends(require_role("model_manager")),
 ) -> StreamingResponse:
     """GET alias of the install stream, for the browser ``EventSource`` API.
@@ -339,13 +353,14 @@ async def install_backend_get(
     Args:
         backend_type: Backend identifier.
         method: Install method as a query parameter (default ``auto``).
+        flavor: llama.cpp build (``auto``, ``vulkan``, ``rocm``, ``cuda``).
 
     Returns:
         The same ``text/event-stream`` as ``POST /backends/{backend_type}/install``.
     """
     return await install_backend(
         backend_type,
-        InstallRequest(method=method),
+        InstallRequest(method=method, flavor=flavor),
         request,
         _user,
     )

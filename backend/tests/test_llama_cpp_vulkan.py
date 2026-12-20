@@ -122,3 +122,28 @@ async def test_vulkan_launch_environment(tmp_path: Path) -> None:
     assert env["CUDA_VISIBLE_DEVICES"] == ""
     assert env["VK_ADD_DRIVER_FILES"].endswith("radeon_icd.x86_64.json")
     assert cmd[cmd.index("--device") + 1] == "Vulkan0"
+
+
+def test_rocm_visibility_uses_the_card_uuid_and_hides_cuda(monkeypatch) -> None:
+    from ocabra.core import amd_gpu
+
+    card = amd_gpu.AmdCard(
+        index=0,
+        card="card1",
+        pci_slot="0000:03:00.0",
+        device_id="0x73ef",
+        name="RX 6650 XT",
+        device_dir=Path("/x"),
+        hwmon_dir=None,
+        total_vram_mb=8192,
+        gfx_target="gfx1032",
+        rocm_uuid="GPU-00000000000000aa",
+    )
+    monkeypatch.delenv("HSA_OVERRIDE_GFX_VERSION", raising=False)
+    with patch.object(amd_gpu, "discover", return_value=[card]):
+        env = llama_fit.visibility_env("rocm", [0], 99)
+    assert env == {
+        "ROCR_VISIBLE_DEVICES": "GPU-00000000000000aa",
+        "HSA_OVERRIDE_GFX_VERSION": "10.3.0",
+        "CUDA_VISIBLE_DEVICES": "",
+    }

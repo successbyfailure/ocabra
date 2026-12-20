@@ -19,4 +19,5 @@ services:
       - /dev/dri:/dev/dri
     group_add:
       - "${OCABRA_RENDER_GID:-${OCABRA_GID:-1000}}"
-      - "${OCABRA_VIDEO_GID:-${OCABRA_GID:-1000}}"
+      # Must differ from the line above: compose rejects repeated items.
+      - "${OCABRA_VIDEO_GID:-video}"

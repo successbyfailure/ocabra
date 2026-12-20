@@ -708,7 +708,13 @@ class LlamaCppBackend(BackendInterface):
             "argv": cmd[2:],
             "env": {
                 key: env[key]
-                for key in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "VK_ADD_DRIVER_FILES")
+                for key in (
+                    "CUDA_VISIBLE_DEVICES",
+                    "HIP_VISIBLE_DEVICES",
+                    "ROCR_VISIBLE_DEVICES",
+                    "HSA_OVERRIDE_GFX_VERSION",
+                    "VK_ADD_DRIVER_FILES",
+                )
                 if key in env and (key == "CUDA_VISIBLE_DEVICES" or env[key])
             },
             "visibleGpus": visible_gpus,

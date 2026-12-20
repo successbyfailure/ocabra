@@ -11,6 +11,9 @@ export type BackendInstallStatus =
 
 export type BackendInstallMethod = "auto" | "oci" | "source"
 
+/** Prebuilt llama.cpp build: Vulkan or ROCm for AMD, CUDA for NVIDIA. */
+export type BackendBuildFlavor = "auto" | "vulkan" | "rocm" | "cuda"
+
 export type BackendInstallSource = "oci" | "source" | "built-in" | null
 
 export interface BackendModuleState {

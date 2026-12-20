@@ -1,0 +1,10 @@
+# ROCm for an AMD install: /dev/kfd for the api, so the ROCm build of
+# llama.cpp (llama_cpp-rocm / llamacpp_mks-rocm, Backends → install → ROCm)
+# can reach the card. Goes on top of docker-compose.amd.yml; `bash setup.sh
+# --amd` adds it to COMPOSE_FILE when the host has /dev/kfd (the amdgpu driver
+# creates it), so that a host without it still starts (Vulkan only needs
+# /dev/dri). /dev/kfd belongs to the `render` group, already added there.
+services:
+  api:
+    devices:
+      - /dev/kfd:/dev/kfd

@@ -50,3 +50,32 @@ describe("GpuReportSection", () => {
     expect(screen.getByText(/Mesa 25.0.7/)).toBeTruthy()
   })
 })
+
+describe("GpuReportSection with ROCm", () => {
+  it("shows /dev/kfd, the gfx override and the ROCm build", () => {
+    render(
+      <GpuReportSection
+        report={{
+          ...report,
+          amdCards: [{ ...report.amdCards[0], hsaOverride: "10.3.0" }],
+          host: { ...report.host, kfd: true, kfdAccessible: true },
+          llamaBuilds: [
+            {
+              ...report.llamaBuilds[1],
+              gpuRuntime: "rocm",
+              mesa: null,
+              rocm: "7.2.4",
+              hipTargets: "gfx1030;gfx1100",
+              listDevices: { ok: true, devices: [{ name: "ROCm0", description: "AMD Radeon RX 6650 XT" }], output: "" },
+            },
+          ],
+          problems: [],
+        }}
+      />,
+    )
+    expect(screen.getByText(/\/dev\/kfd: sí/)).toBeTruthy()
+    expect(screen.getByText(/ROCm como 10.3.0/)).toBeTruthy()
+    expect(screen.getByText(/ROCm 7.2.4/)).toBeTruthy()
+    expect(screen.getByText(/ROCm0: AMD Radeon/)).toBeTruthy()
+  })
+})

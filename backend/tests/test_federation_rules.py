@@ -120,6 +120,10 @@ async def test_legacy_allow_downloads_still_lets_downloads_through():
         ("allow_remote_diagnostics", "POST", "/ocabra/models/x/smoke-test", True),
         ("allow_remote_diagnostics", "POST", "/ocabra/models/x/load", False),
         ("allow_remote_diagnostics", "PATCH", "/ocabra/config", False),
+        # The EventSource alias of an install is a GET that changes the node.
+        ("allow_remote_diagnostics", "GET", "/ocabra/backends/llama_cpp/install", False),
+        ("allow_remote_diagnostics", "GET", "/ocabra/diagnostics/gpu", True),
+        ("allow_remote_system", "GET", "/ocabra/backends/llama_cpp/install?flavor=rocm", True),
     ],
 )
 async def test_each_permission_opens_its_part(grant, method, path, allowed):

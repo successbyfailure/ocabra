@@ -25,6 +25,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
   no veía ninguna GPU y todo corría en CPU. Para el cliente no cambia nada:
   los mismos modelos y endpoints. Los backends que solo existen para CUDA
   (vLLM, diffusers, faster-whisper…) siguen sin poder usar la tarjeta.
+- **Build ROCm de llama.cpp para AMD**, opcional y más rápido que Vulkan en
+  las Radeon RX 6000 y posteriores: se elige al instalar
+  (`POST /ocabra/backends/{llama_cpp|llamacpp_mks}/install` acepta ahora
+  `flavor`: `auto`, `vulkan`, `rocm` o `cuda`; en el GET, como parámetro de
+  la URL) y las actualizaciones conservan el elegido. Sin `flavor` todo sigue
+  como antes.
 - **Diagnóstico de GPU de un nodo**: `GET /ocabra/diagnostics/gpu` (fabricante,
   qué dispositivos ve cada llama.cpp instalado, permisos de `/dev/dri` y
   conclusiones con qué hacer) y los logs completos de los workers de

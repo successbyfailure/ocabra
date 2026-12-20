@@ -211,7 +211,18 @@ if $AMD_GPU; then
     # The group that owns the render nodes on this host (numeric: the
     # container has no such group name), plus video for older setups.
     RENDER_GID="$(stat -c %g "$(ls /dev/dri/renderD* | head -1)")"
-    VIDEO_GID="$(getent group video | cut -d: -f3)"; VIDEO_GID="${VIDEO_GID:-$RENDER_GID}"
+    # A second group must differ from the first (compose rejects repeated
+    # group_add items): video, else the owner of /dev/kfd (ROCm), else the
+    # container's own `video` group by name.
+    VIDEO_GID="$(getent group video | cut -d: -f3)"
+    KFD_GID="$( [ -e /dev/kfd ] && stat -c %g /dev/kfd || true)"
+    if [ -z "$VIDEO_GID" ] || [ "$VIDEO_GID" = "$RENDER_GID" ]; then
+        if [ -n "$KFD_GID" ] && [ "$KFD_GID" != "$RENDER_GID" ]; then
+            VIDEO_GID="$KFD_GID"
+        else
+            VIDEO_GID=video
+        fi
+    fi
     GPU_ROWS="$(printf '%s\n' "$AMD_ROWS" | awk -F, 'NF {printf "%d, %s, AMD Radeon %s (%s)\n", n++, $2, $3, $1}')"
     GPU_COUNT="$(printf '%s\n' "$GPU_ROWS" | grep -c .)"
     BIGGEST_GPU="$(printf '%s\n' "$GPU_ROWS" | sort -t, -k2 -n -r | head -1 | cut -d, -f1 | tr -d ' ')"
@@ -361,16 +372,25 @@ fi
 # by every `docker compose` here through COMPOSE_FILE) and hw-monitor does not
 # try power limits or thermal caps.
 # With an AMD GPU: the same plus docker-compose.amd.yml, which hands /dev/dri
-# to the api with the host's render/video groups.
+# to the api with the host's render/video groups, and docker-compose.rocm.yml
+# (/dev/kfd, for the ROCm build of llama.cpp) when the host has /dev/kfd.
 AMD_COMPOSE_FILE="docker-compose.yml:docker-compose.cpu.yml:docker-compose.amd.yml"
+CURRENT_COMPOSE_FILE="$(env_value COMPOSE_FILE)"
+WAS_AMD=false
+case "$CURRENT_COMPOSE_FILE" in "$AMD_COMPOSE_FILE"*) WAS_AMD=true ;; esac
 if $CPU_ONLY; then
-    [ "$(env_value COMPOSE_FILE)" = "$AMD_COMPOSE_FILE" ] \
+    $WAS_AMD \
         && warn "This install used the AMD GPU; switching it to CPU only."
     set_env_value COMPOSE_FILE "docker-compose.yml:docker-compose.cpu.yml"
     set_env_value THERMAL_CAP_ENABLED false
     set_env_value GPU_THROTTLE_ENABLED false
 elif $AMD_GPU; then
-    set_env_value COMPOSE_FILE "$AMD_COMPOSE_FILE"
+    if [ -e /dev/kfd ]; then
+        set_env_value COMPOSE_FILE "$AMD_COMPOSE_FILE:docker-compose.rocm.yml"
+    else
+        warn "No /dev/kfd on this host: llama.cpp will use Vulkan (the ROCm build needs it)."
+        set_env_value COMPOSE_FILE "$AMD_COMPOSE_FILE"
+    fi
     set_env_value OCABRA_RENDER_GID "$RENDER_GID"
     set_env_value OCABRA_VIDEO_GID "$VIDEO_GID"
     # amdgpu's power cap cannot be set from the containers.
@@ -379,7 +399,7 @@ elif $AMD_GPU; then
 elif [ "$(env_value COMPOSE_FILE)" = "docker-compose.yml:docker-compose.cpu.yml" ]; then
     fatal "This install was set up without a GPU (COMPOSE_FILE in .env). Re-run with --cpu,
          or remove that line from .env to use the GPU."
-elif [ "$(env_value COMPOSE_FILE)" = "$AMD_COMPOSE_FILE" ]; then
+elif $WAS_AMD; then
     fatal "This install was set up for an AMD GPU (COMPOSE_FILE in .env). Re-run with --amd,
          or remove that line from .env to use an NVIDIA GPU."
 fi

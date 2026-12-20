@@ -27,18 +27,29 @@ interface LlamaBuild {
   ociRef: string | null
   gpuRuntime: string | null
   mesa: string | null
+  rocm?: string | null
+  hipTargets?: string | null
   listDevices: { ok: boolean; devices: { name: string; description: string }[]; output: string } | null
 }
 
 export interface GpuReport {
   vendor: string | null
-  amdCards: { index: number; name: string; pciSlot: string; gfxTarget: string | null; vramTotalMb: number }[]
+  amdCards: {
+    index: number
+    name: string
+    pciSlot: string
+    gfxTarget: string | null
+    hsaOverride?: string | null
+    vramTotalMb: number
+  }[]
   host: {
     kernel: string | null
     uid: number
     groups: number[]
     renderNodes: { path: string; gid: number | null; accessible: boolean }[]
     kfd: boolean
+    kfdAccessible?: boolean
+    hsaOverrideEnv?: string | null
     composeFile: string | null
   }
   llamaBuilds: LlamaBuild[]
@@ -280,13 +291,20 @@ export function GpuReportSection({ report }: { report: GpuReport }) {
         {nodes.length === 0
           ? "no montado"
           : nodes.map((n) => `${n.path.replace("/dev/dri/", "")} (gid ${n.gid}${n.accessible ? "" : ", sin permiso"})`).join(", ")}
+        {report.vendor === "amd"
+          ? ` · /dev/kfd: ${!report.host.kfd ? "no (sin ROCm)" : report.host.kfdAccessible === false ? "sin permiso" : "sí"}`
+          : ""}
+        {report.host.hsaOverrideEnv ? ` · HSA_OVERRIDE_GFX_VERSION=${report.host.hsaOverrideEnv}` : ""}
         {report.host.composeFile ? ` · ${report.host.composeFile}` : ""}
       </p>
       {report.amdCards.length > 0 && (
         <p className="text-muted-foreground">
           AMD:{" "}
           {report.amdCards
-            .map((c) => `${c.name} ${c.gfxTarget ?? ""} ${(c.vramTotalMb / 1024).toFixed(1)} GB (${c.pciSlot})`)
+            .map(
+              (c) =>
+                `${c.name} ${c.gfxTarget ?? ""}${c.hsaOverride ? ` (ROCm como ${c.hsaOverride})` : ""} ${(c.vramTotalMb / 1024).toFixed(1)} GB (${c.pciSlot})`,
+            )
             .join(" · ")}
         </p>
       )}
@@ -306,6 +324,8 @@ export function GpuReportSection({ report }: { report: GpuReport }) {
                 <span className="text-muted-foreground">
                   {b.gpuRuntime} · {b.version ?? "?"}
                   {b.mesa ? ` · Mesa ${b.mesa}` : ""}
+                  {b.rocm ? ` · ROCm ${b.rocm}` : ""}
+                  {b.hipTargets ? ` (${b.hipTargets.split(";").join(" ")})` : ""}
                   {b.ociRef ? ` · ${b.ociRef.split(":").pop()}` : ""}
                 </span>
                 {" → "}

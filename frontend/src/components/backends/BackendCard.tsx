@@ -17,11 +17,21 @@ import { BackendGlyph } from "@/components/dashboard/BackendIcon"
 import { InstallProgressBar } from "@/components/backends/InstallProgressBar"
 import { api } from "@/api/client"
 import { formatDate, formatMb } from "@/lib/format"
-import type { BackendInstallMethod, BackendModuleState, BackendPublishedInfo } from "@/types"
+import { FLAVOR_CHOICES, FLAVOR_LABELS, GPU_FLAVORED_BACKENDS } from "@/lib/backendFlavors"
+import type {
+  BackendBuildFlavor,
+  BackendInstallMethod,
+  BackendModuleState,
+  BackendPublishedInfo,
+} from "@/types"
 
 interface BackendCardProps {
   backend: BackendModuleState
-  onInstall: (backendType: string, method: BackendInstallMethod) => void
+  onInstall: (
+    backendType: string,
+    method: BackendInstallMethod,
+    flavor?: BackendBuildFlavor,
+  ) => void
   onCancelInstall: (backendType: string) => void
   onUninstall: (backend: BackendModuleState) => void
   onUpdate?: (backend: BackendModuleState) => void
@@ -116,6 +126,7 @@ export function BackendCard({
   onOffer,
 }: BackendCardProps) {
   const [installMenuOpen, setInstallMenuOpen] = useState(false)
+  const flavored = GPU_FLAVORED_BACKENDS.has(backend.backendType)
   const [offer, setOffer] = useState<BackendPublishedInfo | null>(null)
   const status = backend.installStatus
   const published = offer?.published ?? null
@@ -310,6 +321,21 @@ export function BackendCard({
                   <Hammer size={14} />
                   Desde el código
                 </DropdownMenu.Item>
+                {flavored && (
+                  <>
+                    <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                    {FLAVOR_CHOICES.map(({ flavor, hint }) => (
+                      <DropdownMenu.Item
+                        key={flavor}
+                        className="flex cursor-pointer flex-col items-start rounded-sm px-2 py-1.5 text-sm outline-none hover:bg-muted focus:bg-muted"
+                        onSelect={() => onInstall(backend.backendType, "oci", flavor)}
+                      >
+                        <span>Precompilado {FLAVOR_LABELS[flavor]}</span>
+                        <span className="text-xs text-muted-foreground">{hint}</span>
+                      </DropdownMenu.Item>
+                    ))}
+                  </>
+                )}
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
@@ -353,6 +379,39 @@ export function BackendCard({
                 <Cpu size={14} />
                 Engines compilados
               </Link>
+            )}
+            {flavored && (
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    title="Reinstalar con otro build de GPU (Vulkan o ROCm para AMD, CUDA para NVIDIA)"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    <Cpu size={14} />
+                    Cambiar build
+                    <ChevronDown size={14} />
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    className="z-50 min-w-[200px] rounded-md border border-border bg-card p-1 shadow-md"
+                    sideOffset={4}
+                    align="start"
+                  >
+                    {FLAVOR_CHOICES.map(({ flavor, hint }) => (
+                      <DropdownMenu.Item
+                        key={flavor}
+                        className="flex cursor-pointer flex-col items-start rounded-sm px-2 py-1.5 text-sm outline-none hover:bg-muted focus:bg-muted"
+                        onSelect={() => onInstall(backend.backendType, "oci", flavor)}
+                      >
+                        <span>{FLAVOR_LABELS[flavor]}</span>
+                        <span className="text-xs text-muted-foreground">{hint}</span>
+                      </DropdownMenu.Item>
+                    ))}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
             )}
             {(offer?.updateAvailable || backend.hasUpdate) && onUpdate && (
               <button

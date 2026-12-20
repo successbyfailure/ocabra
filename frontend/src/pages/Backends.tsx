@@ -11,7 +11,8 @@ import { BackendDefaults, hasBackendDefaults } from "@/components/backends/Backe
 import { useBackendsStore } from "@/stores/backendsStore"
 import { cn } from "@/lib/cn"
 import { formatMb } from "@/lib/format"
-import type { BackendInstallMethod, BackendModuleState, BackendPublishedInfo, ServerConfig } from "@/types"
+import { FLAVOR_LABELS } from "@/lib/backendFlavors"
+import type { BackendBuildFlavor, BackendInstallMethod, BackendModuleState, BackendPublishedInfo, ServerConfig } from "@/types"
 
 /** Para qué sirve cada backend, a partir de sus etiquetas. */
 const USES: { key: string; label: string; tags: string[] }[] = [
@@ -70,10 +71,15 @@ export function Backends() {
     void fetchAll()
   }, [fetchAll])
 
-  const handleInstall = (backendType: string, method: BackendInstallMethod) => {
-    install(backendType, method)
+  const handleInstall = (
+    backendType: string,
+    method: BackendInstallMethod,
+    flavor?: BackendBuildFlavor,
+  ) => {
+    install(backendType, method, flavor)
     const how = { auto: "", oci: " (precompilado)", source: " desde el código" }[method]
-    toast.success(`Instalando ${backendType}${how}`)
+    const build = flavor && flavor !== "auto" ? ` · build ${FLAVOR_LABELS[flavor]}` : ""
+    toast.success(`Instalando ${backendType}${how}${build}`)
   }
 
   const handleCancel = (backendType: string) => {

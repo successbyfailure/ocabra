@@ -1447,3 +1447,47 @@ async def test_first_start_installs_llamacpp_mks(
     assert out == expected
     assert asked == (["llamacpp_mks"] if scenario in ("fresh", "fails") else [])
     assert ("initial_backends_done" in saved) is flag
+
+
+@pytest.mark.asyncio
+async def test_requested_rocm_flavor_is_downloaded_on_a_cuda_host(
+    worker_pool: WorkerPool, backends_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """«flavor=rocm» downloads <type>-rocm even where the host would pick CUDA,
+    and an update afterwards keeps the flavor of what is installed."""
+    from ocabra.core import backend_installer as bi
+
+    inst = BackendInstaller(
+        backends_dir=backends_dir,
+        worker_pool=worker_pool,
+        backend_registry={"llama_cpp": _InstallableMockBackend()},
+    )
+    await inst.start()
+    seen: list[str | None] = []
+
+    async def gen(self, backend_type, backend, spec):  # noqa: ANN001
+        seen.append(await self.flavor_for(backend_type))
+        state = self._states[backend_type]
+        state.install_status = BackendInstallStatus.INSTALLED
+        yield state
+
+    monkeypatch.setattr(bi, "cuda_driver_available", lambda: True)
+    monkeypatch.setattr(BackendInstaller, "_oci_available", AsyncMock(return_value=True))
+    monkeypatch.setattr(BackendInstaller, "_install_from_oci", gen)
+    await _collect_states(inst.install("llama_cpp", method="auto", flavor="rocm"))
+    assert seen == ["rocm"]
+    assert inst._requested_flavor == {}  # only for the install that asked
+
+    (backends_dir / "llama_cpp").mkdir(parents=True, exist_ok=True)
+    (backends_dir / "llama_cpp" / "metadata.json").write_text('{"gpu_runtime": "rocm"}')
+    await _collect_states(inst.install("llama_cpp", method="auto"))
+    await _collect_states(inst.install("llama_cpp", method="auto", flavor="cuda"))
+    assert seen == ["rocm", "rocm", None]
+
+
+@pytest.mark.asyncio
+async def test_unknown_or_misplaced_flavor_is_refused(installer: BackendInstaller) -> None:
+    with pytest.raises(ValueError, match="flavor"):
+        await _collect_states(installer.install("mock", flavor="metal"))
+    with pytest.raises(ValueError, match="no rocm build"):
+        await _collect_states(installer.install("mock", flavor="rocm"))

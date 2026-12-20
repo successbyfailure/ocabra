@@ -81,15 +81,39 @@ def cuda_driver_available() -> bool:
     return True
 
 
-def prebuilt_flavor(backend_type: str) -> str | None:
+PREBUILT_FLAVORS = ("vulkan", "rocm")
+
+
+def prebuilt_flavor(
+    backend_type: str, requested: str | None = None, installed: str | None = None
+) -> str | None:
     """Which published build of *backend_type* suits this host.
 
-    ``None`` is the plain (CUDA) one. llama.cpp on a host whose only GPUs are
-    AMD takes the Vulkan build (``<type>-vulkan``), which carries its own
-    Mesa RADV driver; without NVIDIA or AMD there is no prebuilt flavor and
-    the CUDA one is skipped by the caller (CPU build from source).
+    ``None`` is the plain (CUDA) one. Only llama.cpp has flavors:
+    ``vulkan`` (carries its own Mesa RADV driver, works on any AMD card) and
+    ``rocm`` (HIP, faster on RDNA2+ but needs ``/dev/kfd``).
+
+    Args:
+        requested: What the operator asked for: ``"vulkan"``/``"rocm"`` force
+            that build, ``"cuda"`` forces the plain one, ``None``/``"auto"``
+            decide here.
+        installed: ``gpu_runtime`` of the copy already installed. On ``auto``
+            an update keeps the flavor the operator chose before (a ROCm
+            install is not silently swapped back to Vulkan).
+
+    On ``auto`` a host whose only GPUs are AMD takes Vulkan; without NVIDIA
+    or AMD there is no prebuilt flavor and the CUDA one is skipped by the
+    caller (CPU build from source).
     """
-    if backend_type not in CUDA_PREBUILT or cuda_driver_available():
+    if backend_type not in CUDA_PREBUILT:
+        return None
+    if requested in PREBUILT_FLAVORS:
+        return requested
+    if requested == "cuda":
+        return None
+    if installed in PREBUILT_FLAVORS:
+        return installed
+    if cuda_driver_available():
         return None
     from ocabra.core import amd_gpu
 
@@ -245,6 +269,8 @@ class BackendInstaller:
         self._pip_progress_enabled = True
         # backend_type -> (monotonic time, published summary | None)
         self._published_cache: dict[str, tuple[float, dict | None]] = {}
+        # backend_type -> flavor the operator asked for in the running install
+        self._requested_flavor: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Registry helpers
@@ -388,14 +414,27 @@ class BackendInstaller:
 
         if not settings.backend_oci_repository:
             return None
-        cached = self._published_cache.get(backend_type)
+        flavor = await self.flavor_for(backend_type)
+        key = f"{backend_type}:{flavor or ''}"
+        cached = self._published_cache.get(key)
         if cached and not refresh and time.monotonic() - cached[0] < 600:
             return cached[1]
-        flavor = await asyncio.to_thread(prebuilt_flavor, backend_type)
         found = await inspect_backend(settings.backend_oci_repository, backend_type, flavor)
         summary = found.summary() if found else None
-        self._published_cache[backend_type] = (time.monotonic(), summary)
+        self._published_cache[key] = (time.monotonic(), summary)
         return summary
+
+    async def flavor_for(self, backend_type: str) -> str | None:
+        """Prebuilt flavor for *backend_type*: the one asked for in the
+        install running now, else the installed one, else what the host has."""
+        meta = read_backend_metadata(self._backends_dir, backend_type) or {}
+        installed = meta.get("gpu_runtime")
+        return await asyncio.to_thread(
+            prebuilt_flavor,
+            backend_type,
+            self._requested_flavor.get(backend_type),
+            installed if isinstance(installed, str) else None,
+        )
 
     # ------------------------------------------------------------------
     # Query API
@@ -422,7 +461,7 @@ class BackendInstaller:
     # ------------------------------------------------------------------
 
     async def install(
-        self, backend_type: str, method: str = "auto"
+        self, backend_type: str, method: str = "auto", flavor: str | None = None
     ) -> AsyncIterator[BackendModuleState]:
         """Install *backend_type* and yield :class:`BackendModuleState` updates.
 
@@ -463,6 +502,10 @@ class BackendInstaller:
 
         if method not in {"source", "oci", "auto"}:
             raise ValueError(f"Unknown install method '{method}'")
+        if flavor not in {None, "auto", "cuda", *PREBUILT_FLAVORS}:
+            raise ValueError(f"Unknown build flavor '{flavor}'")
+        if flavor in PREBUILT_FLAVORS and backend_type not in CUDA_PREBUILT:
+            raise ValueError(f"Backend '{backend_type}' has no {flavor} build")
 
         backend = self._backends[backend_type]
         spec = backend.install_spec
@@ -485,21 +528,23 @@ class BackendInstaller:
         async def _runner() -> None:
             async with lock:
                 self._install_logs[backend_type] = []
+                if flavor and flavor != "auto":
+                    self._requested_flavor[backend_type] = flavor
+                else:
+                    self._requested_flavor.pop(backend_type, None)
                 try:
                     use_oci = method == "oci"
                     if method == "auto":
                         use_oci = await self._oci_available(backend_type)
-                    flavor = await asyncio.to_thread(prebuilt_flavor, backend_type)
-                    if flavor:
-                        self._log(
-                            backend_type,
-                            f"No NVIDIA driver but AMD GPUs here: using the {flavor} build",
-                        )
+                    chosen = await self.flavor_for(backend_type)
+                    if chosen:
+                        self._log(backend_type, f"Using the {chosen} build of {backend_type}")
                     if (
                         use_oci
                         and method == "auto"
                         and backend_type in CUDA_PREBUILT
-                        and not flavor
+                        and not chosen
+                        and flavor != "cuda"
                     ):
                         if not cuda_driver_available():
                             # The published build links libcuda: on a node
@@ -543,6 +588,7 @@ class BackendInstaller:
                     self._states[backend_type] = err_state
                     queue.put_nowait(err_state)
                 finally:
+                    self._requested_flavor.pop(backend_type, None)
                     queue.put_nowait(None)
 
         task = asyncio.create_task(_runner(), name=f"install-{backend_type}")
@@ -657,7 +703,7 @@ class BackendInstaller:
         )
         yield self._snapshot(state)
         try:
-            flavor = await asyncio.to_thread(prebuilt_flavor, backend_type)
+            flavor = await self.flavor_for(backend_type)
             published = await inspect_backend(settings.backend_oci_repository, backend_type, flavor)
             if published is None:
                 raise RuntimeError(
