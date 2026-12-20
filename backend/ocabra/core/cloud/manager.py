@@ -1182,6 +1182,16 @@ class CloudNodeManager:
                         )
                         self._recipe_tasks.add(task)
                         task.add_done_callback(self._recipe_tasks.discard)
+                    if (
+                        peer is not None
+                        and peer.online
+                        and int((peer.load or {}).get("active_requests") or 0) > 0
+                    ):
+                        # Working on something (a video from its own panel, a
+                        # request a peer sent it): not idle, even if nothing
+                        # went through our proxy. 2026-12-20: a pod generating
+                        # videos from its remote panel was shut down as idle.
+                        row.last_active_at = now
                     if peer is not None and peer.last_proxied_at:
                         active = datetime.fromtimestamp(peer.last_proxied_at, UTC)
                         if row.last_active_at is None or active > row.last_active_at:

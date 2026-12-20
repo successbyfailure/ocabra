@@ -16,6 +16,14 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.214.1 — 2026-12-20
+
+- **Un pod en uso ya no se apaga por inactividad.** Solo contaba como uso lo
+  que el hub le reenviaba por la API; lo que se hacía desde el panel del
+  propio nodo (generar vídeos en su Playground) no, y el pod se apagaba a la
+  hora aunque se estuviese usando. Ahora cuenta cualquier trabajo que el pod
+  tenga en marcha y cualquier acción desde su panel (mirarlo no cuenta).
+
 ## 0.214.0 — 2026-12-20
 
 - **`/v1/videos` se reparte por la federación como el resto de endpoints.**

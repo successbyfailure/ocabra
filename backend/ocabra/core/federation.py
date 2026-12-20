@@ -1374,12 +1374,15 @@ class FederationManager:
     ) -> httpx.Response:
         """Forward an arbitrary request to a peer; the response is *streamed*.
 
-        Used by the remote panel (our UI showing another node). Deliberately
-        does not count as traffic: an open panel polling every few seconds
-        would otherwise keep an idle cloud node alive forever. The caller must
-        ``aclose()`` the response.
+        Used by the remote panel (our UI showing another node). Reads (GET)
+        do not count as traffic: an open panel polling every few seconds
+        would otherwise keep an idle cloud node alive forever. Anything else
+        (generating a video, loading a model) is someone using the node and
+        does count. The caller must ``aclose()`` the response.
         """
         client = self._require_client(peer)
+        if method.upper() not in ("GET", "HEAD", "OPTIONS"):
+            peer.mark_proxied()
         request = client.build_request(
             method,
             f"{peer.base_url}{path}",

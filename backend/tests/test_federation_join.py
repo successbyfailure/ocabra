@@ -279,8 +279,13 @@ async def test_remote_panel_reaches_the_node_api_but_not_its_access_control(two_
         assert resp.status_code == 403, (method, path)
     assert len(local_b.seen) == seen_before
 
-    # Looking at a node's panel is not traffic: it must not keep it from idling.
-    assert peer_on_a.requests_proxied == before
+    # Looking at a node's panel is not traffic (it must not keep it from
+    # idling); acting on it is: the two POSTs above (echo, auth/keys).
+    assert peer_on_a.requests_proxied == before + 2
+    resp = await fm_a.proxy_raw(peer_on_a, "GET", "/v1/echo", b"", {})
+    await resp.aread()
+    await resp.aclose()
+    assert peer_on_a.requests_proxied == before + 2
 
 
 @requires_db

@@ -436,6 +436,34 @@ async def test_links_peer_and_kills_when_idle(hub):
 
 
 @requires_db
+async def test_a_node_working_on_something_is_not_idle(hub):
+    # Videos from its own panel never go through our proxy: its heartbeat
+    # says it is busy. 2026-12-20: a pod was shut down mid-session as idle.
+    fm, fake = hub
+    node = await fm.cloud.launch(gpu_type_id="3090", idle_shutdown_minutes=30)
+    fake.pods[node["provider_pod_id"]].status = "running"
+    spec = fake.created[0]
+    await fm.join_service.create_request(
+        {
+            "node_id": "pod-node",
+            "node_name": spec.name,
+            "invite_code": spec.env["FEDERATION_JOIN_INVITE"],
+        },
+        source_ip="1.2.3.4",
+    )
+    await fm.cloud.reconcile()
+    linked = await _node(fm, node["id"])
+    peer = next(p for p in fm.get_all_peers() if p.peer_id == linked["peer_id"])
+    peer.online = True
+    peer.load = {"active_requests": 1}
+    await _set(
+        node["id"], last_active_at=None, started_at=datetime.now(UTC) - timedelta(minutes=40)
+    )
+    await fm.cloud.reconcile()
+    assert (await _node(fm, node["id"]))["status"] == "running"
+
+
+@requires_db
 async def test_pod_that_exits_on_its_own_is_terminated(hub):
     fm, fake = hub
     node = await fm.cloud.launch(gpu_type_id="3090")
