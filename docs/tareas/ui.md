@@ -12,8 +12,9 @@ siguiente: 5
   - nota: 17/12: 86 <select> nativos (vs 25 StyledSelect), 19 confirm() (vs 18 ConfirmDialog), ~12 modales a mano sin focus trap, 597 <button> vs 148 aria-label.
   - ref: docs/REVISION-2026-11-16.md#Interfaz
   - actualizada: 2026-12-20
-- [ ] #2 UI-02 · Un solo idioma en sidebar y mensajes
+- [ ] #2 UI-02 · Interfaz bien hecha en inglés y castellano
   - porque: La interfaz mezcla castellano e inglés en el menú y en los mensajes.
+  - espera: más adelante (20/12: el usuario prefiere soporte en/es antes que elegir un idioma)
   - ref: docs/REVISION-2026-11-16.md#Interfaz
   - actualizada: 2026-12-20
 - [ ] #3 UI-03 · Política única de errores y de estados de carga/vacío

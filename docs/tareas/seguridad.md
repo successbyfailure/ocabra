@@ -12,17 +12,16 @@ siguiente: 10
   - nota: Parcial (0.90.0): se rechazan contraseñas débiles. Falta: OCABRA_ADMIN_PASS:-ocabra por defecto en docker-compose.yml:117 crea el admin igual (no fuerza cambio ni se niega a arrancar).
   - ref: docs/REVISION-2026-11-16.md#Crítica
   - actualizada: 2026-12-20
-- [ ] #2 SEG-15 · Sin cabeceras de seguridad; /metrics, /openapi.json y /docs públicos
-  - porque: Sin X-Frame-Options ni CSP el panel se puede incrustar en otra web, y /openapi.json describe la API a cualquiera.
-  - nota: Parcial: nosniff y Referrer-Policy en Caddy, /metrics solo redes privadas. Faltan X-Frame-Options y CSP; /openapi.json público. /docs público a propósito.
-  - espera: decisión del usuario: /openapi.json público o restringido
+- [ ] #2 SEG-15 · Faltan X-Frame-Options y CSP en el panel
+  - porque: Sin X-Frame-Options ni CSP el panel se puede incrustar en otra web (clickjacking).
+  - nota: Parcial: nosniff y Referrer-Policy en Caddy, /metrics solo redes privadas. Decidido 20/12: /openapi.json se queda público; es el esquema del Swagger de /docs y solo lleva la API de clientes (41 rutas /v1, /api, health, version, ready, metrics; todo /ocabra/* va con include_in_schema=False).
   - ref: docs/REVISION-2026-11-16.md#Media
   - actualizada: 2026-12-20
-- [ ] #3 SEG-20 · Revocación de JWT falla en abierto si Redis cae; cookie sin Secure
+- [x] #3 SEG-20 · Revocación de JWT falla en abierto si Redis cae; cookie sin Secure
   - porque: Si Redis cae, un JWT revocado al cerrar sesión vuelve a valer.
-  - nota: Parcial (0.109.0): cookie Secure si la petición llega por HTTPS. Con Redis caído la revocación falla en abierto (_deps_auth.py:155-164); cerrarla deja el panel sin sesiones mientras Redis no esté.
-  - espera: decisión del usuario: revocación de JWT con Redis caído (cerrar o dejar en abierto)
+  - nota: Cookie Secure por HTTPS hecha en 0.109.0. Decidido 20/12: la revocación por logout sigue fallando en abierto con Redis caído; cerrarla dejaría a todos sin panel justo cuando hay que arreglar algo, y el cambio de contraseña (que es la revocación que importa) ya no depende de Redis.
   - ref: docs/REVISION-2026-11-16.md#Baja
+  - hecho: 2026-12-20
   - actualizada: 2026-12-20
 - [ ] #4 SEG-21 · Redis sin contraseña; hw-monitor privileged aplica límites de potencia leídos de Redis
   - porque: hw-monitor tiene privilegios totales y aplica los límites de potencia que lee de Redis sin acotarlos al rango de la GPU.
@@ -31,8 +30,10 @@ siguiente: 10
   - actualizada: 2026-12-20
 - [ ] #5 SEG-24 · /ocabra/stats/recent y /stats/requests muestran la actividad de todos a cualquier usuario
   - estado: borrador
+  - tipo: pregunta
   - porque: Cualquier usuario ve en estadísticas la actividad de todos; con varios usuarios puede no ser aceptable.
-  - nota: Decisión del 09/11 de dejarlo así; revisar si se quiere en multiusuario
+  - nota: Decisión del 09/11 de dejarlo así; se revisa por ser multiusuario.
+  - opciones: Restringir: cada usuario ve solo lo suyo y los admins todo (recomendada) — nadie ve qué modelos ni cuándo usan los demás; el feed de peticiones del panel queda vacío de lo ajeno para no admins | Dejarlo como está — todos ven la actividad de todos, útil para saber si el servidor está ocupado
   - ref: docs/REVISION-2026-11-16.md#Baja
   - actualizada: 2026-12-20
 - [ ] #6 Residuo SEG-04: la UI no oculta los campos que model_manager no puede tocar

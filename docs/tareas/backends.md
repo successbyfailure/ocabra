@@ -31,10 +31,10 @@ siguiente: 29
   - espera: upstream: decodificación especulativa en modelos híbridos
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🔬 Investigación pendiente — speculative en Nemotron-H híbrido
   - actualizada: 2026-12-20
-- [ ] #16 Paralelismo de Qwen 3.8 en Ollama
+- [x] #16 Paralelismo de Qwen 3.8 en Ollama
+  - estado: descartada
   - porque: Con Ollama, Qwen 3.8 solo atiende una petición a la vez (num_parallel forzado a 1).
-  - nota: Ya servido por llama.cpp: posible obsoleta (pendiente de confirmar con el usuario).
-  - espera: upstream: Ollama admite más de un slot en qwen35
+  - nota: Descartada 20/12: Qwen 3.8 ya se sirve con llama.cpp, el paralelismo en Ollama no hace falta.
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#Revalidación pendiente — paralelismo de Qwen 3.8 en Ollama
   - actualizada: 2026-12-20
 - [ ] #17 Cuarentena de backends sin uso

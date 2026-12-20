@@ -4,7 +4,7 @@ objetivo: Reparto entre nodos con coste real (evicción, capacidad) y túnel rob
 prioridad: P2
 estado: activa
 creada: 2026-12-17
-siguiente: 14
+siguiente: 15
 ---
 
 - [ ] #7 Esquinas del reparto: coste de expulsar, ping-pong, reintento en otro nodo, respaldo local caro, routers federados, nodos de pago
@@ -44,6 +44,13 @@ siguiente: 14
   - nota: Ya lo filtra federation_rules (Mi servidor, mis reglas)
   - ref: docs/tasks/federation-tunnel-runpod-plan.md#Deuda / pendiente
   - actualizada: 2026-11-16
+- [ ] #14 ¿Dónde se gestiona un batch cuyo modelo está en otro nodo?
+  - tipo: pregunta
+  - porque: Un batch sobre un modelo que solo está en otro nodo probablemente falla hoy (sin verificar).
+  - nota: El procesador ya llama a los endpoints propios por ASGI (core/batch_processor.py:843), así que cada línea pasaría por la federación; falta comprobar que funciona con INTERNAL_TOKEN.
+  - opciones: En el hub, cada línea por la federación (recomendada) — ficheros, retención y privacidad en un solo sitio; si un pod se apaga solo fallan sus líneas y se reintentan | Mandar el lote entero al nodo — menos viajes por línea, pero los ficheros salen del hub y si el pod se apaga se pierde el lote
+  - ref: docs/tasks/federation-modernizacion-plan.md#Hueco 5
+  - actualizada: 2026-12-20
 
 ## #1 Modernización de la federación (huecos 1–5)
 - porque: Que el reparto entre nodos tenga en cuenta el coste real (expulsar modelos, capacidad) y no solo la carga del momento.
@@ -51,8 +58,10 @@ siguiente: 14
 - nota: Estrategias de reparto ya en 0.97.0; quedan los huecos y las decisiones del usuario
 
 - [ ] #2 Hueco 1: sesgo local absoluto o ponderado
+  - tipo: pregunta
   - porque: El código dice que el nodo local tiene un sesgo de -5, pero en la práctica gana siempre: el código y su documentación engañan.
-  - espera: decisión del usuario: sesgo local absoluto o ponderado (decisiones 1)
+  - nota: Hueco 1: federation.py select_target; -5 <= peer_score siempre es cierto.
+  - opciones: Dejarlo absoluto y corregir el docstring (recomendada) — lo local sigue ganando siempre que el modelo esté cargado aquí; solo cambia la documentación del código | Ponderarlo de verdad — con el modelo cargado aquí, algunas peticiones irían a un nodo menos ocupado: más reparto, pero más latencia y tráfico de red
   - ref: docs/tasks/federation-modernizacion-plan.md#Hueco 1
   - actualizada: 2026-12-20
 - [ ] #3 Hueco 2: coste de evicción en el reparto
@@ -70,8 +79,8 @@ siguiente: 14
   - porque: Un equipo de memoria unificada (Apple, Strix Halo, DGX Spark) no encaja en las cifras de VRAM por tarjeta del heartbeat.
   - ref: docs/tasks/federation-modernizacion-plan.md#Hueco 4
   - actualizada: 2026-12-20
-- [ ] #6 Hueco 5: realtime y batches federados
-  - porque: Realtime y Batches se sirven siempre en este nodo, aunque el modelo solo esté en otro.
-  - espera: decisión del usuario: relay de WebSocket para realtime y batches federados (decisiones 3 y 4)
+- [ ] #6 Hueco 5: realtime federado (relay de WebSocket)
+  - porque: Realtime se sirve siempre en este nodo aunque el modelo solo esté en otro: lo carga aquí (tarda y expulsa otros) o falla.
+  - nota: Decidido 20/12 (el usuario lo deja a criterio técnico): relay de WebSocket al nodo que tiene el modelo cuando no está cargado aquí. Antes, comprobar qué pasos del pipeline de realtime (STT/LLM/TTS) ya pasan por la federación. Batches: federacion#14.
   - ref: docs/tasks/federation-modernizacion-plan.md#Hueco 5
   - actualizada: 2026-12-20

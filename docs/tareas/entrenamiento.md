@@ -8,9 +8,10 @@ siguiente: 6
 ---
 
 - [ ] #1 Palabras de activación: entrenar en pod
+  - porque: Entrenar palabras de activación en un pod para no ocupar las GPU del hub durante horas.
   - nota: Paquete para pod preparado sin uso (wakeword_manager.py:1954). Faltan volumen de caché, runner, preparación, eventos/artefactos de vuelta y coste/limpieza.
   - ref: docs/tasks/wakeword-training-plan.md#Entrenar en pod: qué falta (07/12)
-  - actualizada: 2026-12-17
+  - actualizada: 2026-12-20
 - [ ] #2 Placas grabadoras para muestras de palabras de activación
   - porque: El firmware de las placas compila pero nunca se ha probado en el hardware real.
   - nota: Parcial: firmware de 5 placas + API wakeword_devices con test. Falta probar en hardware Waveshare S3-AUDIO, Atom Echo e INMP441 (compila, sin probar).
@@ -29,5 +30,6 @@ siguiente: 6
   - actualizada: 2026-12-20
 - [ ] #5 Fine-tuning de voces TTS
   - estado: borrador
+  - porque: Crear voces propias (p. ej. la de GLaDOS) ajustando un modelo TTS desde el panel, más allá de clonar con un audio de referencia.
   - ref: docs/archive/PLAN-fases-de-implementacion.md#FASE 7
-  - actualizada: 2026-12-17
+  - actualizada: 2026-12-20
