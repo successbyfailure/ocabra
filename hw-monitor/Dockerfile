@@ -8,6 +8,6 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY hw_monitor.py .
+COPY hw_monitor.py amd_gpu.py ./
 
 CMD ["python", "hw_monitor.py"]

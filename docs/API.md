@@ -643,6 +643,9 @@ TRELLIS.2, ComfyUI, A1111, ACE-Step y Unsloth Studio. Los propios servicios llam
 | GET | `/ocabra/gpus/{index}/stats` | Get GPU historical stats | `user` |
 | GET | `/ocabra/gpus/{index}/power-limits` | Get GPU power limit constraints | `user` |
 | PATCH | `/ocabra/gpus/{index}/power` | Set GPU power limit and persistence mode | `system_admin` |
+| GET | `/ocabra/diagnostics/gpu` | Why this node does or does not use its GPUs (vendor, /dev/dri, what each llama.cpp build sees, problems) | `system_admin` |
+| GET | `/ocabra/diagnostics/worker-logs` | llama.cpp worker logs on this node | `system_admin` |
+| GET | `/ocabra/diagnostics/worker-logs/{name}` | Tail of a llama.cpp worker log | `system_admin` |
 | GET | `/ocabra/status` | Server load snapshot | `user` |
 | GET | `/ocabra/host/stats` | Return host CPU and RAM stats. Cached for 2 seconds | `user` |
 | POST | `/ocabra/estimate` | Estimate how long an inference request will take | `user` |

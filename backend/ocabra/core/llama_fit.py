@@ -72,6 +72,86 @@ def fit_params_binary(server_bin: str | os.PathLike[str] | None) -> Path | None:
     return candidate if candidate.is_file() and os.access(candidate, os.X_OK) else None
 
 
+def binary_gpu_runtime(server_bin: str | os.PathLike[str] | None) -> str:
+    """Which GPU backend a llama.cpp build carries: ``cuda``, ``vulkan``,
+    ``rocm`` or ``cpu``, read off the ggml library next to the binary.
+
+    Each prebuilt package carries one (``libggml-cuda.so``,
+    ``libggml-vulkan.so``, ``libggml-hip.so``). A build without any of them
+    (static, or an old tree) is taken for CUDA, the only one there was.
+    """
+    if not server_bin:
+        return "cuda"
+    folder = Path(server_bin).parent
+    for runtime, lib in (("vulkan", "vulkan"), ("rocm", "hip"), ("cuda", "cuda")):
+        if any(folder.glob(f"libggml-{lib}.so*")):
+            return runtime
+    if any(folder.glob("libggml-cpu.so*")):
+        return "cpu"
+    return "cuda"
+
+
+def device_name(runtime: str, gpu: int, visible: list[int]) -> str:
+    """llama.cpp's name for physical GPU ``gpu`` in a load over ``visible``.
+
+    CUDA and ROCm number the devices left visible by ``CUDA_VISIBLE_DEVICES``
+    / ``HIP_VISIBLE_DEVICES``; Vulkan is narrowed with ``--device`` and keeps
+    its own numbering, which matches oCabra's for AMD cards (core/amd_gpu.py).
+    """
+    if runtime == "vulkan":
+        return f"Vulkan{gpu}"
+    prefix = "ROCm" if runtime == "rocm" else "CUDA"
+    return f"{prefix}{visible.index(gpu)}"
+
+
+def _uses_gpu(visible: list[int], gpu_layers: int | None) -> bool:
+    # ``None`` = the projection, which goes by the -ngl in its own arguments.
+    return bool(visible) and (gpu_layers is None or gpu_layers > 0)
+
+
+def device_args(runtime: str, visible: list[int], gpu_layers: int | None) -> list[str]:
+    """``--device`` for a Vulkan build (the others go by environment)."""
+    if runtime != "vulkan":
+        return []
+    if not _uses_gpu(visible, gpu_layers):
+        return ["--device", "none"]
+    return ["--device", ",".join(f"Vulkan{g}" for g in visible)]
+
+
+def visibility_env(runtime: str, visible: list[int], gpu_layers: int | None) -> dict[str, str]:
+    """Environment that restricts a worker (or the projection) to ``visible``."""
+    ids = ",".join(str(g) for g in visible) if _uses_gpu(visible, gpu_layers) else ""
+    if runtime == "rocm":
+        return {"HIP_VISIBLE_DEVICES": ids or "-1", "CUDA_VISIBLE_DEVICES": ""}
+    if runtime == "vulkan":
+        return {"CUDA_VISIBLE_DEVICES": ""}
+    return {"CUDA_VISIBLE_DEVICES": ids}
+
+
+def vulkan_driver_env(server_bin: str | os.PathLike[str] | None) -> dict[str, str]:
+    """Point the Vulkan loader at the drivers a package bundles.
+
+    The Vulkan packages carry Mesa's RADV (``*_icd.json`` next to the
+    binaries, see Dockerfile.backend-native) so the api image needs no Vulkan
+    driver of its own and the Mesa version is ours. ``VK_ADD_DRIVER_FILES``
+    adds them to whatever the system has (the NVIDIA ICD the container
+    toolkit injects, for instance) instead of replacing it.
+    """
+    if not server_bin:
+        return {}
+    manifests = sorted(str(p) for p in Path(server_bin).parent.glob("*_icd*.json"))
+    if not manifests:
+        return {}
+    joined = os.pathsep.join(manifests)
+    extra = os.environ.get("VK_ADD_DRIVER_FILES")
+    env = {"VK_ADD_DRIVER_FILES": f"{joined}{os.pathsep}{extra}" if extra else joined}
+    drirc = Path(server_bin).parent / "drirc.d"
+    if drirc.is_dir():
+        # RADV's per-application defaults, shipped with the driver.
+        env["DRIRC_CONFIGDIR"] = str(drirc)
+    return env
+
+
 def _fmt(value: float) -> str:
     text = f"{float(value):.4f}".rstrip("0").rstrip(".")
     return text or "0"
@@ -135,7 +215,8 @@ def parse_output(
 ) -> FitProjection | None:
     """Parse ``<device> <model> <context> <compute>`` lines (MiB).
 
-    ``CUDA<k>`` is the k-th *visible* device, mapped back to ``gpu_indices``;
+    ``CUDA<k>``/``ROCm<k>`` is the k-th *visible* device, mapped back to
+    ``gpu_indices``; ``Vulkan<k>`` is oCabra's GPU ``k`` (see ``device_name``);
     ``Host`` is RAM. Returns ``None`` when nothing usable was printed.
     """
     gpus: dict[int, dict[str, int]] = {}
@@ -166,13 +247,20 @@ def parse_output(
                 share = {k: int(v * weight / total) for k, v in values.items()}
                 previous = gpus.get(int(gpu), {})
                 gpus[int(gpu)] = {k: previous.get(k, 0) + share[k] for k in share}
-        elif name.upper().startswith("CUDA"):
+        elif name.upper().startswith(("CUDA", "ROCM")):
             try:
                 ordinal = int(name[4:])
             except ValueError:
                 continue
             if 0 <= ordinal < len(gpu_indices):
                 gpus[int(gpu_indices[ordinal])] = values
+        elif name.upper().startswith("VULKAN"):
+            try:
+                ordinal = int(name[6:])
+            except ValueError:
+                continue
+            if ordinal in gpu_indices:
+                gpus[ordinal] = values
     if not gpus and not host:
         return None
     return FitProjection(gpus=gpus, host=host)
@@ -205,8 +293,13 @@ async def project(
     async with lock:
         if key in _cache:
             return _cache[key]
+        runtime = binary_gpu_runtime(binary)
         env = dict(os.environ)
-        env["CUDA_VISIBLE_DEVICES"] = ",".join(str(g) for g in gpu_indices) or "-1"
+        env.update(visibility_env(runtime, list(gpu_indices), None))
+        if runtime == "cuda":
+            env["CUDA_VISIBLE_DEVICES"] = env["CUDA_VISIBLE_DEVICES"] or "-1"
+        args = [*args, *device_args(runtime, list(gpu_indices), None)]
+        env.update(vulkan_driver_env(binary))
         lib_dir = str(binary.parent)
         env["LD_LIBRARY_PATH"] = lib_dir + (
             f":{env['LD_LIBRARY_PATH']}" if env.get("LD_LIBRARY_PATH") else ""

@@ -24,10 +24,27 @@
 #       ocabra-backend-build:llamacpp_mks
 #
 # (scripts/publish-native-backends.sh does it for every native backend.)
+#
+# FLAVOR=vulkan builds llama.cpp for AMD (and Intel) GPUs instead, published
+# as <backend>-vulkan: ggml's Vulkan backend, built on Debian bookworm (the
+# glibc of the runtime), carrying the Vulkan loader and Mesa's RADV driver
+# from bookworm-backports next to the binaries (*_icd.json, which
+# llama_fit.vulkan_driver_env hands to the loader). A node then only needs the
+# amdgpu kernel driver and /dev/dri, and the Mesa version (much of Vulkan's
+# llama.cpp speed) is ours to pick:
+#
+#   --build-arg FLAVOR=vulkan --build-arg CUDA=OFF \
+#   --build-arg BUILD_IMAGE=debian:bookworm
 
 ARG CUDA_VERSION=12.8.1
+ARG BUILD_IMAGE=nvidia/cuda:${CUDA_VERSION}-devel-ubuntu22.04
 
-FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu22.04 AS build
+FROM ${BUILD_IMAGE} AS build
+ARG FLAVOR=cuda
+# Vulkan headers newer than bookworm's 1.3.239 (ggml uses recent extensions).
+ARG VULKAN_HEADERS_REF=v1.4.309
+# Newer llama.cpp trees find_package(SPIRV-Headers); bookworm's has no CMake config.
+ARG SPIRV_HEADERS_REF=vulkan-sdk-1.4.309.0
 ARG BACKEND
 ARG GIT_REPO
 ARG GIT_REF
@@ -40,6 +57,21 @@ ENV BACKEND_DIR=/data/backends/${BACKEND}
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git cmake ninja-build build-essential patchelf ca-certificates python3 file \
     && rm -rf /var/lib/apt/lists/*
+RUN if [ "${FLAVOR}" = vulkan ]; then set -eu; \
+        echo "deb http://deb.debian.org/debian bookworm-backports main" \
+            > /etc/apt/sources.list.d/backports.list; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends libvulkan-dev glslc; \
+        apt-get install -y --no-install-recommends -t bookworm-backports mesa-vulkan-drivers; \
+        git clone --depth 1 --branch "${VULKAN_HEADERS_REF}" \
+            https://github.com/KhronosGroup/Vulkan-Headers /opt/vulkan-headers; \
+        git clone --depth 1 --branch "${SPIRV_HEADERS_REF}" \
+            https://github.com/KhronosGroup/SPIRV-Headers /tmp/spirv-headers; \
+        cmake -S /tmp/spirv-headers -B /tmp/spirv-headers/build \
+            -DCMAKE_INSTALL_PREFIX=/opt/spirv-headers -DSPIRV_HEADERS_ENABLE_TESTS=OFF; \
+        cmake --install /tmp/spirv-headers/build; rm -rf /tmp/spirv-headers; \
+        rm -rf /var/lib/apt/lists/*; \
+    fi
 RUN git init "${BACKEND_DIR}/src" && cd "${BACKEND_DIR}/src" \
     && git remote add origin "${GIT_REPO}" \
     && git fetch --depth 1 origin "${GIT_REF}" \
@@ -48,6 +80,9 @@ RUN git init "${BACKEND_DIR}/src" && cd "${BACKEND_DIR}/src" \
 COPY scripts/ /build/scripts/
 RUN SRC_DIR="${BACKEND_DIR}/src" BIN_DIR="${BACKEND_DIR}/bin" \
     ENABLE_CUDA="${CUDA}" LLAMA_CUDA_NCCL=OFF \
+    ENABLE_VULKAN="$( [ "${FLAVOR}" = vulkan ] && echo ON || echo OFF )" \
+    VULKAN_CMAKE_FLAGS="-DVulkan_INCLUDE_DIR=/opt/vulkan-headers/include -DCMAKE_PREFIX_PATH=/opt/spirv-headers" \
+    LLAMA_BUILD_BENCH="$( [ "${FLAVOR}" = vulkan ] && echo ON || echo OFF )" \
     LLAMA_CUDA_ARCHITECTURES="${CUDA_ARCHS}" BITNET_CUDA_ARCHS="${CUDA_ARCHS}" \
     GGML_CPU_FLAGS="-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON" \
     bash "/build/scripts/${SCRIPT}"
@@ -60,18 +95,33 @@ RUN set -eu; bin="${BACKEND_DIR}/bin"; \
         find "${BACKEND_DIR}/src/build/bin" -maxdepth 1 -name '*.so*' -exec cp -a {} "$bin/" \; ; fi; \
     for f in "$bin"/*; do \
         file -L "$f" | grep -q ELF || continue; \
-        ldd "$f" | awk '/=> \/usr\/local\/cuda/ || /libgomp/ {print $3}' ; \
+        ldd "$f" | awk '/=> \/usr\/local\/cuda/ || /libgomp/ || /libvulkan\.so/ {print $3}' ; \
     done | sort -u | while read -r lib; do \
         cp -L "$lib" "$bin/"; \
     done; \
+    if [ "${FLAVOR}" = vulkan ]; then \
+        radv=/usr/lib/x86_64-linux-gnu/libvulkan_radeon.so; \
+        cp -L "$radv" "$bin/"; \
+        ldd "$radv" | awk '$3 ~ /^\// {print $3}' \
+            | grep -Ev '/(libc|libm|libdl|libpthread|librt|libresolv|ld-linux[^/]*)\.so' \
+            | while read -r lib; do cp -nL "$lib" "$bin/"; done; \
+        icd="$(ls /usr/share/vulkan/icd.d/radeon_icd*.json | head -1)"; \
+        api="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ICD"]["api_version"])' "$icd")"; \
+        printf '{"file_format_version": "1.0.1", "ICD": {"library_path": "./libvulkan_radeon.so", "api_version": "%s"}}\n' \
+            "$api" > "$bin/radeon_icd.x86_64.json"; \
+        mkdir -p "$bin/drirc.d" && cp /usr/share/drirc.d/*radv* "$bin/drirc.d/" 2>/dev/null || true; \
+        dpkg-query -W -f='${Version}' mesa-vulkan-drivers > "$bin/MESA_VERSION"; \
+    fi; \
     for f in "$bin"/*; do \
         [ -L "$f" ] && continue; file "$f" | grep -q ELF || continue; \
         patchelf --set-rpath '$ORIGIN' "$f"; \
     done; \
-    rm -rf "${BACKEND_DIR}/src" "$bin/llama-bench"; \
+    rm -rf "${BACKEND_DIR}/src"; \
+    if [ "${FLAVOR}" != vulkan ]; then rm -f "$bin/llama-bench"; fi; \
     ls -la "$bin"
 ARG CUDA_VERSION
 RUN BINS="${BINS}" GIT_REPO="${GIT_REPO}" GIT_REF="${GIT_REF}" CUDA_ARCHS="${CUDA_ARCHS}" \
+    FLAVOR="${FLAVOR}" \
     BUILD_CUDA="$( [ "${CUDA}" = ON ] && echo "${CUDA_VERSION%.*}" || true )" python3 - <<'PY'
 import datetime, json, os, pathlib
 root = pathlib.Path(os.environ["BACKEND_DIR"])
@@ -106,6 +156,13 @@ meta = {
     # The CUDA runtime it ships: the driver must support at least this.
     "cuda": os.environ.get("BUILD_CUDA") or None,
     "portable": True,
+    # GPU stack of the build: cuda, vulkan (with its bundled Mesa) or cpu.
+    "gpu_runtime": (
+        "vulkan" if os.environ.get("FLAVOR") == "vulkan"
+        else "cuda" if os.environ.get("BUILD_CUDA") else "cpu"
+    ),
+    "mesa": (root / "bin" / "MESA_VERSION").read_text().strip()
+    if (root / "bin" / "MESA_VERSION").is_file() else None,
 }
 (root / "metadata.json").write_text(json.dumps(meta, indent=2, sort_keys=True))
 print(json.dumps(meta, indent=2))
@@ -116,10 +173,11 @@ PY
 FROM python:3.11.18-slim-bookworm@sha256:a83ba18aef0f865b1a4a611c2cf460fe446f2795673bbb9fe43be570439e3b39 AS publish
 ARG BACKEND
 ARG CUDA=ON
+ARG FLAVOR=cuda
 ARG CUDA_ARCHS="75;80;86;89;90;100;120"
 # A CPU-only build (whisper_cpp, the CPU fallback of recomendado-stt) is not
 # labelled with GPU architectures it was never compiled for.
-ENV BACKEND=${BACKEND} CUDA=${CUDA} CUDA_ARCHS=${CUDA_ARCHS}
+ENV BACKEND=${BACKEND} CUDA=${CUDA} CUDA_ARCHS=${CUDA_ARCHS} FLAVOR=${FLAVOR}
 RUN pip install --no-cache-dir "httpx>=0.28"
 COPY --from=build /data/backends/${BACKEND} /data/backends/${BACKEND}
 COPY ocabra/core/oci_registry.py /publish/oci_registry.py
@@ -135,4 +193,5 @@ RUN set -eu; missing=""; \
     if [ -n "$missing" ]; then printf "unresolved libraries:%b\n" "$missing"; exit 1; fi; \
     echo "all libraries resolve"
 CMD if [ "${CUDA}" = ON ]; then archs="--gpu-archs ${CUDA_ARCHS}"; else archs=""; fi; \
-    python /publish/oci_registry.py publish --dir /data/backends/${BACKEND} --type ${BACKEND} $archs
+    if [ "${FLAVOR}" != cuda ]; then flavor="--flavor ${FLAVOR}"; else flavor=""; fi; \
+    python /publish/oci_registry.py publish --dir /data/backends/${BACKEND} --type ${BACKEND} $archs $flavor

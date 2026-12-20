@@ -6,6 +6,8 @@
 #   bash setup.sh --build          # always build the images from this checkout
 #   bash setup.sh --with-services  # also the optional UI/model services
 #   bash setup.sh --cpu            # no NVIDIA GPU: models run in RAM (slow)
+#   bash setup.sh --amd            # AMD Radeon: llama.cpp on the GPU via Vulkan
+#                                  # (chosen by itself with an AMD card and no nvidia-smi)
 #   bash setup.sh --with-ollama    # also start an Ollama daemon (optional)
 #   bash setup.sh --yes            # no questions (defaults; generated admin password)
 #
@@ -35,17 +37,19 @@ MODE=auto
 WITH_SERVICES=false
 ASSUME_YES=false
 CPU_ONLY=false
+AMD_GPU=false
 WITH_OLLAMA=false
 for arg in "$@"; do
     case "$arg" in
         --with-services) WITH_SERVICES=true ;;
         --cpu) CPU_ONLY=true ;;
+        --amd) AMD_GPU=true ;;
         --with-ollama) WITH_OLLAMA=true ;;
         --images) MODE=images ;;
         --build) MODE=build ;;
         -y|--yes|--non-interactive) ASSUME_YES=true ;;
         -h|--help)
-            sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) fatal "Unknown option: $arg (see bash setup.sh --help)" ;;
@@ -171,7 +175,49 @@ fi
 ok "Docker Compose found: ${COMPOSE_VERSION}"
 command -v curl >/dev/null 2>&1 || fatal "curl is required by the setup health check."
 
-if $CPU_ONLY; then
+# AMD cards the amdgpu driver exposes: "pci-slot,MiB,device-id" per line.
+# Integrated GPUs (a small carve-out next to a discrete card) are left out,
+# as oCabra and llama.cpp's Vulkan backend do (core/amd_gpu.py).
+amd_gpu_rows() {
+    local card dev total rows="" big=0
+    for card in /sys/class/drm/card[0-9]*; do
+        case "$(basename "$card")" in *-*) continue ;; esac
+        dev="$card/device"
+        [ "$(cat "$dev/vendor" 2>/dev/null)" = "0x1002" ] || continue
+        total="$(cat "$dev/mem_info_vram_total" 2>/dev/null)" || continue
+        total=$(( total / 1048576 ))
+        [ "$total" -ge 2048 ] && big=1
+        rows="${rows}$(basename "$(readlink -f "$dev")"),${total},$(cat "$dev/device" 2>/dev/null)"$'\n'
+    done
+    if [ "$big" = 1 ]; then
+        printf '%s' "$rows" | awk -F, '$2 >= 2048' | sort -u
+    else
+        printf '%s' "$rows" | sort -u
+    fi
+}
+if ! $CPU_ONLY && ! $AMD_GPU && ! command -v nvidia-smi >/dev/null 2>&1 \
+        && [ ! -x /usr/lib/wsl/lib/nvidia-smi ] && [ -n "$(amd_gpu_rows)" ]; then
+    info "No NVIDIA driver, but an AMD GPU: installing for AMD (llama.cpp via Vulkan)."
+    AMD_GPU=true
+fi
+$AMD_GPU && $CPU_ONLY && fatal "--amd and --cpu cannot go together."
+
+if $AMD_GPU; then
+    $WITH_SERVICES && fatal "--with-services needs an NVIDIA GPU (ComfyUI, TRELLIS.2…): drop it."
+    AMD_ROWS="$(amd_gpu_rows)"
+    [ -n "$AMD_ROWS" ] || fatal "No AMD GPU found in /sys/class/drm (is the amdgpu driver loaded?)."
+    ls /dev/dri/renderD* >/dev/null 2>&1 \
+        || fatal "/dev/dri has no render nodes: the amdgpu kernel driver is not loaded."
+    # The group that owns the render nodes on this host (numeric: the
+    # container has no such group name), plus video for older setups.
+    RENDER_GID="$(stat -c %g "$(ls /dev/dri/renderD* | head -1)")"
+    VIDEO_GID="$(getent group video | cut -d: -f3)"; VIDEO_GID="${VIDEO_GID:-$RENDER_GID}"
+    GPU_ROWS="$(printf '%s\n' "$AMD_ROWS" | awk -F, 'NF {printf "%d, %s, AMD Radeon %s (%s)\n", n++, $2, $3, $1}')"
+    GPU_COUNT="$(printf '%s\n' "$GPU_ROWS" | grep -c .)"
+    BIGGEST_GPU="$(printf '%s\n' "$GPU_ROWS" | sort -t, -k2 -n -r | head -1 | cut -d, -f1 | tr -d ' ')"
+    TOTAL_VRAM_MB="$(printf '%s\n' "$GPU_ROWS" | awk -F, '{s+=$2} END {print s+0}')"
+    ok "AMD GPU(s) found; render nodes owned by group ${RENDER_GID}"
+elif $CPU_ONLY; then
     $WITH_SERVICES && fatal "--with-services needs a GPU (ComfyUI, TRELLIS.2…): drop it with --cpu."
     warn "CPU-only install: models run in RAM, much slower than on a GPU."
     GPU_ROWS=""; GPU_COUNT=0; BIGGEST_GPU=""; TOTAL_VRAM_MB=0
@@ -314,13 +360,28 @@ fi
 # Without a GPU: compose drops the GPU requests (docker-compose.cpu.yml, read
 # by every `docker compose` here through COMPOSE_FILE) and hw-monitor does not
 # try power limits or thermal caps.
+# With an AMD GPU: the same plus docker-compose.amd.yml, which hands /dev/dri
+# to the api with the host's render/video groups.
+AMD_COMPOSE_FILE="docker-compose.yml:docker-compose.cpu.yml:docker-compose.amd.yml"
 if $CPU_ONLY; then
+    [ "$(env_value COMPOSE_FILE)" = "$AMD_COMPOSE_FILE" ] \
+        && warn "This install used the AMD GPU; switching it to CPU only."
     set_env_value COMPOSE_FILE "docker-compose.yml:docker-compose.cpu.yml"
+    set_env_value THERMAL_CAP_ENABLED false
+    set_env_value GPU_THROTTLE_ENABLED false
+elif $AMD_GPU; then
+    set_env_value COMPOSE_FILE "$AMD_COMPOSE_FILE"
+    set_env_value OCABRA_RENDER_GID "$RENDER_GID"
+    set_env_value OCABRA_VIDEO_GID "$VIDEO_GID"
+    # amdgpu's power cap cannot be set from the containers.
     set_env_value THERMAL_CAP_ENABLED false
     set_env_value GPU_THROTTLE_ENABLED false
 elif [ "$(env_value COMPOSE_FILE)" = "docker-compose.yml:docker-compose.cpu.yml" ]; then
     fatal "This install was set up without a GPU (COMPOSE_FILE in .env). Re-run with --cpu,
          or remove that line from .env to use the GPU."
+elif [ "$(env_value COMPOSE_FILE)" = "$AMD_COMPOSE_FILE" ]; then
+    fatal "This install was set up for an AMD GPU (COMPOSE_FILE in .env). Re-run with --amd,
+         or remove that line from .env to use an NVIDIA GPU."
 fi
 
 AI_MODELS_ROOT="$(env_value AI_MODELS_ROOT)"
@@ -497,6 +558,8 @@ fi
 echo -e "  ${BOLD}Next steps${NC}"
 if $CPU_ONLY; then
     echo -e "   1. ${BOLD}llama.cpp${NC} is being installed in the background, compiled for CPU (10–30 min; progress in ${BOLD}Backends${NC})."
+elif $AMD_GPU; then
+    echo -e "   1. ${BOLD}llama.cpp${NC} (Vulkan build for AMD) is being installed in the background (progress in ${BOLD}Backends${NC})."
 else
     echo -e "   1. ${BOLD}llama.cpp${NC} is being installed in the background (a pre-built download; progress in ${BOLD}Backends${NC})."
 fi

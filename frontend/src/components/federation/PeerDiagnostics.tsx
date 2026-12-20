@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import * as Dialog from "@radix-ui/react-dialog"
 import { Loader2, RefreshCw } from "lucide-react"
-import { request } from "@/api/http"
+import { httpFetch, raiseForStatus, request } from "@/api/http"
 import { btnCls, errMsg } from "@/components/federation/shared"
 import type { FederationPeer } from "@/types"
 
@@ -13,7 +13,36 @@ interface Snapshot {
   gpus: Json[]
   backends: Json[]
   errors: Json[]
+  /** ``/ocabra/diagnostics/gpu`` (null on nodes older than 0.216). */
+  gpuReport: GpuReport | null
+  workerLogs: { name: string; sizeBytes: number; modified: number }[]
   failures: string[]
+}
+
+interface LlamaBuild {
+  backend: string
+  installed: boolean
+  version: string | null
+  installSource: string | null
+  ociRef: string | null
+  gpuRuntime: string | null
+  mesa: string | null
+  listDevices: { ok: boolean; devices: { name: string; description: string }[]; output: string } | null
+}
+
+export interface GpuReport {
+  vendor: string | null
+  amdCards: { index: number; name: string; pciSlot: string; gfxTarget: string | null; vramTotalMb: number }[]
+  host: {
+    kernel: string | null
+    uid: number
+    groups: number[]
+    renderNodes: { path: string; gid: number | null; accessible: boolean }[]
+    kfd: boolean
+    composeFile: string | null
+  }
+  llamaBuilds: LlamaBuild[]
+  problems: string[]
 }
 
 const num = (v: unknown) => (typeof v === "number" ? v : Number(v ?? 0))
@@ -49,12 +78,14 @@ export function PeerDiagnosticsDialog({
         return fallback
       }
     }
-    const [health, status, gpus, backends, recent] = await Promise.all([
+    const [health, status, gpus, backends, recent, gpuReport, workerLogs] = await Promise.all([
       get<Json | null>("/health", null),
       get<Json | null>("/ocabra/status", null),
       get<Json[]>("/ocabra/gpus", []),
       get<Json[] | Json>("/ocabra/backends", []),
       get<Json | null>("/ocabra/stats/recent?limit=100", null),
+      get<GpuReport | null>("/ocabra/diagnostics/gpu", null),
+      get<Snapshot["workerLogs"]>("/ocabra/diagnostics/worker-logs", []),
     ])
     const list = Array.isArray(backends) ? backends : ((backends.backends as Json[]) ?? [])
     const requests = ((recent?.requests as Json[]) ?? []).filter((r) => r.error || num(r.statusCode) >= 400)
@@ -64,6 +95,8 @@ export function PeerDiagnosticsDialog({
       gpus,
       backends: list.filter((b) => b.install_status !== "not_installed"),
       errors: requests.slice(0, 12),
+      gpuReport,
+      workerLogs,
       failures,
     })
     setLoading(false)
@@ -82,6 +115,20 @@ export function PeerDiagnosticsDialog({
     try {
       const out = await request<Json>("GET", `${base}/ocabra/backends/${encodeURIComponent(backend)}/logs`)
       setLog(((out.lines as string[]) ?? []).slice(-80))
+    } catch (err) {
+      setLog([errMsg(err)])
+    }
+  }
+
+  const showWorkerLog = async (name: string) => {
+    setLogFor(name)
+    setLog(null)
+    try {
+      const res = await httpFetch(
+        `${base}/ocabra/diagnostics/worker-logs/${encodeURIComponent(name)}?max_bytes=65536`,
+      )
+      if (!res.ok) await raiseForStatus(res)
+      setLog((await res.text()).split("\n").slice(-200))
     } catch (err) {
       setLog([errMsg(err)])
     }
@@ -143,6 +190,8 @@ export function PeerDiagnosticsDialog({
                 )}
               </section>
 
+              {snap.gpuReport && <GpuReportSection report={snap.gpuReport} />}
+
               <section>
                 <h3 className="mb-1 font-medium">Backends</h3>
                 <ul className="space-y-1">
@@ -170,6 +219,16 @@ export function PeerDiagnosticsDialog({
                     )
                   })}
                 </ul>
+                {snap.workerLogs.length > 0 && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-muted-foreground">Logs de llama.cpp:</span>
+                    {snap.workerLogs.slice(0, 12).map((w) => (
+                      <button key={w.name} type="button" className={btnCls} onClick={() => void showWorkerLog(w.name)}>
+                        {w.name.replace(/^llama-cpp-worker-/, "").replace(/\.log$/, "")}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {logFor && (
                   <pre className="mt-2 max-h-64 overflow-auto rounded-md bg-background p-2 text-xs">
                     {log === null ? "…" : log.length ? log.join("\n") : `(${logFor} sin log)`}
@@ -206,5 +265,65 @@ export function PeerDiagnosticsDialog({
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  )
+}
+
+/** GPU vendor, what the api container can reach and what each llama.cpp build
+ *  sees: enough to tell a permissions problem from a wrong build remotely. */
+export function GpuReportSection({ report }: { report: GpuReport }) {
+  const nodes = report.host.renderNodes
+  return (
+    <section data-testid="peer-gpu-report">
+      <h3 className="mb-1 font-medium">GPU y llama.cpp</h3>
+      <p className="text-muted-foreground">
+        Fabricante: {report.vendor ?? "ninguno"} · kernel {report.host.kernel ?? "?"} · /dev/dri:{" "}
+        {nodes.length === 0
+          ? "no montado"
+          : nodes.map((n) => `${n.path.replace("/dev/dri/", "")} (gid ${n.gid}${n.accessible ? "" : ", sin permiso"})`).join(", ")}
+        {report.host.composeFile ? ` · ${report.host.composeFile}` : ""}
+      </p>
+      {report.amdCards.length > 0 && (
+        <p className="text-muted-foreground">
+          AMD:{" "}
+          {report.amdCards
+            .map((c) => `${c.name} ${c.gfxTarget ?? ""} ${(c.vramTotalMb / 1024).toFixed(1)} GB (${c.pciSlot})`)
+            .join(" · ")}
+        </p>
+      )}
+      {report.problems.length > 0 && (
+        <ul className="mt-1 space-y-0.5 text-xs text-amber-400">
+          {report.problems.map((p) => (
+            <li key={p}>⚠ {p}</li>
+          ))}
+        </ul>
+      )}
+      <ul className="mt-1 space-y-1">
+        {report.llamaBuilds.map((b) => (
+          <li key={b.backend} className="text-xs">
+            <span className="font-mono">{b.backend}</span>{" "}
+            {b.installed ? (
+              <>
+                <span className="text-muted-foreground">
+                  {b.gpuRuntime} · {b.version ?? "?"}
+                  {b.mesa ? ` · Mesa ${b.mesa}` : ""}
+                  {b.ociRef ? ` · ${b.ociRef.split(":").pop()}` : ""}
+                </span>
+                {" → "}
+                {b.listDevices?.devices.length ? (
+                  <span className="text-emerald-300">{b.listDevices.devices.map((d) => `${d.name}: ${d.description}`).join(" · ")}</span>
+                ) : (
+                  <details className="inline">
+                    <summary className="inline cursor-pointer text-red-300">no ve GPUs</summary>
+                    <pre className="mt-1 max-h-40 overflow-auto rounded bg-background p-2">{b.listDevices?.output ?? ""}</pre>
+                  </details>
+                )}
+              </>
+            ) : (
+              <span className="text-muted-foreground">no instalado</span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }

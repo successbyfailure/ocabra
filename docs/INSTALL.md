@@ -110,6 +110,7 @@ script prints it at the end). The API is at `http://localhost:8484/v1`
 | `--build` | Always build `api` and `frontend` from the checkout. |
 | `--with-services` | Also the optional services whose sources exist. |
 | `--cpu` | No NVIDIA GPU: see [Without a GPU](#without-an-nvidia-gpu). |
+| `--amd` | AMD Radeon GPU: see [AMD GPUs](#amd-gpus-radeon). Chosen automatically when there is an AMD card and no `nvidia-smi`. |
 | `--with-ollama` | Also start an Ollama daemon (optional: Ollama models are downloaded and served without it). |
 | `--yes` | No questions: defaults, and a generated admin password. |
 
@@ -180,6 +181,43 @@ models (up to ~8B at Q4), embeddings and testing.
 To move such an install to a GPU later, remove the `COMPOSE_FILE` line from
 `.env` and re-run `setup.sh` (without `--cpu`); reinstall llama.cpp from
 Backends to get the CUDA build.
+
+## AMD GPUs (Radeon)
+
+On a machine with an AMD card and no NVIDIA driver, `bash setup.sh` installs
+for AMD by itself (or force it with `--amd`). llama.cpp models run on the GPU
+through **Vulkan**; nothing from AMD (ROCm) is needed on the host, only the
+`amdgpu` kernel driver every current distribution loads.
+
+- It writes
+  `COMPOSE_FILE=docker-compose.yml:docker-compose.cpu.yml:docker-compose.amd.yml`
+  to `.env`: the NVIDIA GPU requests go away and the api gets `/dev/dri`,
+  opened with the host's `render`/`video` groups (`OCABRA_RENDER_GID`,
+  `OCABRA_VIDEO_GID`, also written by setup.sh).
+- Installing llama.cpp from **Backends** downloads the Vulkan build
+  (`llamacpp_mks-vulkan`, `llama_cpp-vulkan`), which carries Mesa's RADV
+  driver (from Debian bookworm-backports) next to the binaries.
+- oCabra reads VRAM, load, temperature and power from sysfs, so the
+  scheduler places models on the card like on an NVIDIA one. Power limits and
+  the thermal cap are NVIDIA-only and are turned off.
+- Integrated GPUs are ignored when there is a discrete card. With several AMD
+  cards they are numbered by PCI address (Vulkan's order in practice).
+- Only llama.cpp uses the card. Backends built for CUDA (vLLM, diffusers,
+  faster-whisper, the optional services) run on the CPU or not at all.
+
+**Diagnosing a node**: `GET /ocabra/diagnostics/gpu` (or the federation's
+**Diagnóstico** dialog on the hub) shows the vendor, whether the api can open
+`/dev/dri`, what each installed llama.cpp sees (`llama-server
+--list-devices`) and what to do when something is wrong. The full log of a
+model's llama.cpp worker is under `/ocabra/diagnostics/worker-logs`.
+
+The Vulkan package also ships `llama-bench` to measure the card:
+
+```bash
+docker compose exec api sh -c 'B=/data/backends/llamacpp_mks/bin; \
+  VK_ADD_DRIVER_FILES=$B/radeon_icd.x86_64.json $B/llama-bench \
+  -m /data/models/<model>.gguf -fa 1 -p 512,4096 -n 128'
+```
 
 ## Windows 11 / WSL2
 

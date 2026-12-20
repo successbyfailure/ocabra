@@ -6,6 +6,9 @@ layers are gzip tarballs of that tree under ``backend/``, split in chunks of
 about :data:`LAYER_BYTES` so a pull can fetch them in parallel. All backends
 live in **one** repository (``settings.backend_oci_repository``), one tag per
 backend: a moving ``<type>`` tag and an immutable ``<type>-<date>-<hash>`` one.
+A backend built for another GPU stack is a *flavor* of the same type with its
+own tags, ``<type>-<flavor>`` and ``<type>-<flavor>-<date>-<hash>`` (llama.cpp
+with Vulkan for AMD cards: ``llama_cpp-vulkan``); the plain tags stay CUDA.
 One repository means one package to make public on GHCR, and nodes pull
 anonymously.
 
@@ -80,6 +83,11 @@ class OciRef:
 
     def __str__(self) -> str:
         return f"{self.registry}/{self.repository}:{self.tag}"
+
+
+def flavor_tag(backend_type: str, flavor: str | None = None) -> str:
+    """Moving tag of a backend: ``<type>``, or ``<type>-<flavor>``."""
+    return f"{backend_type}-{flavor}" if flavor else backend_type
 
 
 def backend_ref(repository: str, backend_type: str, tag: str | None = None) -> OciRef:
@@ -570,9 +578,13 @@ async def publish_backend(
     username: str | None = None,
     work_dir: Path | None = None,
     gpu_archs: str | None = None,
+    flavor: str | None = None,
     log: Callable[[str], None] = print,
 ) -> dict[str, Any]:
-    """Pack *tree* and push it as ``<repository>:<backend_type>`` (+ an immutable tag)."""
+    """Pack *tree* and push it as ``<repository>:<backend_type>`` (+ an immutable tag).
+
+    ``flavor`` (``vulkan``...) publishes it under ``<backend_type>-<flavor>``.
+    """
     info = describe_tree(tree)
     meta = info["metadata"]
     if meta.get("backend_type") not in (None, backend_type):
@@ -601,6 +613,7 @@ async def publish_backend(
             f"{LABEL_PREFIX}gpu-archs": gpu_archs or "",
             f"{LABEL_PREFIX}cuda": info["cuda"] or "",
             f"{LABEL_PREFIX}content": version_hash,
+            f"{LABEL_PREFIX}flavor": flavor or "",
             "org.opencontainers.image.source": REPO_SOURCE,
             "org.opencontainers.image.created": stamp.isoformat(),
             "org.opencontainers.image.title": f"ocabra backend {backend_type}",
@@ -614,7 +627,8 @@ async def publish_backend(
         }
         config_bytes = _canonical(config)
         config_digest = _sha256(config_bytes)
-        ref = backend_ref(repository, backend_type)
+        moving = flavor_tag(backend_type, flavor)
+        ref = backend_ref(repository, backend_type, moving)
         done = 0
 
         def _bytes(n: int) -> None:
@@ -642,9 +656,9 @@ async def publish_backend(
                     k: v for k, v in labels.items() if k.startswith("org.opencontainers")
                 },
             }
-            immutable = f"{backend_type}-{stamp:%Y%m%d}-{version_hash}"
+            immutable = f"{moving}-{stamp:%Y%m%d}-{version_hash}"
             digest = await reg.put_manifest(immutable, manifest)
-            await reg.put_manifest(backend_type, manifest)
+            await reg.put_manifest(moving, manifest)
         log(f"published {ref.with_tag(immutable)} = {ref} ({digest})")
         return {
             "ref": str(ref),
@@ -683,6 +697,7 @@ class PublishedBackend:
             "packages": self.packages,
             "gpu_archs": self.labels.get(f"{LABEL_PREFIX}gpu-archs") or None,
             "cuda": self.labels.get(f"{LABEL_PREFIX}cuda") or None,
+            "flavor": self.labels.get(f"{LABEL_PREFIX}flavor") or None,
             "created": self.labels.get("org.opencontainers.image.created"),
         }
 
@@ -692,9 +707,11 @@ def _pull_password() -> str | None:
     return os.environ.get("BACKEND_OCI_TOKEN") or None
 
 
-async def inspect_backend(repository: str, backend_type: str) -> PublishedBackend | None:
-    """What is published for *backend_type*, or ``None`` if nothing is."""
-    ref = backend_ref(repository, backend_type)
+async def inspect_backend(
+    repository: str, backend_type: str, flavor: str | None = None
+) -> PublishedBackend | None:
+    """What is published for *backend_type* (in *flavor*), or ``None`` if nothing is."""
+    ref = backend_ref(repository, backend_type, flavor_tag(backend_type, flavor))
     async with RegistryClient(ref, password=_pull_password(), pull_only=True) as reg:
         try:
             manifest, digest = await reg.manifest()
@@ -772,8 +789,10 @@ def _main(argv: list[str] | None = None) -> int:
     )
     pub.add_argument("--username", default=os.environ.get("GHCR_USER"))
     pub.add_argument("--gpu-archs", default=None, help="CUDA archs native code was built for")
+    pub.add_argument("--flavor", default=None, help="GPU stack other than CUDA, e.g. vulkan")
     show = sub.add_parser("inspect", help="show what is published for a backend")
     show.add_argument("--type", required=True)
+    show.add_argument("--flavor", default=None)
     show.add_argument(
         "--repository",
         default=os.environ.get(
@@ -793,11 +812,12 @@ def _main(argv: list[str] | None = None) -> int:
                 password=token,
                 username=args.username,
                 gpu_archs=args.gpu_archs,
+                flavor=args.flavor or None,
             )
         )
         print(json.dumps({k: v for k, v in out.items() if k != "labels"}, indent=2))
     else:
-        found = asyncio.run(inspect_backend(args.repository, args.type))
+        found = asyncio.run(inspect_backend(args.repository, args.type, args.flavor or None))
         print(json.dumps(found.summary() if found else None, indent=2))
     return 0
 

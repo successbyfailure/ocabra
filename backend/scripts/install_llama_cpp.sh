@@ -13,6 +13,9 @@
 #   LLAMA_CUDA_NCCL           "ON" | "OFF"   (default ON with CUDA): NCCL for the
 #                             cross-GPU AllReduce of --split-mode tensor
 #   NCCL_VERSION              pip version of nvidia-nccl-cu<major> (default pinned)
+#   ENABLE_VULKAN             "ON" | "OFF"   (default OFF): ggml's Vulkan backend
+#                             (AMD/Intel GPUs). Implies ENABLE_CUDA=OFF.
+#   VULKAN_CMAKE_FLAGS        extra cmake flags for it (e.g. -DVulkan_INCLUDE_DIR=...)
 #
 # Output: ${BIN_DIR}/llama-server, plus any libggml*.so/libllama*.so referenced
 # by the binary, copied next to it for LD_LIBRARY_PATH-free loading.
@@ -40,10 +43,16 @@ BUILD_JOBS="${BUILD_JOBS:-$(( $(nproc 2>/dev/null || echo 4) / 2 ))}"
 [[ "${BUILD_JOBS}" -lt 1 ]] && BUILD_JOBS=1
 [[ "${BUILD_JOBS}" -gt 8 ]] && BUILD_JOBS=8
 
+ENABLE_VULKAN="${ENABLE_VULKAN:-OFF}"
+if [[ "${ENABLE_VULKAN}" == "ON" ]]; then
+    # One GPU backend per package (llama_fit.binary_gpu_runtime tells them
+    # apart by the library next to the binary).
+    ENABLE_CUDA=OFF
+fi
 LLAMA_CUDA_NCCL="${LLAMA_CUDA_NCCL:-ON}"
 NCCL_VERSION="${NCCL_VERSION:-2.31.2}"
 
-echo "[install_llama_cpp] cmake build (CUDA=${ENABLE_CUDA}, archs=${LLAMA_CUDA_ARCHITECTURES}, jobs=${BUILD_JOBS}, nccl=${LLAMA_CUDA_NCCL})"
+echo "[install_llama_cpp] cmake build (CUDA=${ENABLE_CUDA}, VULKAN=${ENABLE_VULKAN}, archs=${LLAMA_CUDA_ARCHITECTURES}, jobs=${BUILD_JOBS}, nccl=${LLAMA_CUDA_NCCL})"
 
 # CUDA driver stub — the build links against libcuda for symbol resolution but
 # the real driver is provided at runtime by the host via /usr/lib/.../libcuda.so.1.
@@ -107,6 +116,8 @@ cmake -S . -B build \
     -DCMAKE_BUILD_TYPE=Release \
     ${GGML_CPU_FLAGS:-} \
     -DGGML_CUDA="${ENABLE_CUDA}" \
+    -DGGML_VULKAN="${ENABLE_VULKAN}" \
+    ${VULKAN_CMAKE_FLAGS:-} \
     -DCMAKE_CUDA_ARCHITECTURES="${LLAMA_CUDA_ARCHITECTURES}" \
     -DLLAMA_CURL=OFF \
     -DLLAMA_USE_PREBUILT_UI=OFF \
@@ -121,6 +132,14 @@ if cmake --build build --target llama-fit-params -j"${BUILD_JOBS}"; then
     FIT_PARAMS_BUILT=1
 else
     echo "[install_llama_cpp] WARN: llama-fit-params not built; memory estimates use oCabra's formulas"
+fi
+
+# llama-bench (optional, LLAMA_BUILD_BENCH=ON): the Vulkan package carries it
+# so a node with a new kind of GPU can be measured without a toolchain.
+BENCH_BUILT=0
+if [[ "${LLAMA_BUILD_BENCH:-OFF}" == "ON" ]] \
+    && cmake --build build --target llama-bench -j"${BUILD_JOBS}"; then
+    BENCH_BUILT=1
 fi
 
 mkdir -p "${BIN_DIR}"
@@ -141,6 +160,11 @@ chmod +x "${BIN_DIR}/llama-server"
 if [ "${FIT_PARAMS_BUILT}" = "1" ] && [ -f build/bin/llama-fit-params ]; then
     install_atomic build/bin/llama-fit-params "${BIN_DIR}/llama-fit-params"
     chmod +x "${BIN_DIR}/llama-fit-params"
+fi
+
+if [ "${BENCH_BUILT}" = "1" ] && [ -f build/bin/llama-bench ]; then
+    install_atomic build/bin/llama-bench "${BIN_DIR}/llama-bench"
+    chmod +x "${BIN_DIR}/llama-bench"
 fi
 
 # Copy libggml/libllama shared libs next to the binary so it loads them

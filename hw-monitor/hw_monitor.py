@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import signal
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +23,11 @@ import structlog
 from sqlalchemy import DateTime, Float, Index, Integer
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+# amd_gpu.py sits next to this file (same as backend/ocabra/core/amd_gpu.py,
+# a test keeps them equal); found also when loaded by path from the tests.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import amd_gpu  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -464,6 +470,24 @@ async def main() -> None:
         gpu_count = 0
         logger.warning("nvml_unavailable_cpu_only", error=str(exc))
 
+    # No NVIDIA card: AMD ones read from sysfs (the api does the same when
+    # this container is not publishing). Same numbering as the api's.
+    amd_cards: list = []
+    if gpu_count == 0:
+        amd_cards = amd_gpu.discover()
+        gpu_count = len(amd_cards)
+        if amd_cards:
+            logger.info(
+                "amd_gpus_found",
+                gpus=[f"{c.name} ({c.pci_slot}, {c.total_vram_mb} MB)" for c in amd_cards],
+            )
+
+    def read_gpu(index: int) -> dict:
+        if amd_cards:
+            # Processes are listed by the api (its PID namespace has the workers).
+            return {**amd_gpu.read_state(amd_cards[index]), "locked_vram_mb": 0, "processes": []}
+        return _read_gpu(index)
+
     # CPU sensor probing
     rapl_ok = _rapl_available()
     if not rapl_ok:
@@ -516,7 +540,7 @@ async def main() -> None:
             gpu_states: list[dict] = []
             total_gpu_power_w = 0.0
             for i in range(gpu_count):
-                state = _read_gpu(i)
+                state = read_gpu(i)
                 gpu_states.append(state)
                 total_gpu_power_w += state["power_draw_w"]
                 gpu_history[i].append(state)
@@ -524,7 +548,8 @@ async def main() -> None:
             await r.publish("gpu:stats", json.dumps(gpu_states))
 
             # --- Thermal power-cap protection ---
-            if THERMAL_CAP_ENABLED:
+            if THERMAL_CAP_ENABLED and not amd_cards:
+                # amdgpu's power cap is not settable from here (NVML only).
                 await _apply_thermal_caps(r, gpu_states, thermal_throttled)
 
             # --- CPU polling ---

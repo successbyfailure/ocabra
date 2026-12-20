@@ -16,6 +16,22 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.216.0 — 2026-12-20
+
+- **Nodos con GPU AMD (Radeon).** Un nodo sin NVIDIA y con una tarjeta AMD
+  ve su GPU (VRAM, uso, temperatura y consumo, leídos del driver `amdgpu`) y
+  sirve los modelos de llama.cpp en ella con el build Vulkan, que el
+  instalador elige solo y que trae su propio driver Mesa. Antes esa máquina
+  no veía ninguna GPU y todo corría en CPU. Para el cliente no cambia nada:
+  los mismos modelos y endpoints. Los backends que solo existen para CUDA
+  (vLLM, diffusers, faster-whisper…) siguen sin poder usar la tarjeta.
+- **Diagnóstico de GPU de un nodo**: `GET /ocabra/diagnostics/gpu` (fabricante,
+  qué dispositivos ve cada llama.cpp instalado, permisos de `/dev/dri` y
+  conclusiones con qué hacer) y los logs completos de los workers de
+  llama.cpp en `GET /ocabra/diagnostics/worker-logs[/{nombre}]`. Son de
+  administración (`system_admin`) y se leen también desde el hub a través de
+  la federación.
+
 ## 0.215.0 — 2026-12-20
 
 - **Los vídeos generados en otro nodo salen en el historial.** Se anotan al

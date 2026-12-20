@@ -1,0 +1,22 @@
+# AMD GPU install (Radeon, no NVIDIA). Goes on top of docker-compose.cpu.yml,
+# which drops the NVIDIA GPU requests; `bash setup.sh` picks both when it
+# finds an AMD card and no nvidia-smi (or with --amd), through
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.cpu.yml:docker-compose.amd.yml
+# in .env, so every `docker compose` here (and docker-agent's) reads them.
+#
+# llama.cpp runs on the card through Vulkan: the installer downloads the
+# Vulkan build (llama_cpp-vulkan / llamacpp_mks-vulkan), which carries Mesa's
+# RADV driver. The host only needs the amdgpu kernel driver. The llama-server
+# workers run inside the api container, so the api is the one that needs the
+# render nodes, opened as the host's `render` and `video` groups (the api runs
+# as OCABRA_UID, not root). setup.sh writes both group ids to .env.
+#
+# oCabra reads VRAM, load, temperature and power from sysfs (no device
+# needed): Settings → GPUs and the federation's diagnostics show them.
+services:
+  api:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${OCABRA_RENDER_GID:-${OCABRA_GID:-1000}}"
+      - "${OCABRA_VIDEO_GID:-${OCABRA_GID:-1000}}"

@@ -193,6 +193,7 @@ async def _log_unhandled_exception(request, exc):
     }
     return JSONResponse(status_code=500, content=error_content(request.url.path, 500, detail))
 
+
 # Stream 3-A: Stats middleware for /v1/* endpoints. Records only.
 from ocabra.core.admission import AdmissionMiddleware  # noqa: E402
 from ocabra.stats.collector import StatsMiddleware, record_admission_rejection  # noqa: E402
@@ -241,6 +242,7 @@ app.include_router(docs_pages_router)
 
 # ── Internal routers (hidden from /docs — admin dashboard only) ──
 from ocabra.api.internal.access_log import router as access_log_router  # noqa: E402
+from ocabra.api.internal.diagnostics import router as diagnostics_router  # noqa: E402
 from ocabra.api.internal.downloads import router as downloads_router  # noqa: E402
 from ocabra.api.internal.gpus import router as gpus_router  # noqa: E402
 from ocabra.api.internal.host import router as host_router  # noqa: E402
@@ -261,6 +263,7 @@ from ocabra.api.internal.ws import router as ws_router  # noqa: E402
 
 app.include_router(access_log_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(gpus_router, prefix="/ocabra", include_in_schema=False)
+app.include_router(diagnostics_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(status_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(video_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(mesh3d_router, prefix="/ocabra", include_in_schema=False)

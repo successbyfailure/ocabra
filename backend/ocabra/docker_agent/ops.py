@@ -100,8 +100,13 @@ def _compose(*, services_profile: bool = False) -> list[str]:
     # A CPU-only install adds docker-compose.cpu.yml through COMPOSE_FILE in
     # .env (setup.sh --cpu): recreating Ollama without it would ask for a GPU
     # the host does not have. Only that known file, never an arbitrary one.
-    if "docker-compose.cpu.yml" in os.environ.get("COMPOSE_FILE", ""):
+    compose_file = os.environ.get("COMPOSE_FILE", "")
+    if "docker-compose.cpu.yml" in compose_file:
         argv += ["-f", f"{project_dir}/docker-compose.cpu.yml"]
+    # An AMD install (setup.sh --amd) also has docker-compose.amd.yml: /dev/dri
+    # for the api. Same rule: only that known file.
+    if "docker-compose.amd.yml" in compose_file:
+        argv += ["-f", f"{project_dir}/docker-compose.amd.yml"]
     return argv + ["--env-file", f"{project_dir}/.env"]
 
 

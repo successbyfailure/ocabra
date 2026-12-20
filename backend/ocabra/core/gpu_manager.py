@@ -8,6 +8,7 @@ import pynvml
 import structlog
 
 from ocabra.config import settings
+from ocabra.core import amd_gpu
 from ocabra.redis_client import get_key, publish, publish_system_alert, set_key
 
 logger = structlog.get_logger(__name__)
@@ -72,6 +73,8 @@ class GPUManager:
         self._running: bool = False
         self._hw_monitor_active: bool = False
         self._nvml_available: bool = False
+        #: AMD cards read from sysfs when NVML has none (see core/amd_gpu.py).
+        self._amd_cards: dict[int, amd_gpu.AmdCard] = {}
 
         # Thermal throttle — attributes are mutated live by the /ocabra/config
         # PATCH handler (same pattern as max_temperature_c below), not just
@@ -87,19 +90,54 @@ class GPUManager:
         # user's configured cap, not whatever reduced value was live.
         self._throttled: dict[int, dict] = {}
 
+    @property
+    def vendor(self) -> str | None:
+        """``"nvidia"``, ``"amd"`` or ``None`` (no GPU): decides how a
+        llama.cpp worker is told which devices to use."""
+        if self._amd_cards:
+            return "amd"
+        if self._nvml_available and self._states:
+            return "nvidia"
+        return None
+
     async def start(self) -> None:
         try:
             pynvml.nvmlInit()
             self._nvml_available = True
+            count = pynvml.nvmlDeviceGetCount()
         except pynvml.NVMLError as e:
+            self._nvml_available = False
+            count = 0
+            nvml_error = str(e)
+        else:
+            nvml_error = None
+        if count == 0:
+            # No NVIDIA card: a Radeon box still has GPUs the scheduler can
+            # use (llama.cpp built with Vulkan). Mixed NVIDIA + AMD hosts keep
+            # using only the NVIDIA ones.
+            cards = await asyncio.to_thread(amd_gpu.discover)
+            if cards:
+                self._amd_cards = {c.index: c for c in cards}
+                for card in cards:
+                    self._locks[card.index] = {}
+                    self._states[card.index] = self._read_gpu(card.index)
+                self._poll_task = asyncio.create_task(self._poll_loop())
+                self._running = True
+                logger.info(
+                    "gpu_manager_started",
+                    gpu_count=len(cards),
+                    vendor="amd",
+                    gpus=[f"{c.name} ({c.pci_slot}, {c.total_vram_mb} MB)" for c in cards],
+                )
+                return
+        if nvml_error is not None:
             logger.warning(
                 "nvml_unavailable",
-                error=str(e),
+                error=nvml_error,
                 detail="GPU monitoring disabled; relying on hw-monitor",
             )
             self._running = True
             return
-        count = pynvml.nvmlDeviceGetCount()
         for i in range(count):
             self._locks[i] = {}
             self._states[i] = self._read_gpu(i)
@@ -146,7 +184,36 @@ class GPUManager:
             except pynvml.NVMLError:
                 pass
 
+    def _read_amd_gpu(self, index: int) -> GPUState:
+        card = self._amd_cards[index]
+        data = amd_gpu.read_state(card)
+        return GPUState(
+            **data,
+            locked_vram_mb=sum(self._locks.get(index, {}).values()),
+            processes=self._amd_processes(index) or [],
+            reservations=self.reservations(index),
+        )
+
+    def _amd_processes(self, index: int) -> list[GPUProcessInfo] | None:
+        card = self._amd_cards.get(index)
+        if card is None:
+            return None
+        usage = amd_gpu.process_vram_mb(card.pci_slot)
+        processes = [
+            GPUProcessInfo(
+                pid=pid,
+                process_name=self._read_process_name(pid),
+                process_type="compute",
+                used_vram_mb=mb,
+            )
+            for pid, mb in usage.items()
+        ]
+        processes.sort(key=lambda item: (-item.used_vram_mb, item.pid))
+        return processes
+
     def _read_gpu(self, index: int) -> GPUState:
+        if index in self._amd_cards:
+            return self._read_amd_gpu(index)
         handle = pynvml.nvmlDeviceGetHandleByIndex(index)
         mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
         # WSL2 exposes the VRAM counters needed by the scheduler, but some
@@ -225,7 +292,16 @@ class GPUManager:
         Only NVML's v2 memory query reports it; hw-monitor's v1 reading folds it
         into "used". Measured 2026-11-10: 330 MiB on the RTX 3060 and 399 MiB
         on the RTX 3090. ``None`` when it cannot be read here.
+
+        AMD has no such figure: what the card holds outside the processes of
+        this namespace (the desktop's framebuffer, the kernel, other
+        containers) plays the same part, and is what is taken.
         """
+        card = self._amd_cards.get(index)
+        if card is not None:
+            used = amd_gpu.read_state(card)["used_vram_mb"]
+            ours = sum(amd_gpu.process_vram_mb(card.pci_slot).values())
+            return max(0, int(used) - int(ours))
         if not self._nvml_available:
             return None
         version = getattr(pynvml, "nvmlMemory_v2", None)
@@ -268,6 +344,8 @@ class GPUManager:
         ``None`` when NVML is not usable here, so callers can tell "no reading"
         apart from "no processes".
         """
+        if index in self._amd_cards:
+            return self._amd_processes(index)
         if not self._nvml_available:
             return None
         try:
@@ -284,6 +362,9 @@ class GPUManager:
         away twice — nemotron got 6 GB on a card the embedding model had just
         filled, and died with CUDA OOM (2026-11-16). ``None`` without NVML.
         """
+        card = self._amd_cards.get(gpu_index)
+        if card is not None:
+            return amd_gpu.read_free_vram_mb(card)
         if not self._nvml_available:
             return None
         try:
@@ -394,6 +475,10 @@ class GPUManager:
     def raw_compute_pids(self, gpu_indices: list[int]) -> set[int]:
         """NVML compute PIDs on these GPUs, untranslated (for adopt_new_processes)."""
         out: set[int] = set()
+        if self._amd_cards:
+            for index in gpu_indices:
+                out |= {p.pid for p in self._amd_processes(index) or [] if p.pid}
+            return out
         if not self._nvml_available:
             # hw-monitor's polled list (already translated): undo the aliases.
             reverse = {v: k for k, v in self._pid_alias.items()}
@@ -635,6 +720,10 @@ class GPUManager:
         instant the timer expires even if still hot, immediately re-triggering
         — a flip-flop loop instead of a stable reduced state.
         """
+        if index in self._amd_cards:
+            # amdgpu's power1_cap is root-only and the containers mount sysfs
+            # read-only: no way to apply a cap. Reported, not enforced.
+            return
         if not self.gpu_throttle_enabled:
             if index in self._throttled:
                 # Feature disabled mid-throttle — don't leave a GPU stuck at a
@@ -712,6 +801,8 @@ class GPUManager:
         relojes máximos y el enlace PCIe. No cambia entre peticiones: se pide
         al guardar un intento de benchmark, no en el bucle de sondeo.
         """
+        if self._amd_cards:
+            return await asyncio.to_thread(amd_gpu.hardware_info, list(self._amd_cards.values()))
         if not self._nvml_available:
             return {"available": False}
         return await asyncio.to_thread(_read_hardware_info)
@@ -872,6 +963,7 @@ def _read_hardware_info() -> dict:
         )
     return {
         "available": True,
+        "vendor": "nvidia",
         "driverVersion": driver.decode() if isinstance(driver, bytes) else driver,
         "cudaDriverVersion": (
             f"{cuda // 1000}.{cuda % 1000 // 10}" if isinstance(cuda, int) else None

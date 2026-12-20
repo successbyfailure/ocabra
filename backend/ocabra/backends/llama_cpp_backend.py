@@ -20,6 +20,7 @@ from ocabra.backends.base import (
     WorkerInfo,
 )
 from ocabra.config import settings
+from ocabra.core import llama_fit
 from ocabra.core import vram_planner as vp
 from ocabra.core.backend_installer import read_backend_metadata
 from ocabra.core.cpu_topology import available_physical_cores
@@ -350,8 +351,6 @@ class LlamaCppBackend(BackendInterface):
         projector loaded at start. Returns ``None`` when the tool or the
         weights are missing; callers then use the formula estimate.
         """
-        from ocabra.core import llama_fit
-
         try:
             model_file = self._resolve_model_file(model_id, extra_config)
         except Exception:  # noqa: BLE001 - no weights, no projection
@@ -535,11 +534,15 @@ class LlamaCppBackend(BackendInterface):
         ):
             options["tensor_split"] = await self._compute_evenly_tensor_split(visible_gpus)
 
+        server_bin = self._get_binary_path(options.get("runtime"))
+        # Which GPU backend the binary carries decides how it is pointed at
+        # the scheduler's GPUs: CUDA/ROCm by environment, Vulkan by --device.
+        gpu_runtime = llama_fit.binary_gpu_runtime(server_bin)
         cmd = [
             sys.executable,
             str(_WORKER_PATH),
             "--server-bin",
-            self._get_binary_path(options.get("runtime")),
+            server_bin,
             "--model-id",
             model_id,
             "--model-path",
@@ -639,7 +642,12 @@ class LlamaCppBackend(BackendInterface):
             mmproj_gpu = await self._pick_mmproj_gpu(visible_gpus, options)
             if mmproj_gpu is not None and options["gpu_layers"] > 0:
                 options["mmproj_gpu"] = mmproj_gpu
-                cmd.extend(["--mmproj-device", f"CUDA{visible_gpus.index(mmproj_gpu)}"])
+                cmd.extend(
+                    [
+                        "--mmproj-device",
+                        llama_fit.device_name(gpu_runtime, mmproj_gpu, visible_gpus),
+                    ]
+                )
         if (
             self.SUPPORTS_LIVE_CONTEXT
             and settings.llama_cpp_live_context_enabled
@@ -668,19 +676,23 @@ class LlamaCppBackend(BackendInterface):
         if options.get("reasoning_budget") is not None:
             cmd.extend(["--reasoning-budget", str(options["reasoning_budget"])])
 
+        cmd.extend(llama_fit.device_args(gpu_runtime, visible_gpus, options["gpu_layers"]))
+        if gpu_runtime != "cuda":
+            # A draft device written for CUDA ("CUDA1" = 2nd visible GPU)
+            # names the same GPU in this build's terms.
+            for i, arg in enumerate(cmd[:-1]):
+                if arg == "--device-draft" and cmd[i + 1].upper().startswith("CUDA"):
+                    try:
+                        gpu = visible_gpus[int(cmd[i + 1][4:])]
+                    except (ValueError, IndexError):
+                        continue
+                    cmd[i + 1] = llama_fit.device_name(gpu_runtime, gpu, visible_gpus)
+
         env = {
             **os.environ,
             "CUDA_DEVICE_ORDER": settings.cuda_device_order,
-            "CUDA_VISIBLE_DEVICES": ",".join(str(i) for i in visible_gpus)
-            if options["gpu_layers"] > 0
-            else "",
-        }
-        env = {
-            **os.environ,
-            "CUDA_DEVICE_ORDER": settings.cuda_device_order,
-            "CUDA_VISIBLE_DEVICES": ",".join(str(i) for i in visible_gpus)
-            if options["gpu_layers"] > 0
-            else "",
+            **llama_fit.visibility_env(gpu_runtime, visible_gpus, options["gpu_layers"]),
+            **llama_fit.vulkan_driver_env(server_bin),
         }
         return cmd, env, options, visible_gpus, model_file
 
@@ -694,7 +706,11 @@ class LlamaCppBackend(BackendInterface):
         )
         return {
             "argv": cmd[2:],
-            "env": {"CUDA_VISIBLE_DEVICES": env.get("CUDA_VISIBLE_DEVICES", "")},
+            "env": {
+                key: env[key]
+                for key in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "VK_ADD_DRIVER_FILES")
+                if key in env and (key == "CUDA_VISIBLE_DEVICES" or env[key])
+            },
             "visibleGpus": visible_gpus,
         }
 

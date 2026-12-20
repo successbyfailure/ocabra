@@ -81,6 +81,21 @@ def cuda_driver_available() -> bool:
     return True
 
 
+def prebuilt_flavor(backend_type: str) -> str | None:
+    """Which published build of *backend_type* suits this host.
+
+    ``None`` is the plain (CUDA) one. llama.cpp on a host whose only GPUs are
+    AMD takes the Vulkan build (``<type>-vulkan``), which carries its own
+    Mesa RADV driver; without NVIDIA or AMD there is no prebuilt flavor and
+    the CUDA one is skipped by the caller (CPU build from source).
+    """
+    if backend_type not in CUDA_PREBUILT or cuda_driver_available():
+        return None
+    from ocabra.core import amd_gpu
+
+    return "vulkan" if amd_gpu.discover() else None
+
+
 class BackendInstallStatus(StrEnum):
     """Lifecycle status of a modular backend install."""
 
@@ -376,7 +391,8 @@ class BackendInstaller:
         cached = self._published_cache.get(backend_type)
         if cached and not refresh and time.monotonic() - cached[0] < 600:
             return cached[1]
-        found = await inspect_backend(settings.backend_oci_repository, backend_type)
+        flavor = await asyncio.to_thread(prebuilt_flavor, backend_type)
+        found = await inspect_backend(settings.backend_oci_repository, backend_type, flavor)
         summary = found.summary() if found else None
         self._published_cache[backend_type] = (time.monotonic(), summary)
         return summary
@@ -473,7 +489,18 @@ class BackendInstaller:
                     use_oci = method == "oci"
                     if method == "auto":
                         use_oci = await self._oci_available(backend_type)
-                    if use_oci and method == "auto" and backend_type in CUDA_PREBUILT:
+                    flavor = await asyncio.to_thread(prebuilt_flavor, backend_type)
+                    if flavor:
+                        self._log(
+                            backend_type,
+                            f"No NVIDIA driver but AMD GPUs here: using the {flavor} build",
+                        )
+                    if (
+                        use_oci
+                        and method == "auto"
+                        and backend_type in CUDA_PREBUILT
+                        and not flavor
+                    ):
                         if not cuda_driver_available():
                             # The published build links libcuda: on a node
                             # without an NVIDIA GPU it cannot start. Build
@@ -630,9 +657,12 @@ class BackendInstaller:
         )
         yield self._snapshot(state)
         try:
-            published = await inspect_backend(settings.backend_oci_repository, backend_type)
+            flavor = await asyncio.to_thread(prebuilt_flavor, backend_type)
+            published = await inspect_backend(settings.backend_oci_repository, backend_type, flavor)
             if published is None:
-                raise RuntimeError(f"No prebuilt image for {backend_type}")
+                raise RuntimeError(
+                    f"No prebuilt image for {backend_type}" + (f" ({flavor})" if flavor else "")
+                )
             from ocabra.core.cuda_probe import probe_cuda
             from ocabra.core.oci_registry import cuda_tuple
 

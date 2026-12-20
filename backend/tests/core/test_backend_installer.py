@@ -382,7 +382,7 @@ async def test_install_oci_without_a_published_image_errors(
 ) -> None:
     import ocabra.core.oci_registry as oci
 
-    async def _nothing(repository, backend_type):
+    async def _nothing(repository, backend_type, flavor=None):
         return None
 
     monkeypatch.setattr(oci, "inspect_backend", _nothing)

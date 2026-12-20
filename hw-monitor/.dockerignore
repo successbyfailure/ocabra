@@ -1,5 +1,5 @@
 # Build context of hw-monitor/Dockerfile (INF-08): it copies only
-# requirements.txt and hw_monitor.py.
+# requirements.txt, hw_monitor.py and amd_gpu.py.
 __pycache__
 *.pyc
 .pytest_cache

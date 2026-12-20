@@ -58,6 +58,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cpu-moe-draft", action="store_true")
     parser.add_argument("--n-cpu-moe-draft", type=int, default=None)
     parser.add_argument("--device-draft", default=None)
+    # Devices of a Vulkan build ("Vulkan0,Vulkan1" or "none"): CUDA_VISIBLE_DEVICES
+    # does not reach it. See llama_fit.device_args.
+    parser.add_argument("--device", default=None)
     parser.add_argument("--parallel", type=int, default=None)
     parser.add_argument("--cont-batching", action="store_true")
     # Multimodal projector (vision). See backend_load.py's
@@ -190,6 +193,8 @@ def build_command(args: argparse.Namespace) -> list[str]:
         cmd.extend(["--n-cpu-moe-draft", str(args.n_cpu_moe_draft)])
     if args.device_draft:
         cmd.extend(["--device-draft", args.device_draft])
+    if args.device:
+        cmd.extend(["--device", args.device])
     if args.parallel is not None:
         cmd.extend(["--parallel", str(args.parallel)])
     if args.cont_batching:

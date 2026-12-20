@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 454 variables, pero una instalación solo necesita las de la
+oCabra lee 456 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -84,7 +84,9 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `OCABRA_API_IMAGE` | `ocabra-api:slim` | .env (de la instalación) | Sin definir, el stack construye y usa sus propias imágenes (los valores de abajo) y la actualización solo avisa. setup.sh las fija solo cuando el checkout está en una versión publicada (o con --images). Para usarlas, ponlas a ghcr.io/successbyfailure/ocabra-api:X.Y.Z y ghcr.io/successbyfailure/ocabra-frontend:X.Y.Z: el nodo se actualiza según SELF_UPDATE_POLICY (el actualizador reescribe estas dos líneas). |
 | `OCABRA_FRONTEND_IMAGE` | `ocabra-frontend:latest` | .env (de la instalación) | Sin definir, el stack construye y usa sus propias imágenes (los valores de abajo) y la actualización solo avisa. setup.sh las fija solo cuando el checkout está en una versión publicada (o con --images). Para usarlas, ponlas a ghcr.io/successbyfailure/ocabra-api:X.Y.Z y ghcr.io/successbyfailure/ocabra-frontend:X.Y.Z: el nodo se actualiza según SELF_UPDATE_POLICY (el actualizador reescribe estas dos líneas). |
 | `OCABRA_HW_MONITOR_IMAGE` | `ocabra-hw-monitor:latest` | .env (de la instalación) | Imagen publicada de hw-monitor (desde 0.162.0); el actualizador la mueve junto a las otras dos cuando está definida. |
-| `COMPOSE_FILE` | — | .env (de la instalación) | Instalación sin GPU NVIDIA (setup.sh --cpu): añade docker-compose.cpu.yml, que quita las peticiones de GPU. La lee docker compose (y docker-agent). |
+| `COMPOSE_FILE` | — | .env (de la instalación) | Instalación sin GPU NVIDIA (setup.sh --cpu): añade docker-compose.cpu.yml, que quita las peticiones de GPU; con GPU AMD (setup.sh --amd) además docker-compose.amd.yml, que da /dev/dri a la api. La lee docker compose (y docker-agent). |
+| `OCABRA_RENDER_GID` | — | .env (avanzado; casi nunca hace falta) | Instalación AMD: grupos del host dueños de /dev/dri/renderD* y de video, con los que la api abre la GPU (corre como OCABRA_UID, no root). Los escribe setup.sh; sin ellos la api usa OCABRA_GID y Vulkan no ve la tarjeta. |
+| `OCABRA_VIDEO_GID` | — | .env (avanzado; casi nunca hace falta) | Instalación AMD: grupos del host dueños de /dev/dri/renderD* y de video, con los que la api abre la GPU (corre como OCABRA_UID, no root). Los escribe setup.sh; sin ellos la api usa OCABRA_GID y Vulkan no ve la tarjeta. |
 | `SELF_UPDATE_POLICY` | `notify` | Ajustes → General | off \| notify (avisa, se aplica a petición) \| auto (se aplica en reposo). |
 | `SELF_UPDATE_IDLE_MINUTES` | `10` | Ajustes → General | Minutos sin peticiones antes de aplicar una actualización en modo auto. |
 | `SELF_UPDATE_CHECK_INTERVAL_S` | `3600` | .env (avanzado; casi nunca hace falta) | Minutos sin peticiones antes de aplicar una actualización en modo auto. |

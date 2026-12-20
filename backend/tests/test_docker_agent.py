@@ -625,3 +625,17 @@ async def test_job_containers_carry_the_agents_label(monkeypatch, tmp_path):
     assert await ops._job_label() == ["--label", f"{ops.JOB_LABEL}=ocabra"]
     monkeypatch.delenv(ops.AGENT_ENV)
     assert await ops._job_label() == []  # sin agente no hay a quién limpiar
+
+
+@pytest.mark.asyncio
+async def test_amd_install_recreates_with_the_amd_override_too(argvs, monkeypatch):
+    monkeypatch.setenv(
+        "COMPOSE_FILE", "docker-compose.yml:docker-compose.cpu.yml:docker-compose.amd.yml"
+    )
+    await ops.run("ollama.recreate", {})
+    files = [argvs[0][i + 1] for i, a in enumerate(argvs[0]) if a == "-f"]
+    assert files == [
+        "/opt/ocabra/docker-compose.yml",
+        "/opt/ocabra/docker-compose.cpu.yml",
+        "/opt/ocabra/docker-compose.amd.yml",
+    ]
