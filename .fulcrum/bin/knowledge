@@ -1,0 +1,1001 @@
+#!/usr/bin/env python3
+"""Conocimiento del proyecto (ADR-0015 §3, `docs/DISENO_PROJECT_KNOWLEDGE.md`).
+
+Lo que se aprende trabajando, en entradas cortas y tipadas: un fichero por
+tema en `docs/knowledge/<tema>.md` y un índice generado,
+`docs/knowledge/README.md`, de una línea por entrada vigente. El índice es lo
+que un agente lee entero; una entrada, sólo cuando le hace falta.
+
+Como `tareas.py`: el formato es NUESTRO, este módulo lo lee entero, lo
+comprueba y lo vuelve a escribir en su forma canónica; mientras haya problemas
+que no sabe arreglar no escribe. Autocontenido (sólo biblioteca estándar,
+Python 3.8+): Fulcrum lo importa para sus herramientas y lo copia a cada
+proyecto como `.fulcrum/bin/knowledge`. No importes nada de `src` aquí.
+
+    ---
+    nombre: Seguridad
+    siguiente: 9
+    ---
+
+    Prosa opcional sobre el tema.
+
+    - #7 [aprendizaje] El token del MCP no puede ir en el argv: se ve con ps
+      - comprobado: 2026-12-17 · 0.233.3
+      - enlaces: seguridad#16, 0a9d436a
+      Va en $HOME/.fulcrum/canal/<sid> (600) y la CLI lo lee de
+      FULCRUM_MCP_TOKEN.
+
+    - #8 [receta] Probar a mano qué cabeceras manda una CLI al MCP
+      - estado: obsoleta
+      - motivo: el MCP ya registra las cabeceras
+      ...
+
+Por entrada: número estable dentro del tema (`seguridad#7`, lo da
+`siguiente:` y no se reutiliza), tipo, título de una línea (lo que sale en el
+índice), y luego, sangrado:
+
+- `estado:` sólo si no es `vigente`: `obsoleta` (con `motivo:`) o
+  `sustituida` (con `por:` la entrada que la sustituye). Nada se borra: lo que
+  deja de ser cierto sale del índice y se queda aquí.
+- `comprobado:` fecha (y versión) de la última vez que alguien comprobó que es
+  cierto.
+- `enlaces:` tareas (`línea#n`), otras entradas (`tema#n`), ADR, commits,
+  ficheros (`ruta:línea`).
+- el cuerpo: unas pocas líneas. Si necesita más, un fichero de detalle al lado,
+  `docs/knowledge/<tema>/<n>-<slug>.md`.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import os
+import re
+import sys
+import tempfile
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+#: Versión de este fichero (la copia de cada proyecto se actualiza si es menor).
+VERSION = 3
+
+DIRECTORIO = os.path.join("docs", "knowledge")
+INDICE = "README.md"
+
+TIPOS = ("aprendizaje", "receta", "problema", "decision", "referencia")
+ESTADOS = ("vigente", "obsoleta", "sustituida")
+CLAVES = ("estado", "motivo", "por", "comprobado", "enlaces")
+CLAVES_DE_CABECERA = ("nombre", "siguiente")
+
+#: Un cuerpo más largo que esto va a su fichero de detalle.
+TOPE_DE_CUERPO = 1500
+#: Resultados de una búsqueda.
+TOPE_DE_RESULTADOS = 10
+
+_SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_ENTRADA = re.compile(r"^- #(?P<n>\d+) \[(?P<tipo>[^\]]*)\] ?(?P<titulo>.*)$")
+_CLAVE = re.compile(r"^  - (?P<clave>[a-z]+):(?:[ \t]+(?P<valor>.*))?$")
+_REF = re.compile(r"^(?P<tema>[a-z0-9-]+)?#(?P<n>\d+)$")
+_FECHA = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class ErrorDeConocimiento(Exception):
+    pass
+
+
+@dataclass
+class Entrada:
+    n: int
+    tipo: str
+    titulo: str
+    estado: str = "vigente"
+    motivo: Optional[str] = None
+    por: Optional[str] = None
+    comprobado: Optional[str] = None
+    enlaces: List[str] = field(default_factory=list)
+    cuerpo: List[str] = field(default_factory=list)
+
+    @property
+    def vigente(self) -> bool:
+        return self.estado == "vigente"
+
+
+@dataclass
+class Problema:
+    linea: int
+    texto: str
+
+    def __str__(self) -> str:
+        return f"línea {self.linea}: {self.texto}" if self.linea else self.texto
+
+
+@dataclass
+class Tema:
+    slug: str
+    nombre: str
+    siguiente: int = 1
+    prosa: List[str] = field(default_factory=list)
+    entradas: List[Entrada] = field(default_factory=list)
+    problemas: List[Problema] = field(default_factory=list)
+
+    def ref(self, e: Entrada) -> str:
+        return f"{self.slug}#{e.n}"
+
+
+# --------------------------------------------------------------------------
+# Texto
+# --------------------------------------------------------------------------
+
+def plano(texto: str) -> str:
+    """Minúsculas y sin tildes: para comparar y buscar."""
+    t = unicodedata.normalize("NFKD", texto or "")
+    return "".join(c for c in t if not unicodedata.combining(c)).lower()
+
+
+def slug_de(nombre: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", plano(nombre)).strip("-")[:60] or "tema"
+
+
+def hoy() -> str:
+    return _dt.date.today().isoformat()
+
+
+def _palabras(texto: str) -> List[str]:
+    return [p for p in re.findall(r"[a-z0-9_.-]+", plano(texto)) if len(p) >= 3 or p.isdigit()]
+
+
+def _una_linea(texto: Optional[str], que: str) -> Optional[str]:
+    if texto is None:
+        return None
+    t = " ".join(str(texto).split())
+    if "\n" in str(texto).strip():
+        raise ErrorDeConocimiento(f"{que} va en una sola línea")
+    return t or None
+
+
+def _cuerpo(texto: Optional[str]) -> List[str]:
+    lineas = [l.rstrip() for l in (texto or "").strip("\n").splitlines()]
+    while lineas and not lineas[-1]:
+        lineas.pop()
+    if lineas and re.match(r"^- (%s):" % "|".join(CLAVES), lineas[0]):
+        raise ErrorDeConocimiento("el cuerpo no puede empezar como una clave (`- estado:`…): "
+                                  "usa los parámetros para eso")
+    if sum(len(l) + 1 for l in lineas) > TOPE_DE_CUERPO:
+        raise ErrorDeConocimiento(
+            f"el cuerpo pasa de {TOPE_DE_CUERPO} caracteres: deja aquí lo esencial y el resto en su "
+            "fichero de detalle (docs/knowledge/<tema>/<n>-<slug>.md)")
+    return lineas
+
+
+def _enlaces(valor) -> List[str]:
+    if valor is None:
+        return []
+    if isinstance(valor, str):
+        valor = valor.split(",")
+    return [e.strip() for e in valor if e and e.strip()]
+
+
+# --------------------------------------------------------------------------
+# Leer, comprobar, escribir
+# --------------------------------------------------------------------------
+
+def leer(texto: str, slug: str) -> Tema:
+    tema = Tema(slug=slug, nombre=slug)
+    lineas = texto.splitlines()
+    i = 0
+    if lineas and lineas[0].strip() == "---":
+        fin = next((k for k in range(1, len(lineas)) if lineas[k].strip() == "---"), None)
+        if fin is None:
+            tema.problemas.append(Problema(1, "la cabecera `---` no se cierra"))
+            fin = 0
+        for k in range(1, fin):
+            m = re.match(r"^([a-z_]+):\s*(.*)$", lineas[k])
+            if not m or m.group(1) not in CLAVES_DE_CABECERA:
+                tema.problemas.append(Problema(k + 1, f"cabecera no entendida: {lineas[k]!r}"))
+            elif m.group(1) == "nombre":
+                tema.nombre = m.group(2).strip() or slug
+            elif m.group(2).strip().isdigit():
+                tema.siguiente = int(m.group(2))
+            else:
+                tema.problemas.append(Problema(k + 1, "`siguiente:` debe ser un número"))
+        i = fin + 1
+    actual: Optional[Entrada] = None
+    con_cuerpo = False
+    blancos = 0
+    for k in range(i, len(lineas)):
+        no, linea = k + 1, lineas[k]
+        m = _ENTRADA.match(linea)
+        if m:
+            actual = Entrada(n=int(m.group("n")), tipo=m.group("tipo").strip(),
+                             titulo=m.group("titulo").strip())
+            tema.entradas.append(actual)
+            con_cuerpo, blancos = False, 0
+            continue
+        if not linea.strip():
+            blancos += 1
+            continue
+        if actual is None:
+            tema.prosa.extend([""] * blancos if tema.prosa else [])
+            tema.prosa.append(linea.rstrip())
+            blancos = 0
+            continue
+        if not linea.startswith("  "):
+            tema.problemas.append(Problema(no, f"no es parte de ninguna entrada: {linea!r}"))
+            blancos = 0
+            continue
+        mc = _CLAVE.match(linea)
+        if mc and not con_cuerpo and mc.group("clave") in CLAVES:
+            clave, valor = mc.group("clave"), (mc.group("valor") or "").strip()
+            if clave == "enlaces":
+                actual.enlaces = _enlaces(valor)
+            else:
+                setattr(actual, clave, valor or None)
+        else:
+            if con_cuerpo:
+                actual.cuerpo.extend([""] * blancos)
+            actual.cuerpo.append(linea[2:].rstrip())
+            con_cuerpo = True
+        blancos = 0
+    for e in tema.entradas:
+        e.estado = e.estado or "vigente"
+    _comprobar(tema)
+    return tema
+
+
+def _comprobar(tema: Tema) -> None:
+    vistos: Dict[int, int] = {}
+    for e in tema.entradas:
+        ref = tema.ref(e)
+        vistos[e.n] = vistos.get(e.n, 0) + 1
+        if e.tipo not in TIPOS:
+            tema.problemas.append(Problema(0, f"{ref}: tipo «{e.tipo}» no es uno de {', '.join(TIPOS)}"))
+        if not e.titulo:
+            tema.problemas.append(Problema(0, f"{ref}: sin título"))
+        if e.estado not in ESTADOS:
+            tema.problemas.append(Problema(0, f"{ref}: estado «{e.estado}» no es uno de {', '.join(ESTADOS)}"))
+        if e.estado == "obsoleta" and not e.motivo:
+            tema.problemas.append(Problema(0, f"{ref}: obsoleta sin `motivo:`"))
+        if e.estado == "sustituida" and not e.por:
+            tema.problemas.append(Problema(0, f"{ref}: sustituida sin `por:`"))
+        if e.comprobado and not _FECHA.match(e.comprobado.split(" · ")[0]):
+            tema.problemas.append(Problema(0, f"{ref}: `comprobado:` empieza por una fecha AAAA-MM-DD"))
+    for n, veces in vistos.items():
+        if veces > 1:
+            tema.problemas.append(Problema(0, f"#{n} está {veces} veces"))
+
+
+def comprobar(tema: Tema) -> List[Problema]:
+    return list(tema.problemas)
+
+
+def escribir(tema: Tema) -> str:
+    if tema.problemas:
+        raise ErrorDeConocimiento(
+            f"{tema.slug}: no se escribe con problemas sin arreglar: "
+            + "; ".join(str(p) for p in tema.problemas[:5]))
+    tope = max((e.n for e in tema.entradas), default=0)
+    tema.siguiente = max(tema.siguiente, tope + 1)
+    salida = ["---", f"nombre: {tema.nombre}", f"siguiente: {tema.siguiente}", "---", ""]
+    if tema.prosa:
+        salida += tema.prosa + [""]
+    for e in tema.entradas:
+        salida.append(f"- #{e.n} [{e.tipo}] {e.titulo}")
+        if e.estado != "vigente":
+            salida.append(f"  - estado: {e.estado}")
+        for clave in ("motivo", "por", "comprobado"):
+            valor = getattr(e, clave)
+            if valor:
+                salida.append(f"  - {clave}: {valor}")
+        if e.enlaces:
+            salida.append(f"  - enlaces: {', '.join(e.enlaces)}")
+        salida += [f"  {l}" if l else "" for l in e.cuerpo]
+        salida.append("")
+    return "\n".join(salida).rstrip("\n") + "\n"
+
+
+def nuevo_tema(nombre: str, slug: Optional[str] = None) -> Tema:
+    nombre = _una_linea(nombre, "el nombre del tema")
+    if not nombre:
+        raise ErrorDeConocimiento("el tema necesita un nombre")
+    slug = slug or slug_de(nombre)
+    if not _SLUG.match(slug):
+        raise ErrorDeConocimiento(f"«{slug}» no vale como slug: minúsculas, números y guiones")
+    return Tema(slug=slug, nombre=nombre)
+
+
+# --------------------------------------------------------------------------
+# Operaciones
+# --------------------------------------------------------------------------
+
+def partir_ref(ref: str, tema: Optional[str] = None) -> Tuple[Optional[str], int]:
+    """`seguridad#7`, `#7` o `7` (estos dos, con `tema`)."""
+    r = (ref or "").strip()
+    if r.isdigit():
+        r = "#" + r
+    m = _REF.match(r)
+    if not m:
+        raise ErrorDeConocimiento(f"«{ref}» no es una referencia: usa tema#n (p. ej. seguridad#7)")
+    return (m.group("tema") or tema or None), int(m.group("n"))
+
+
+def una(tema: Tema, n: int) -> Entrada:
+    for e in tema.entradas:
+        if e.n == n:
+            return e
+    raise ErrorDeConocimiento(f"no hay ninguna entrada {tema.slug}#{n}")
+
+
+def comprobado_hoy(version: Optional[str] = None, fecha: Optional[str] = None) -> str:
+    return f"{fecha or hoy()} · {version}" if version else (fecha or hoy())
+
+
+def anadir(tema: Tema, tipo: str, titulo: str, *, cuerpo: Optional[str] = None,
+           enlaces=None, version: Optional[str] = None) -> Entrada:
+    if tipo not in TIPOS:
+        raise ErrorDeConocimiento(f"tipo «{tipo}» no es uno de {', '.join(TIPOS)}")
+    titulo = _una_linea(titulo, "el título")
+    if not titulo:
+        raise ErrorDeConocimiento("la entrada necesita un título de una línea")
+    n = max([tema.siguiente] + [e.n + 1 for e in tema.entradas])
+    e = Entrada(n=n, tipo=tipo, titulo=titulo, comprobado=comprobado_hoy(version),
+                enlaces=_enlaces(enlaces), cuerpo=_cuerpo(cuerpo))
+    tema.entradas.append(e)
+    tema.siguiente = n + 1
+    return e
+
+
+def actualizar(tema: Tema, n: int, *, titulo: Optional[str] = None, tipo: Optional[str] = None,
+               cuerpo: Optional[str] = None, enlaces=None, comprobado: bool = False,
+               version: Optional[str] = None, estado: Optional[str] = None,
+               motivo: Optional[str] = None, por: Optional[str] = None) -> Entrada:
+    """Cambia una entrada. `comprobado=True` la da por comprobada hoy;
+    `estado` obsoleta (con `motivo`), sustituida (con `por`) o vigente (la
+    rehabilita y quita motivo y por)."""
+    e = una(tema, n)
+    if titulo is not None:
+        e.titulo = _una_linea(titulo, "el título") or e.titulo
+    if tipo is not None:
+        if tipo not in TIPOS:
+            raise ErrorDeConocimiento(f"tipo «{tipo}» no es uno de {', '.join(TIPOS)}")
+        e.tipo = tipo
+    if cuerpo is not None:
+        e.cuerpo = _cuerpo(cuerpo)
+    if enlaces is not None:
+        e.enlaces = _enlaces(enlaces)
+    if estado:
+        if estado not in ESTADOS:
+            raise ErrorDeConocimiento(f"estado «{estado}» no es uno de {', '.join(ESTADOS)}")
+        if estado == "obsoleta" and not (motivo or e.motivo):
+            raise ErrorDeConocimiento("para marcarla obsoleta di por qué (motivo)")
+        if estado == "sustituida":
+            por = por or e.por
+            if not por:
+                raise ErrorDeConocimiento("para marcarla sustituida di por cuál (por: tema#n)")
+            partir_ref(por, tema.slug)
+        e.estado = estado
+        e.motivo = _una_linea(motivo, "el motivo") or e.motivo if estado == "obsoleta" else None
+        e.por = por if estado == "sustituida" else None
+    elif motivo is not None:
+        e.motivo = _una_linea(motivo, "el motivo")
+    if comprobado or cuerpo is not None or titulo is not None:
+        e.comprobado = comprobado_hoy(version)
+    return e
+
+
+def parecidas(temas: List[Tema], titulo: str, *, sin: Optional[str] = None) -> List[str]:
+    """Entradas vigentes cuyo título comparte la mayoría de palabras con
+    `titulo`: antes de añadir, por si ya está."""
+    buscadas = set(_palabras(titulo))
+    if not buscadas:
+        return []
+    salida = []
+    for t in temas:
+        for e in t.entradas:
+            if not e.vigente or t.ref(e) == sin:
+                continue
+            suyas = set(_palabras(e.titulo))
+            comunes = len(buscadas & suyas)
+            if suyas and comunes / len(buscadas | suyas) >= 0.5:
+                salida.append(f"{t.ref(e)} [{e.tipo}] {e.titulo}")
+    return salida
+
+
+def _extracto(e: Entrada, ancho: int = 200) -> str:
+    texto = " ".join(l.strip() for l in e.cuerpo if l.strip())
+    return texto if len(texto) <= ancho else texto[: ancho - 1].rstrip() + "…"
+
+
+def buscar(temas: List[Tema], texto: str, *, tema: Optional[str] = None, tipo: Optional[str] = None,
+           todas: bool = False, tope: int = TOPE_DE_RESULTADOS) -> List[Dict[str, object]]:
+    """Entradas que encajan con `texto` (título, cuerpo, enlaces), las vigentes
+    primero. Sin texto, todas las del tema/tipo. Una referencia (`tema#n`) la
+    devuelve tal cual."""
+    q = (texto or "").strip()
+    try:
+        t_ref, n_ref = partir_ref(q, tema) if _REF.match(q) else (None, None)
+    except ErrorDeConocimiento:
+        t_ref, n_ref = None, None
+    palabras = _palabras(q)
+    puntuadas = []
+    for t in temas:
+        if tema and t.slug != tema:
+            continue
+        for e in t.entradas:
+            if tipo and e.tipo != tipo:
+                continue
+            if not (e.vigente or todas):
+                continue
+            if n_ref is not None:
+                if e.n == n_ref and (t_ref in (None, t.slug)):
+                    puntuadas.append((100, t, e))
+                continue
+            if palabras:
+                titulo, cuerpo = plano(e.titulo), plano(" ".join(e.cuerpo))
+                enlaces = plano(" ".join(e.enlaces))
+                puntos = sum(3 * (p in titulo) + (p in cuerpo) + 2 * (p in enlaces) for p in palabras)
+                if puntos == 0:
+                    continue
+                if plano(q) in titulo:
+                    puntos += 5
+            else:
+                puntos = 1
+            puntuadas.append((puntos + (0.5 if e.vigente else 0), t, e))
+    puntuadas.sort(key=lambda x: (-x[0], x[1].slug, x[2].n))
+    return [ficha(t, e, corta=True) for _, t, e in puntuadas[:tope]]
+
+
+def ficha(t: Tema, e: Entrada, *, corta: bool = False) -> Dict[str, object]:
+    d: Dict[str, object] = {"ref": t.ref(e), "type": e.tipo, "title": e.titulo}
+    if not e.vigente:
+        d["state"] = e.estado
+        if e.motivo:
+            d["reason"] = e.motivo
+        if e.por:
+            d["replaced_by"] = e.por
+    if corta:
+        d["excerpt"] = _extracto(e)
+        return d
+    d.update({"checked": e.comprobado, "links": e.enlaces, "body": "\n".join(e.cuerpo)})
+    return d
+
+
+def carpeta_de_detalle(slug: str) -> str:
+    return f"{DIRECTORIO}/{slug}".replace(os.sep, "/")
+
+
+def nombre_de_detalle(n: int, titulo: str) -> str:
+    return f"{n}-{slug_de(titulo)[:50]}.md"
+
+
+def detalle_en(nombres: List[str], n: int) -> Optional[str]:
+    return next((x for x in sorted(nombres) if x.startswith(f"{n}-") and x.endswith(".md")), None)
+
+
+# --------------------------------------------------------------------------
+# Índice
+# --------------------------------------------------------------------------
+
+CABECERA_DEL_INDICE = """\
+# Conocimiento del proyecto
+
+Lo que se ha aprendido trabajando en este proyecto: por qué algo es así, cómo
+se hace algo, qué falla, dónde está algo. Una entrada por cosa, en
+`docs/knowledge/<tema>.md`; este índice lo genera el script y sólo lista las
+vigentes. Léelo al empezar una tarea; abre una entrada sólo si te hace falta.
+
+- Dentro de Fulcrum: `knowledge_search`, `knowledge_show`, `knowledge_add`,
+  `knowledge_update`. Fuera: `python3 .fulcrum/bin/knowledge --help`.
+- Tipos: `aprendizaje` (por qué es así), `receta` (cómo se hace), `problema`
+  (algo que falla y no es una tarea), `decision` (enlaza su ADR) y
+  `referencia` (dónde está algo).
+- Escribe en el momento en que aprendes algo que costó encontrar, y corrige o
+  marca obsoleta una entrada en cuanto veas que ya no es cierta. No edites
+  este índice a mano.
+"""
+
+
+def indice(temas: List[Tema]) -> str:
+    salida = [CABECERA_DEL_INDICE]
+    hay = False
+    for t in sorted(temas, key=lambda x: plano(x.nombre)):
+        vigentes = [e for e in t.entradas if e.vigente]
+        if not vigentes:
+            continue
+        hay = True
+        salida.append(f"## {t.nombre} (`{t.slug}`)\n")
+        salida += [f"- {t.ref(e)} [{e.tipo}] {e.titulo}" for e in vigentes]
+        salida.append("")
+    if not hay:
+        salida.append("_Aún no hay entradas._\n")
+    return "\n".join(salida).rstrip("\n") + "\n"
+
+
+def indice_para_contexto(texto: str, tope: int = 3000) -> Optional[str]:
+    """El índice (`README.md`) sin su cabecera, para el contexto de un agente.
+    Si no cabe en `tope`, sólo los temas y cuántas entradas tienen. Sin
+    entradas, nada."""
+    lineas = (texto or "").splitlines()
+    inicio = next((i for i, l in enumerate(lineas) if l.startswith("## ")), None)
+    if inicio is None:
+        return None
+    cuerpo = "\n".join(lineas[inicio:]).strip()
+    if len(cuerpo) <= tope:
+        return cuerpo
+    temas, actual = [], None
+    for l in lineas[inicio:]:
+        if l.startswith("## "):
+            actual = [l[3:].strip(), 0]
+            temas.append(actual)
+        elif l.startswith("- ") and actual:
+            actual[1] += 1
+    resumen = "\n".join(f"- {n}: {c} entradas" for n, c in temas)
+    return (resumen[:tope] + "\n(Índice entero en docs/knowledge/README.md: demasiado largo para aquí; "
+            "busca con knowledge_search.)")
+
+
+def temas_con_entradas(temas: List[Tema], tope: int = 60) -> List[Dict[str, object]]:
+    """Lo que hay, tema a tema: nombre, cuántas vigentes y sus títulos (lo del
+    índice), para quien aún no sabe qué buscar. Si en total pasan de `tope`,
+    sólo los temas y cuántas tienen."""
+    filas = []
+    for t in sorted(temas, key=lambda x: plano(x.nombre)):
+        vigentes = [e for e in t.entradas if e.vigente]
+        if vigentes:
+            filas.append((t, vigentes))
+    enteras = sum(len(v) for _, v in filas) <= tope
+    return [{"topic": t.slug, "name": t.nombre, "entries": len(v),
+             **({"titles": [f"{t.ref(e)} [{e.tipo}] {e.titulo}" for e in v]} if enteras else {})}
+            for t, v in filas]
+
+
+def resumen_de_temas(texto: str) -> Optional[str]:
+    """Del índice (`README.md`), una línea: «Contratos (`contratos`, 1), …».
+    Sin entradas, nada."""
+    temas, actual = [], None
+    for l in (texto or "").splitlines():
+        if l.startswith("## "):
+            actual = [l[3:].strip(), 0]
+            temas.append(actual)
+        elif l.startswith("- ") and actual:
+            actual[1] += 1
+    hay = [(n, c) for n, c in temas if c]
+    if not hay:
+        return None
+    return ", ".join(f"{n[:-1]}, {c})" if n.endswith(")") else f"{n} ({c})" for n, c in hay)
+
+
+# --------------------------------------------------------------------------
+# Decisiones y mapa de docs/ (ADR-0015 §1, §4)
+# --------------------------------------------------------------------------
+
+DECISIONES = os.path.join("docs", "DECISIONS")
+_ADR = re.compile(r"^ADR-(\d{4})")
+_TITULO_ADR = re.compile(r"^#\s+ADR-\d{4}\s*[:.—-]\s*(?P<t>.+?)\s*$")
+_CAMPO_ADR = re.compile(r"^\*\*(?P<k>Status|Estado|Date|Fecha|Línea|Linea)\*\*:\s*(?P<v>.*)$")
+#: Cómo se escribe el estado de un ADR, en las dos lenguas que hay.
+ESTADOS_DE_ADR = {"propuesta": "propuesta", "proposed": "propuesta", "accepted": "aceptado",
+                  "aceptado": "aceptado", "aceptada": "aceptado", "rechazado": "rechazado",
+                  "rejected": "rechazado", "sustituido": "sustituido", "superseded": "sustituido",
+                  "deprecated": "sustituido"}
+
+
+def ficha_de_adr(nombre: str, texto: str) -> Dict[str, str]:
+    """Número, título, estado, fecha y línea de un ADR, de su cabecera:
+    `# ADR-0015: Título` y `**Status**: aceptado (nota)`, `**Date**: …`."""
+    m = _ADR.match(nombre)
+    d = {"n": m.group(1) if m else "", "file": nombre, "title": "", "state": "", "date": "", "line": ""}
+    for linea in texto.splitlines()[:25]:
+        mt = _TITULO_ADR.match(linea)
+        if mt and not d["title"]:
+            d["title"] = mt.group("t")
+        mc = _CAMPO_ADR.match(linea)
+        if mc:
+            k, v = mc.group("k"), mc.group("v").strip()
+            if k in ("Status", "Estado"):
+                palabra = plano(v.split()[0].strip(".,;:(")) if v else ""
+                d["state"] = ESTADOS_DE_ADR.get(palabra, palabra)
+            elif k in ("Date", "Fecha"):
+                d["date"] = v.split()[0] if v else ""
+            else:
+                d["line"] = v
+    return d
+
+
+def problemas_de_adr(d: Dict[str, str]) -> List[str]:
+    falta = [que for que, k in (("título `# ADR-NNNN: …`", "title"), ("`**Status**:`", "state"),
+                                ("`**Date**:`", "date")) if not d[k]]
+    salida = [f"{d['file']}: falta {que}" for que in falta]
+    if d["state"] and d["state"] not in set(ESTADOS_DE_ADR.values()):
+        salida.append(f"{d['file']}: estado «{d['state']}» no es propuesta, aceptado, rechazado ni sustituido")
+    return salida
+
+
+def indice_de_decisiones(adrs: List[Dict[str, str]]) -> str:
+    salida = ["# Decisiones (ADR)", "",
+              "Qué se decidió y entre qué opciones. Un diseño nuevo empieza como ADR en "
+              "estado `propuesta` y pasa a `aceptado` (o `rechazado`, con por qué). "
+              "Este índice lo genera `python3 .fulcrum/bin/knowledge mapa`: no lo edites a mano.", "",
+              "Cabecera de cada ADR: `# ADR-NNNN: Título`, `**Status**:`, `**Date**:` y, si es de una "
+              "línea de trabajo, `**Línea**:`. Secciones: Contexto, Decisión, Alternativas, "
+              "Consecuencias, Fases.", ""]
+    if not adrs:
+        return "\n".join(salida + ["_Aún no hay decisiones._", ""])
+    salida += ["| Nº | Decisión | Estado | Fecha |", "|---|---|---|---|"]
+    for d in sorted(adrs, key=lambda x: x["n"] or x["file"]):
+        titulo = (d["title"] or d["file"]).replace("|", "\\|")
+        salida.append(f"| {d['n']} | [{titulo}]({d['file']}) | {d['state']} | {d['date']} |")
+    return "\n".join(salida) + "\n"
+
+
+MAPA = """\
+# Documentación del proyecto
+
+Un tipo de información, un sitio (ADR-0015 de Fulcrum). Cada cosa va en su
+sitio y en uno solo; lo que encaja en dos va donde se busca primero y el otro
+enlaza. Este fichero lo genera `python3 .fulcrum/bin/knowledge mapa`.
+
+| Qué | Dónde | Contesta |
+|---|---|---|
+| Tareas | [tareas/](tareas/README.md) | ¿Qué hay que hacer y cómo va? |
+| Conocimiento | [knowledge/](knowledge/README.md) | ¿Por qué es así? ¿Cómo se hace? ¿Qué falla? |
+| Decisiones | [DECISIONS/](DECISIONS/README.md) | ¿Qué se decidió, entre qué opciones? |
+| Contratos | [contratos/](contratos/README.md) | ¿Qué se promete entre dos partes (API, protocolos, datos)? |
+| Arquitectura | [ARQUITECTURA.md](ARQUITECTURA.md) | ¿Cómo está montado hoy? |
+| Informes | [informes/](informes/) | ¿Qué encontró tal revisión? (con fecha, no se retocan) |
+"""
+
+
+def mapa(sueltos: List[str], *, con_reglas: bool = False) -> str:
+    """`docs/README.md`: el mapa, y los documentos sueltos que aún quedan
+    fuera de los sitios de arriba (lo que hay que ir colocando)."""
+    texto = MAPA
+    if con_reglas:
+        texto += ("\nLas reglas de cómo se lleva esta documentación (estados, cuándo se "
+                  "actualiza cada cosa): [GOVERNANCE.md](GOVERNANCE.md).\n")
+    if sueltos:
+        texto += ("\nFuera de esos sitios (antiguos o por colocar):\n\n"
+                  + "\n".join(f"- [{s}]({s})" for s in sorted(sueltos)) + "\n")
+    return texto
+
+
+#: Lo que en `docs/` no es «suelto»: los sitios del mapa y él mismo.
+_NO_SUELTOS = {"README.md", "ARQUITECTURA.md", "GOVERNANCE.md"}
+
+
+# --------------------------------------------------------------------------
+# Búsqueda en los otros sitios: decisiones, contratos y arquitectura
+# --------------------------------------------------------------------------
+
+#: Carpetas (relativas a la raíz del repo) cuyos `.md` también se buscan, y
+#: de qué clase es lo que hay en cada una.
+CARPETAS_DE_DOCUMENTOS = ((DECISIONES, "adr"), (os.path.join("docs", "contratos"), "contrato"),
+                          (os.path.join("docs", "contratos", "generados"), "contrato"))
+SUELTOS_DE_DOCUMENTOS = ((os.path.join("docs", "ARQUITECTURA.md"), "arquitectura"),)
+#: Lo más que se lee de un documento (los generados son grandes, no enormes).
+TOPE_DE_DOCUMENTO = 300_000
+TOPE_DE_DOCUMENTOS = 5
+_TITULO_MD = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+
+
+def documentos(raiz: str) -> List[Tuple[str, str, str]]:
+    """(ruta relativa, clase, texto) de los documentos que se buscan. Sin
+    índices (README.md) ni enlaces simbólicos: sólo lo que es del repo."""
+    rutas = []
+    for carpeta, clase in CARPETAS_DE_DOCUMENTOS:
+        d = os.path.join(raiz, carpeta)
+        if os.path.isdir(d) and not os.path.islink(d):
+            rutas += [(os.path.join(carpeta, f), clase) for f in sorted(os.listdir(d))
+                      if f.endswith(".md") and f != "README.md"]
+    rutas += list(SUELTOS_DE_DOCUMENTOS)
+    salida = []
+    for rel, clase in rutas:
+        ruta = os.path.join(raiz, rel)
+        if not os.path.isfile(ruta) or os.path.islink(ruta):
+            continue
+        try:
+            with open(ruta, encoding="utf-8", errors="replace") as fh:
+                salida.append((rel.replace(os.sep, "/"), clase, fh.read(TOPE_DE_DOCUMENTO)))
+        except OSError:
+            continue
+    return salida
+
+
+def _secciones(texto: str) -> Tuple[str, List[Tuple[str, List[str]]]]:
+    """Título del documento (su primer encabezado) y sus secciones
+    (encabezado, líneas), sin confundir un `#` dentro de un bloque de código."""
+    titulo, secciones, actual, cuerpo, en_codigo = "", [], "", [], False
+    for linea in texto.splitlines():
+        if linea.lstrip().startswith(("```", "~~~")):
+            en_codigo = not en_codigo
+        m = None if en_codigo else _TITULO_MD.match(linea)
+        if m:
+            if cuerpo or actual:
+                secciones.append((actual, cuerpo))
+            actual, cuerpo = m.group(2), []
+            titulo = titulo or actual
+        else:
+            cuerpo.append(linea)
+    secciones.append((actual, cuerpo))
+    return titulo, secciones
+
+
+def buscar_en_documentos(docs: List[Tuple[str, str, str]], texto: str, *, clase: Optional[str] = None,
+                         tope: int = TOPE_DE_DOCUMENTOS) -> List[Dict[str, object]]:
+    """Las secciones de ADR, contratos y arquitectura que mejor encajan con
+    `texto`: el sitio (fichero y sección) y las líneas que encajan, para ir a
+    leerlo. Como mucho dos secciones por documento."""
+    palabras = _palabras(texto)
+    if not palabras:
+        return []
+    frase = plano(texto.strip())
+    puntuadas = []
+    for ruta, cl, contenido in docs:
+        if clase and cl != clase:
+            continue
+        titulo, secciones = _secciones(contenido)
+        en_doc = plano(titulo + " " + os.path.basename(ruta))
+        for i, (encabezado, lineas) in enumerate(secciones):
+            enc = plano(encabezado)
+            planas = [plano(l) for l in lineas]
+            cuerpo = " ".join(planas)
+            puntos = sum(3 * (p in enc) + (p in cuerpo) + (p in en_doc) for p in palabras)
+            # Que encaje sólo el título del documento no hace buena a cada
+            # sección, y un encabezado sin nada debajo no lleva a ninguna parte.
+            if not cuerpo.strip() or not any(p in enc or p in cuerpo for p in palabras):
+                continue
+            if frase in enc or frase in cuerpo:
+                puntos += 5
+            encajan = sorted((-sum(p in pl for p in palabras), j) for j, pl in enumerate(planas)
+                             if any(p in pl for p in palabras))
+            lineas_buenas = [lineas[j].strip()[:200] for _, j in sorted(encajan[:3], key=lambda x: x[1])]
+            puntuadas.append((puntos, ruta, i, {
+                "file": ruta, "kind": cl, "title": titulo or os.path.basename(ruta),
+                "section": encabezado, "lines": lineas_buenas}))
+    puntuadas.sort(key=lambda x: (-x[0], x[1], x[2]))
+    salida, por_doc = [], {}
+    for _, ruta, _, d in puntuadas:
+        if por_doc.get(ruta, 0) >= 2:
+            continue
+        por_doc[ruta] = por_doc.get(ruta, 0) + 1
+        salida.append(d)
+        if len(salida) >= tope:
+            break
+    return salida
+
+
+# --------------------------------------------------------------------------
+# En el disco (la orden de línea de comandos)
+# --------------------------------------------------------------------------
+
+class Carpeta:
+    """`docs/knowledge/` de un checkout."""
+
+    def __init__(self, ruta: str):
+        self.ruta = ruta
+
+    def temas(self) -> List[Tuple[str, Tema]]:
+        salida = []
+        if os.path.isdir(self.ruta):
+            for f in sorted(os.listdir(self.ruta)):
+                if f.endswith(".md") and f != INDICE:
+                    ruta = os.path.join(self.ruta, f)
+                    with open(ruta, encoding="utf-8") as fh:
+                        salida.append((ruta, leer(fh.read(), f[:-3])))
+        return salida
+
+    def _escribir(self, ruta: str, texto: str) -> None:
+        os.makedirs(os.path.dirname(ruta), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ruta), prefix=".knowledge-")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(texto)
+        os.replace(tmp, ruta)
+
+    def guardar(self, ruta: str, tema: Tema) -> None:
+        self._escribir(ruta, escribir(tema))
+        self.reindexar()
+
+    def reindexar(self) -> None:
+        texto = indice([t for _, t in self.temas()])
+        ruta = os.path.join(self.ruta, INDICE)
+        if not os.path.exists(ruta) or open(ruta, encoding="utf-8").read() != texto:
+            self._escribir(ruta, texto)
+
+    def docs(self) -> str:
+        return os.path.dirname(os.path.abspath(self.ruta))
+
+    def adrs(self) -> List[Dict[str, str]]:
+        carpeta = os.path.join(self.docs(), "DECISIONS")
+        if not os.path.isdir(carpeta):
+            return []
+        salida = []
+        for f in sorted(os.listdir(carpeta)):
+            if _ADR.match(f) and f.endswith(".md"):
+                with open(os.path.join(carpeta, f), encoding="utf-8") as fh:
+                    salida.append(ficha_de_adr(f, fh.read()))
+        return salida
+
+    def generar_mapa(self) -> List[str]:
+        """Regenera `docs/README.md` y, si hay ADR, `docs/DECISIONS/README.md`.
+        Devuelve los ficheros que cambió."""
+        docs = self.docs()
+        sueltos = [f for f in os.listdir(docs) if f.endswith(".md") and f not in _NO_SUELTOS] \
+            if os.path.isdir(docs) else []
+        cambiados = []
+        reglas = os.path.exists(os.path.join(docs, "GOVERNANCE.md"))
+        pares = [(os.path.join(docs, "README.md"), mapa(sueltos, con_reglas=reglas))]
+        if os.path.isdir(os.path.join(docs, "DECISIONS")):
+            pares.append((os.path.join(docs, "DECISIONS", "README.md"), indice_de_decisiones(self.adrs())))
+        for ruta, texto in pares:
+            actual = open(ruta, encoding="utf-8").read() if os.path.exists(ruta) else None
+            if actual != texto:
+                self._escribir(ruta, texto)
+                cambiados.append(ruta)
+        return cambiados
+
+    def tema(self, slug: str) -> Tuple[str, Tema]:
+        for ruta, t in self.temas():
+            if t.slug == slug:
+                return ruta, t
+        raise ErrorDeConocimiento(f"no hay ningún tema «{slug}» (hay: "
+                                  f"{', '.join(t.slug for _, t in self.temas()) or 'ninguno'})")
+
+
+def raiz_del_repo(desde: Optional[str] = None) -> str:
+    d = os.path.abspath(desde or os.getcwd())
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            return d
+        padre = os.path.dirname(d)
+        if padre == d:
+            return os.path.abspath(desde or os.getcwd())
+        d = padre
+
+
+def version_del_proyecto(raiz: str) -> Optional[str]:
+    try:
+        with open(os.path.join(raiz, "version"), encoding="utf-8") as fh:
+            v = fh.read().strip()
+        return v if re.match(r"^\d+(\.\d+)*$", v) else None
+    except OSError:
+        return None
+
+
+def _texto_de_documentos(docs: List[Dict[str, object]]) -> str:
+    return "\n".join(f"{d['file']} » {d['section'] or d['title']}"
+                     + "".join(f"\n    {l}" for l in d["lines"]) for d in docs)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    p = argparse.ArgumentParser(prog="knowledge", description="Conocimiento del proyecto (docs/knowledge/).")
+    p.add_argument("--dir", help="carpeta docs/knowledge (por defecto, la del repo)")
+    p.add_argument("--json", action="store_true", help="salida en JSON")
+    sub = p.add_subparsers(dest="orden", required=True)
+    sub.add_parser("lista", help="temas y cuántas entradas vigentes")
+    b = sub.add_parser("busca", help="entradas que encajan con un texto")
+    b.add_argument("texto", nargs="?", default="")
+    b.add_argument("--tema")
+    b.add_argument("--tipo", choices=TIPOS)
+    b.add_argument("--todas", action="store_true", help="también obsoletas y sustituidas")
+    b.add_argument("--solo-docs", action="store_true",
+                   help="sólo en ADR, contratos y arquitectura (sin las entradas)")
+    b.add_argument("--clase", choices=("adr", "contrato", "arquitectura"),
+                   help="de los documentos, sólo esta clase")
+    v = sub.add_parser("ver", help="una entrada entera")
+    v.add_argument("ref", help="tema#n")
+    n = sub.add_parser("nueva", help="añade una entrada")
+    n.add_argument("tema", help="slug del tema (si no existe, se crea)")
+    n.add_argument("tipo", choices=TIPOS)
+    n.add_argument("titulo")
+    n.add_argument("--cuerpo", default="")
+    n.add_argument("--enlaces", default="", help="separados por comas")
+    n.add_argument("--nombre", help="nombre del tema, si es nuevo")
+    c = sub.add_parser("cambia", help="cambia una entrada")
+    c.add_argument("ref", help="tema#n")
+    c.add_argument("--titulo")
+    c.add_argument("--tipo", choices=TIPOS)
+    c.add_argument("--cuerpo")
+    c.add_argument("--enlaces")
+    c.add_argument("--comprobada", action="store_true", help="la has comprobado hoy y sigue siendo cierta")
+    c.add_argument("--obsoleta", metavar="MOTIVO")
+    c.add_argument("--sustituida-por", metavar="REF")
+    c.add_argument("--vigente", action="store_true")
+    sub.add_parser("indice", help="regenera docs/knowledge/README.md")
+    sub.add_parser("mapa", help="regenera docs/README.md y el índice de docs/DECISIONS/")
+    sub.add_parser("comprueba", help="problemas de formato (también de los ADR)")
+    a = sub.add_parser("init", help="crea docs/knowledge/ con su índice")
+    a.add_argument("--fuerza", action="store_true")
+    args = p.parse_args(argv)
+
+    raiz = raiz_del_repo()
+    carpeta = Carpeta(args.dir or os.path.join(raiz, DIRECTORIO))
+    version = version_del_proyecto(raiz)
+
+    def sacar(datos, texto: str) -> None:
+        print(json.dumps(datos, ensure_ascii=False, indent=2) if args.json else texto)
+
+    try:
+        if args.orden == "init":
+            os.makedirs(carpeta.ruta, exist_ok=True)
+            carpeta.reindexar()
+            carpeta.generar_mapa()
+            sacar({"ok": True}, f"{carpeta.ruta}/{INDICE} listo")
+        elif args.orden == "lista":
+            filas = [{"topic": t.slug, "name": t.nombre, "current": sum(e.vigente for e in t.entradas),
+                      "total": len(t.entradas)} for _, t in carpeta.temas()]
+            sacar(filas, "\n".join(f"{f['topic']:<24} {f['current']:>3} vigentes de {f['total']}  {f['name']}"
+                                   for f in filas) or "Sin temas.")
+        elif args.orden == "busca":
+            docs = [] if args.tema or (args.tipo not in (None, "decision")) else buscar_en_documentos(
+                documentos(raiz), args.texto, clase=args.clase or ("adr" if args.tipo else None))
+            if args.solo_docs:
+                sacar(docs, _texto_de_documentos(docs) or "Nada.")
+                return 0
+            res = buscar([t for _, t in carpeta.temas()], args.texto, tema=args.tema, tipo=args.tipo,
+                         todas=args.todas)
+            texto = "\n".join(f"{r['ref']} [{r['type']}] {r['title']}"
+                              + (f"  ({r['state']})" if r.get("state") else "")
+                              + (f"\n    {r['excerpt']}" if r.get("excerpt") else "") for r in res)
+            if docs:
+                texto += ("\n\n" if texto else "") + "En otros documentos:\n" + _texto_de_documentos(docs)
+            sacar({"results": res, "documents": docs} if docs else res, texto or "Nada.")
+        elif args.orden == "ver":
+            slug, num = partir_ref(args.ref)
+            if not slug:
+                raise ErrorDeConocimiento("di el tema: tema#n")
+            _, t = carpeta.tema(slug)
+            e = una(t, num)
+            d = ficha(t, e)
+            carpeta_det = os.path.join(carpeta.ruta, slug)
+            det = detalle_en(os.listdir(carpeta_det), num) if os.path.isdir(carpeta_det) else None
+            if det:
+                with open(os.path.join(carpeta_det, det), encoding="utf-8") as fh:
+                    d["detail"] = fh.read()
+            sacar(d, f"{d['ref']} [{d['type']}] {d['title']}\n"
+                     + (f"estado: {e.estado}\n" if not e.vigente else "")
+                     + (f"comprobado: {e.comprobado}\n" if e.comprobado else "")
+                     + (f"enlaces: {', '.join(e.enlaces)}\n" if e.enlaces else "")
+                     + "\n".join(e.cuerpo) + (f"\n\n{d['detail']}" if det else ""))
+        elif args.orden == "nueva":
+            try:
+                ruta, t = carpeta.tema(args.tema)
+            except ErrorDeConocimiento:
+                t = nuevo_tema(args.nombre or args.tema, slug=args.tema)
+                ruta = os.path.join(carpeta.ruta, t.slug + ".md")
+            avisos = parecidas([x for _, x in carpeta.temas()], args.titulo)
+            e = anadir(t, args.tipo, args.titulo, cuerpo=args.cuerpo, enlaces=args.enlaces, version=version)
+            carpeta.guardar(ruta, t)
+            sacar({"ref": t.ref(e), "similar": avisos}, f"{t.ref(e)} añadida"
+                  + (f"\nparecidas (¿era una de éstas?): {'; '.join(avisos)}" if avisos else ""))
+        elif args.orden == "cambia":
+            slug, num = partir_ref(args.ref)
+            if not slug:
+                raise ErrorDeConocimiento("di el tema: tema#n")
+            ruta, t = carpeta.tema(slug)
+            estado = ("obsoleta" if args.obsoleta else "sustituida" if args.sustituida_por
+                      else "vigente" if args.vigente else None)
+            e = actualizar(t, num, titulo=args.titulo, tipo=args.tipo, cuerpo=args.cuerpo,
+                           enlaces=args.enlaces, comprobado=args.comprobada, version=version,
+                           estado=estado, motivo=args.obsoleta, por=args.sustituida_por)
+            carpeta.guardar(ruta, t)
+            sacar(ficha(t, e), f"{t.ref(e)} cambiada")
+        elif args.orden == "indice":
+            carpeta.reindexar()
+            sacar({"ok": True}, f"{carpeta.ruta}/{INDICE} regenerado")
+        elif args.orden == "mapa":
+            cambiados = carpeta.generar_mapa()
+            sacar({"changed": cambiados}, "\n".join(f"{c} regenerado" for c in cambiados) or "Al día.")
+        elif args.orden == "comprueba":
+            problemas = {t.slug: [str(x) for x in comprobar(t)] for _, t in carpeta.temas()}
+            problemas["DECISIONS"] = [x for d in carpeta.adrs() for x in problemas_de_adr(d)]
+            problemas = {k: v for k, v in problemas.items() if v}
+            sacar(problemas, "\n".join(f"{k}: {x}" for k, v in problemas.items() for x in v) or "Sin problemas.")
+            return 1 if problemas else 0
+    except ErrorDeConocimiento as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
