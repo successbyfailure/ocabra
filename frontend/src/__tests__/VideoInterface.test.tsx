@@ -143,3 +143,19 @@ describe("VideoInterface con imágenes", () => {
     expect(fd.get("last_frame")).toBeInstanceOf(File)
   })
 })
+
+describe("contentUrl", () => {
+  afterEach(() => sessionStorage.clear())
+
+  it("en el panel remoto apunta al nodo, no al hub", async () => {
+    const { contentUrl } = await import("@/components/playground/VideoInterface")
+    expect(contentUrl("video_abc")).toBe("/v1/videos/video_abc/content")
+    sessionStorage.setItem("ocabra.remoteNode", JSON.stringify({ id: "peer-1", name: "pod" }))
+    expect(contentUrl("video_abc")).toBe(
+      "/ocabra/federation/peers/peer-1/proxy/v1/videos/video_abc/content",
+    )
+    expect(contentUrl("video_abc", "thumbnail")).toBe(
+      "/ocabra/federation/peers/peer-1/proxy/v1/videos/video_abc/content?variant=thumbnail",
+    )
+  })
+})

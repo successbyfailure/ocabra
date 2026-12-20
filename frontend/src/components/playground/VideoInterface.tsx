@@ -4,6 +4,7 @@ import { toast } from "sonner"
 import { ImageDropTile } from "@/components/playground/ImageInterface"
 import { fileFromClipboard, fileFromUrl } from "@/lib/imageFiles"
 import { playgroundFetch } from "@/lib/playgroundNode"
+import { remotePath } from "@/lib/remoteNode"
 
 interface InputImage {
   file: File
@@ -68,8 +69,13 @@ async function errorMessage(response: Response): Promise<string> {
   )
 }
 
-function contentUrl(id: string, variant: "video" | "thumbnail" = "video"): string {
-  return `/v1/videos/${encodeURIComponent(id)}/content${variant === "thumbnail" ? "?variant=thumbnail" : ""}`
+export function contentUrl(id: string, variant: "video" | "thumbnail" = "video"): string {
+  // Lo usan <video src>, poster y el enlace de descarga, que no pasan por la
+  // capa HTTP: en el panel remoto hay que enrutarlos a mano al nodo, o se
+  // piden al hub, que no tiene ese vídeo (404).
+  return remotePath(
+    `/v1/videos/${encodeURIComponent(id)}/content${variant === "thumbnail" ? "?variant=thumbnail" : ""}`,
+  )
 }
 
 function elapsed(job: VideoJob, now: number): string {
