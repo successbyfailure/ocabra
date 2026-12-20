@@ -3,7 +3,7 @@ nombre: backends
 prioridad: P2
 estado: activa
 creada: 2026-12-17
-siguiente: 29
+siguiente: 37
 ---
 
 - [ ] #11 llama.cpp: la proyección con MTP suma 3,3 GB fijos con 4 slots (real ~450 MB, escala con el contexto) y bloquea MTP en modelos que caben
@@ -89,6 +89,13 @@ siguiente: 29
   - nota: 17/12: DFlash2 (Unsloth 09/12) 64-80 t/s, aceptación 26-37 %; MTP 07/12 n2 76-96 t/s, 49-66 %. Se queda el MTP. El GGUF de Unsloth es anterior al arreglo del export de vocabulario (#34791).
   - hecho: 2026-12-17
   - actualizada: 2026-12-17
+- [ ] #36 Instalar oCabra en la máquina del tester con la RX 6650 XT y comprobar que llama.cpp usa la GPU
+  - tipo: prueba
+  - porque: Aquí no hay tarjeta AMD: la parte RADV/amdgpu solo se valida en su máquina
+  - nota: Requiere v0.216.0 publicada y los paquetes -vulkan en GHCR. 1) curl install.sh | bash: debe decir «No NVIDIA driver, but an AMD GPU: installing for AMD». 2) Federar al hub. 3) Desde el hub, Federación → Diagnóstico del nodo: «GPU y llama.cpp» debe mostrar Fabricante amd, renderD128 sin «sin permiso», llamacpp_mks vulkan con Mesa 25.0.7 y «Vulkan0: AMD Radeon RX 6650 XT…», sin avisos. 4) Cargar un modelo de ~7-8B Q4_K_M y chatear: en Ajustes/GPUs la VRAM de la Radeon sube. 5) Medir con llama-bench (docs/INSTALL.md, sección AMD) y apuntar pp512/pp4096/tg128.
+  - prueba: #30, #31, #32, #33, #34
+  - donde: máquina del tester (federada al hub)
+  - actualizada: 2026-12-20
 
 ## #1 Strata de punta a punta: descargar, preparar, configurar y servir
 - porque: Poder servir modelos con Strata desde oCabra sin pasos manuales dentro del contenedor.
@@ -129,4 +136,37 @@ siguiente: 29
 - [ ] #10 [completo] Changelog + docs (/docs/models) + quitar pasos manuales de la memoria; volver a medir contra llama mks con la versión de Strata del momento
   - estado: borrador
   - porque: Que los clientes sepan que existe y cómo rinde, y comprobar que sigue compensando frente a llama.cpp.
+  - actualizada: 2026-12-20
+
+## #29 GPUs AMD con llama.cpp Vulkan (tester con RX 6650 XT)
+- porque: Sin esto un nodo con Radeon no ve su GPU y corre todo en CPU; además hay que poder diagnosticarlo y actualizarlo desde el hub por la federación
+
+- [x] #30 oCabra ve las GPUs AMD (VRAM, uso, temperatura, consumo, VRAM por proceso) leyendo sysfs, en la api y en hw-monitor
+  - porque: Sin GPU visible el planificador no coloca nada en la Radeon
+  - nota: core/amd_gpu.py + gpu_manager + hw-monitor; tests con sysfs falso. Sin tarjeta AMD real aquí: lo valida el tester.
+  - hecho: 2026-12-20 · 136a0ccf
+  - actualizada: 2026-12-20
+- [x] #31 llama.cpp con binario Vulkan elige la GPU con --device VulkanN y la proyección de memoria entiende los dispositivos Vulkan
+  - porque: CUDA_VISIBLE_DEVICES no afecta a Vulkan: sin esto no se respeta el reparto del planificador
+  - nota: Probado en el hub: llama-server --device Vulkan0 y llama-fit-params con --device en la RTX 3060 por Vulkan.
+  - hecho: 2026-12-20 · 136a0ccf
+  - actualizada: 2026-12-20
+- [ ] #32 Paquete OCI llama_cpp/llamacpp_mks con Vulkan y Mesa RADV incluidos, y el instalador lo elige solo en hosts AMD
+  - estado: en_curso
+  - porque: Hoy solo hay paquete CUDA y en un host AMD acaba compilando para CPU
+  - nota: Construidos y probados en el hub ocabra-backend-build:llamacpp_mks-vulkan y :llama_cpp-vulkan (Mesa 25.0.7, ~230 MB). Falta publicarlos en GHCR (llamacpp_mks-vulkan, llama_cpp-vulkan): espera el OK del usuario.
+  - por: fulcrum:8c3c4182-f1c3-476c-afe2-04ffdf084a45
+  - actualizada: 2026-12-20
+- [x] #33 setup.sh detecta AMD y monta /dev/dri con los grupos del host en la api (docker-compose.amd.yml), también al recrear desde docker-agent
+  - porque: Sin /dev/dri y el grupo render el binario Vulkan no ve la tarjeta
+  - nota: docker compose config validado con la capa AMD (devices + group_add, sin gpus). setup.sh solo con bash -n: sin máquina AMD.
+  - hecho: 2026-12-20 · 136a0ccf
+  - actualizada: 2026-12-20
+- [x] #34 Diagnóstico de GPU remoto: vendor, nodos /dev/dri y permisos, dispositivos que ve cada llama.cpp instalado, y log completo del worker, visibles desde el panel Diagnóstico del hub
+  - porque: El tester federa y tenemos que poder ver por qué no usa la GPU sin entrar en su máquina
+  - nota: GET /ocabra/diagnostics/gpu y worker-logs + sección en el diálogo Diagnóstico; tests backend y frontend. Requiere que el nodo del tester corra ≥0.216.0.
+  - hecho: 2026-12-20 · 136a0ccf
+  - actualizada: 2026-12-20
+- [ ] #35 Medir en la RX 6650 XT: llama-bench Vulkan (y ROCm si compensa) y decidir si se publica variante ROCm
+  - porque: El rendimiento real de Vulkan frente a ROCm en RDNA2 depende de la tarjeta y de la versión de Mesa
   - actualizada: 2026-12-20

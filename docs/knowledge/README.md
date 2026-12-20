@@ -14,4 +14,7 @@ vigentes. Léelo al empezar una tarea; abre una entrada sólo si te hace falta.
   marca obsoleta una entrada en cuanto veas que ya no es cierta. No edites
   este índice a mano.
 
-_Aún no hay entradas._
+## backends (`backends`)
+
+- backends#1 [aprendizaje] GPUs AMD sin ROCm: todo sale de sysfs y fdinfo
+- backends#2 [aprendizaje] Vulkan en llama.cpp: --device usa nombres globales
