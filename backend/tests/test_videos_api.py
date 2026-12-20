@@ -715,3 +715,93 @@ async def test_al_acabar_en_el_nodo_el_mp4_se_copia_al_hub(tmp_path):
         calls.clear()
         await videos._sync_remote(request, job)
         assert calls == []
+
+
+def _remote_job(status="in_progress"):
+    import uuid as _uuid
+
+    from ocabra.db.videos import VideoJob
+
+    return VideoJob(
+        id=_uuid.uuid4(), model="ltx-2.5", status=status, progress=40, seconds=3,
+        width=640, height=384, remote_peer_id="peer-1", remote_video_id="video_remoto",
+    )  # fmt: skip
+
+
+class _OneRow:
+    def __init__(self, row):
+        self.row = row
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def get(self, _model, _id):
+        return self.row
+
+    async def execute(self, *_a, **_k):
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [self.row]))
+
+    async def commit(self):
+        return None
+
+
+def _fm_completed():
+    import httpx
+
+    peer = SimpleNamespace(peer_id="peer-1", name="pod", online=True)
+    fm = MagicMock()
+    fm.get_all_peers = MagicMock(return_value=[peer])
+
+    async def proxy_get(_peer, path, headers=None, **_kw):
+        if path.endswith("/content"):
+            return httpx.Response(200, content=b"MP4DATA")
+        return httpx.Response(200, json={"status": "completed", "progress": 100})
+
+    fm.proxy_get = proxy_get
+    return fm
+
+
+@pytest.mark.asyncio
+async def test_un_video_federado_sale_en_el_historial_al_acabar(tmp_path):
+    from ocabra.core import video_federation
+    from ocabra.db.videos import VideoJob
+
+    job = _remote_job()
+    stored = VideoJob(**{c: getattr(job, c) for c in ("id", "model", "status", "progress",
+                       "seconds", "width", "height", "remote_peer_id", "remote_video_id")})  # fmt: skip
+    request = SimpleNamespace(state=SimpleNamespace())
+    video_federation.track(
+        job.id, request, "ltx-2.5", {"width": 640, "height": 384, "seconds": 3, "mode": "t2v"}
+    )
+    recorded = {}
+
+    async def _record(req, **kwargs):
+        recorded.update(kwargs, req=req)
+
+    with patch("ocabra.stats.collector.record_direct_request", _record):
+        await video_federation.sync_remote(
+            _fm_completed(), job, session_factory=lambda: _OneRow(stored), videos_dir=lambda: tmp_path
+        )
+    assert recorded["req"] is request and recorded["status_code"] == 200
+    assert recorded["endpoint_path"] == "/v1/videos" and recorded["model_id"] == "ltx-2.5"
+    assert recorded["work_size_meta"]["output_bytes"] == 7
+    assert recorded["work_size_meta"]["input_frames"] == 3 * 24 + 1
+
+
+@pytest.mark.asyncio
+async def test_el_mp4_se_trae_aunque_nadie_pregunte(tmp_path):
+    from ocabra.core.video_jobs import VideoJobManager
+    from ocabra.db.videos import VideoJob
+
+    job = _remote_job()
+    stored = VideoJob(**{c: getattr(job, c) for c in ("id", "model", "status", "progress",
+                       "seconds", "width", "height", "remote_peer_id", "remote_video_id")})  # fmt: skip
+    app = SimpleNamespace(state=SimpleNamespace(federation_manager=_fm_completed()))
+    manager = VideoJobManager(app, lambda: _OneRow(stored))
+    with patch("ocabra.core.video_jobs.videos_dir", lambda: tmp_path):
+        assert await manager.sync_remote_jobs() == 1
+    assert stored.status == "completed"
+    assert (tmp_path / f"{job.id.hex}.mp4").read_bytes() == b"MP4DATA"  # noqa: ASYNC240

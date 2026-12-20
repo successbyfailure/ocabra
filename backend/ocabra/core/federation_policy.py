@@ -11,7 +11,7 @@ time, as use cases need them:
 * ``local_only`` — never leaves this node. Replaces the per-rung «Ejecución:
   Solo local» (the rung was the wrong place: where a model runs is about the
   model, not about its context ladder).
-* ``prefer`` — an ordered list of nodes (peer names/ids, or ``local``). The
+* ``prefer`` — an ordered list of nodes (peer names/ids, ``*`` patterns, or ``local``). The
   first one online that has the model serves it, **even cold** (it loads it
   there): «I want the embeddings on Mapache». ``fallback`` says what to do
   when none of them can: go on as ``auto`` (default) or refuse with a 503.
@@ -22,6 +22,7 @@ policy), cached in :data:`POLICIES`.
 
 from __future__ import annotations
 
+import fnmatch
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -88,11 +89,18 @@ def policy_for(model_id: str | None) -> FederationPolicy:
 
 
 def node_matches(node: str, peer: Any) -> bool:
-    """Whether the stored node name/id *node* designates *peer*."""
+    """Whether the stored node name/id *node* designates *peer*.
+
+    ``*`` and ``?`` make it a pattern: cloud pods get a new name on every
+    launch (``ocabra-video-ltx-30a169``), so «the video pod» is
+    ``ocabra-video-ltx-*``.
+    """
     wanted = node.strip().lower()
     names = {
         str(getattr(peer, "name", "") or "").lower(),
         str(getattr(peer, "peer_id", "") or "").lower(),
         str(getattr(peer, "remote_node_id", "") or "").lower(),
-    }
-    return wanted in names - {""}
+    } - {""}
+    if "*" in wanted or "?" in wanted:
+        return any(fnmatch.fnmatchcase(name, wanted) for name in names)
+    return wanted in names

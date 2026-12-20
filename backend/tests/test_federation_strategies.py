@@ -466,3 +466,13 @@ async def test_router_keeps_targets_that_no_longer_exist_but_rejects_new_ones():
     # adding a target that does not exist is still rejected
     with pytest.raises(ValueError, match="nuevo"):
         await reg._validate_router_targets("r", ["gemma4:26b", "nuevo"], existing=current)
+
+
+def test_a_node_pattern_names_whichever_pod_is_up():
+    # Pods get a new name on every launch: «the video pod» is a pattern.
+    pod = SimpleNamespace(name="ocabra-video-ltx-30a169", peer_id="p-2", remote_node_id=None)
+    assert fp.node_matches("ocabra-video-ltx-*", pod)
+    assert fp.node_matches("OCABRA-VIDEO-LTX-*", pod)
+    assert not fp.node_matches("ocabra-video-ltx", pod)
+    assert not fp.node_matches("ocabra-image-*", pod)
+    assert fp.node_matches("ocabra-video-ltx-30a169", pod)

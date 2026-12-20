@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.215.0 — 2026-12-20
+
+- **Los vídeos generados en otro nodo salen en el historial.** Se anotan al
+  terminar, con su duración real y el nodo que los hizo, como los locales.
+  Además el hub se trae el MP4 en cuanto el nodo acaba, aunque el cliente no
+  pregunte; antes solo lo hacía al consultar el vídeo, y si el pod se
+  apagaba antes, el vídeo se perdía.
+- **La estrategia «preferir» acepta patrones de nodo** (`*`, `?`). Los pods
+  cambian de nombre en cada arranque: `ocabra-video-ltx-*` es «el pod de
+  vídeo que esté levantado».
+
 ## 0.214.1 — 2026-12-20
 
 - **Un pod en uso ya no se apaga por inactividad.** Solo contaba como uso lo

@@ -1367,7 +1367,8 @@ async def get_strategies(
     "/federation/strategies",
     summary="Set a model's federation strategy",
     description=(
-        "`prefer` needs `nodes` (peer names or ids, or `local`), tried in order; the first "
+        "`prefer` needs `nodes` (peer names or ids, `*` patterns such as `ocabra-video-ltx-*` "
+        "for cloud pods, whose name changes on every launch, or `local`), tried in order; the first "
         "online one that has the model serves it, loading it if cold. `fallback: false` "
         "answers 503 when none can, instead of going on as `auto`. `auto` clears it."
     ),

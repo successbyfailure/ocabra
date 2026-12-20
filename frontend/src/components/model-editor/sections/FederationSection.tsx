@@ -15,16 +15,36 @@ const LOCAL = "local"
 export function nodeState(node: string, data: ModelFederationStrategy): { label: string; tone: "ok" | "info" | "warn" | "muted" } {
   if (node === LOCAL) return data.local ? { label: "lo tiene", tone: "ok" } : { label: "no lo tiene", tone: "warn" }
   const peer = findPeer(node, data.peers)
-  if (!peer) return { label: "nodo desconocido", tone: "warn" }
+  if (!peer) return isPattern(node) ? { label: "ningún nodo ahora", tone: "muted" } : { label: "nodo desconocido", tone: "warn" }
   if (!peer.online) return { label: "desconectado", tone: "muted" }
   if (peer.model === "loaded") return { label: "cargado", tone: "ok" }
   if (peer.model === "cold") return { label: "en frío: lo carga", tone: "info" }
   return { label: "no lo ofrece", tone: "warn" }
 }
 
-function findPeer(node: string, peers: Peer[]): Peer | undefined {
+/** ``*``/``?`` make a node a pattern: pods get a new name on every launch
+ *  (``ocabra-video-ltx-*`` = whichever video pod is up). */
+export function isPattern(node: string): boolean {
+  return /[*?]/.test(node)
+}
+
+function patternRegex(node: string): RegExp {
+  const body = node
+    .toLowerCase()
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*")
+    .replace(/\?/g, ".")
+  return new RegExp(`^${body}$`)
+}
+
+export function findPeer(node: string, peers: Peer[]): Peer | undefined {
   const n = node.toLowerCase()
-  return peers.find((p) => p.name.toLowerCase() === n || p.peer_id.toLowerCase() === n)
+  if (!isPattern(n)) return peers.find((p) => p.name.toLowerCase() === n || p.peer_id.toLowerCase() === n)
+  const re = patternRegex(n)
+  const matches = peers.filter((p) => re.test(p.name.toLowerCase()) || re.test(p.peer_id.toLowerCase()))
+  // The one the server would pick: connected, with the model loaded first.
+  const rank = (p: Peer) => (p.online ? 2 : 0) + (p.model === "loaded" ? 1 : 0)
+  return matches.sort((a, b) => rank(b) - rank(a))[0]
 }
 
 const STRATEGY_HELP: Record<Strategy, string> = {

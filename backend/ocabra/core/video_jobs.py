@@ -35,6 +35,7 @@ from ocabra.db.videos import VideoJob
 logger = structlog.get_logger(__name__)
 
 _PROGRESS_POLL_S = 2.0
+_REMOTE_SYNC_S = 10.0
 _CLEANUP_INTERVAL_S = 600.0
 # Pasos del ancho y el alto: el workflow genera a media resolución y escala
 # x2, y LTX trabaja en múltiplos de 32 → la salida va en múltiplos de 64.
@@ -85,6 +86,7 @@ class VideoJobManager:
         self._tasks = [
             asyncio.create_task(self._runner(), name="video_jobs_runner"),
             asyncio.create_task(self._cleanup_loop(), name="video_jobs_cleanup"),
+            asyncio.create_task(self._remote_loop(), name="video_jobs_remote"),
         ]
 
     async def stop(self) -> None:
@@ -340,6 +342,47 @@ class VideoJobManager:
             if value != last:
                 last = value
                 await self._set(job_id, progress=value)
+
+    # ── Vídeos que genera otro nodo ─────────────────────────────────────
+    async def sync_remote_jobs(self) -> int:
+        """Bring every unfinished federated video up to date (and its MP4
+        here when done), without waiting for the client to ask: the pod may
+        be gone by the time it does. Returns how many were looked at."""
+        from ocabra.core import video_federation
+
+        async with self._session_factory() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(VideoJob)
+                        .where(VideoJob.remote_peer_id.is_not(None))
+                        .where(VideoJob.status.in_(("queued", "in_progress")))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        fm = getattr(self._app.state, "federation_manager", None)
+        for job in rows:
+            try:
+                await video_federation.sync_remote(
+                    fm, job, session_factory=self._session_factory, videos_dir=videos_dir
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — uno roto no para los demás
+                logger.warning("video_federation_sync_failed", job_id=str(job.id), exc_info=True)
+        return len(rows)
+
+    async def _remote_loop(self) -> None:
+        while True:
+            await asyncio.sleep(_REMOTE_SYNC_S)
+            try:
+                await self.sync_remote_jobs()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.warning("video_federation_loop_failed", exc_info=True)
 
     # ── Caducidad ───────────────────────────────────────────────────────
     async def _cleanup_loop(self) -> None:

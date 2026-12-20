@@ -31,6 +31,19 @@ describe("FederationSection", () => {
     expect(nodeState("Mapache", d).label).toBe("en frío: lo carga")
     expect(nodeState("pod", d).label).toBe("desconectado")
     expect(nodeState("local", d).label).toBe("lo tiene")
+  })
+
+  it("a pattern names whichever pod is up, the connected one with the model first", () => {
+    const d = strategy({
+      peers: [
+        { name: "ocabra-video-ltx-d1c5b4", peer_id: "v-1", online: false, model: "loaded" },
+        { name: "ocabra-video-ltx-30a169", peer_id: "v-2", online: true, model: "loaded" },
+        { name: "Mapache", peer_id: "m-1", online: true, model: "cold" },
+      ],
+    })
+    expect(nodeState("ocabra-video-ltx-*", d).label).toBe("cargado")
+    expect(nodeState("ocabra-image-*", d).label).toBe("ningún nodo ahora")
+    expect(nodeState("ocabra-video-ltx", d).label).toBe("nodo desconocido")
     expect(nodeState("nadie", d).label).toBe("nodo desconocido")
   })
 
