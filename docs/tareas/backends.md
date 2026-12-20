@@ -8,39 +8,45 @@ siguiente: 29
 
 - [ ] #11 llama.cpp: la proyección con MTP suma 3,3 GB fijos con 4 slots (real ~450 MB, escala con el contexto) y bloquea MTP en modelos que caben
   - estado: borrador
+  - porque: La proyección sobreestima la memoria con MTP y la admisión rechaza modelos que sí caben (Ornith-35B, 17/12).
   - nota: Sigue: vram_planner.py:194-221 tabla fija {1:321,2:1098,3:834} MB y 549 MB/slot desde 4 slots, sin escalar con el contexto. Ornith-35B con draft-mtp proyectó 25,8 GB y la admisión lo rechazó (17/12).
-  - actualizada: 2026-12-17
+  - actualizada: 2026-12-20
 - [ ] #12 llama.cpp: la proyección de micro-lote 2048 + caché de expertos sobreestima ~1 GB y el plan acaba en ub1024 (prefill 1310 → 1000 en la 3060)
   - estado: borrador
+  - porque: La sobreestimación de ~1 GB baja el micro-lote del plan y el prefill pierde velocidad (1310 → 1000 en la 3060).
   - nota: Probable doble cuenta: búfer de staging de op-offload + caché (con caché no hace falta subir expertos). Medido B: 9,7 GB reales frente a >10,4 proyectados. También: rebalanced_ratios de la admisión sigue proporcional.
-  - actualizada: 2026-12-17
+  - actualizada: 2026-12-20
 - [ ] #13 vLLM 0.29.x: deuda técnica upstream
-  - estado: bloqueada
-  - nota: Upstream
+  - porque: Quitar los parches fijados de vLLM 0.29.x en cuanto upstream los resuelva, para no arrastrarlos.
+  - espera: upstream: vLLM resuelve los arreglos fijados en 0.29.x
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🛠️ Deuda técnica upstream — vLLM 0.29.x
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-20
 - [ ] #14 Investigar e integrar vLLM sleep mode
   - estado: borrador
+  - porque: Reactivar un modelo de vLLM mucho más rápido que una carga en frío sin dejarle toda la VRAM ocupada.
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🔬 Investigación pendiente — vLLM sleep mode
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-20
 - [ ] #15 Speculative decoding en Nemotron-H híbrido
-  - estado: bloqueada
-  - nota: Upstream: no soportado en híbridos
+  - porque: Acelerar Nemotron-H con decodificación especulativa cuando upstream la soporte en híbridos.
+  - espera: upstream: decodificación especulativa en modelos híbridos
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🔬 Investigación pendiente — speculative en Nemotron-H híbrido
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-20
 - [ ] #16 Paralelismo de Qwen 3.8 en Ollama
-  - estado: bloqueada
-  - nota: Upstream: Ollama no admite más de un slot en qwen35; ya servido por llama.cpp
+  - porque: Con Ollama, Qwen 3.8 solo atiende una petición a la vez (num_parallel forzado a 1).
+  - nota: Ya servido por llama.cpp: posible obsoleta (pendiente de confirmar con el usuario).
+  - espera: upstream: Ollama admite más de un slot en qwen35
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#Revalidación pendiente — paralelismo de Qwen 3.8 en Ollama
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-20
 - [ ] #17 Cuarentena de backends sin uso
   - estado: borrador
+  - porque: Siete backends casi sin uso (sglang, tensorrt_llm, voxtral…) cuestan mantenimiento y tiempo de tests.
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#Decisiones aplazadas
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-20
 - [ ] #18 OpenAI Responses API
   - estado: borrador
+  - porque: Los clientes que usan /v1/responses reciben 404; habría que evaluar soportarlo traduciéndolo a Chat Completions.
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#Decisiones aplazadas
-  - actualizada: 2026-11-16
+  - actualizada: 2026-12-20
 - [x] #19 Validación manual de TRT-LLM multi-engine
   - estado: descartada
   - nota: TRT-LLM sin uso en producción
@@ -69,10 +75,12 @@ siguiente: 29
   - hecho: 2026-12-17
   - actualizada: 2026-12-17
 - [ ] #25 llama.cpp: micro-lote por defecto 128 (llama_cpp_ubatch_size) en todo modelo en VRAM sin ubatch del preset; medir 512/1024 y subir el valor por defecto si compensa
-  - actualizada: 2026-12-17
+  - porque: Con el micro-lote de 128 por defecto el prefill puede ir más lento de lo necesario; si 512 o 1024 compensan, subir el valor por defecto.
+  - actualizada: 2026-12-20
 - [ ] #26 gemma4:26b corre con MTP (draft-mtp) siendo un MoE que cabe en VRAM: medir sin MTP (en Ornith y Qwen4 el MTP viejo restaba)
   - estado: borrador
-  - actualizada: 2026-12-17
+  - porque: En Ornith y Qwen4 el MTP restaba velocidad; gemma4:26b, que también es MoE y cabe en VRAM, podría ir más rápido sin él.
+  - actualizada: 2026-12-20
 - [x] #27 Qwen4: prefill de prompts largos ~2x más lento desde el merge de upstream (QSA por listas de filas, #33007); reportar upstream o seguir el arreglo
   - estado: descartada
   - nota: Error de medida: el medidor generaba textos distintos en el host (py3.13) y en el contenedor (py3.11). Con el mismo texto, 1607-1694 t/s frente a 1567-2106 del binario viejo.
@@ -83,32 +91,42 @@ siguiente: 29
   - actualizada: 2026-12-17
 
 ## #1 Strata de punta a punta: descargar, preparar, configurar y servir
+- porque: Poder servir modelos con Strata desde oCabra sin pasos manuales dentro del contenedor.
 - nota: Hoy solo sirve un modelo preparado a mano (0.212.0: model_name arreglado). Mínimo = tareas 1-4 (usable por API sin exec en el contenedor); completo = 5-9. Medido 17/12: llama mks gana o empata salvo prefill caliente del coder (2393 vs 984) — prioridad baja. Detalle y receta manual en memoria project_strata_vs_llamamks_dec17.
 
 - [ ] #2 [mínimo] El instalador del backend instala también el motor (strata update --no-control, cuda12/13 según driver) y los motores de forma de Qwen4 bajo demanda
   - estado: borrador
-  - actualizada: 2026-12-17
+  - porque: Sin esto el motor de Strata hay que instalarlo a mano dentro del contenedor.
+  - actualizada: 2026-12-20
 - [ ] #3 [mínimo] Operación «Preparar para Strata» (API + trabajo con progreso): setup.py --setup --no-start con STRATA_CONTROL_INSTALL=1, gguf-dir del modelo ya descargado (enlace .gguf para blobs de Ollama), run config copiado a strata-data/configs/
   - estado: borrador
-  - actualizada: 2026-12-17
+  - porque: Preparar un modelo para Strata hoy exige ejecutar setup.py a mano en el contenedor.
+  - actualizada: 2026-12-20
 - [ ] #4 [mínimo] Alta automática Strata: registrar strata/<modelo> con config_path, GPU/contexto/slots leídos del run config, _runtime.capacity_vram_by_gpu_mb = VRAM entera de las GPU que usa, y crear el perfil (hoy no se crea por compartir nombre lógico con la versión llama.cpp)
   - estado: borrador
-  - actualizada: 2026-12-17
+  - porque: Sin alta automática el modelo Strata no aparece con su perfil y hay que registrarlo a mano.
+  - actualizada: 2026-12-20
 - [ ] #5 [mínimo] La admisión respeta las GPU del run config (hoy falla si el planificador elige otras) y test e2e: preparar → cargar → chat/tools/stream → descargar
   - estado: borrador
-  - actualizada: 2026-12-17
+  - porque: Hoy la carga falla si el planificador elige GPU distintas de las del run config.
+  - actualizada: 2026-12-20
 - [ ] #6 [completo] Buscador de descarga con variantes Strata (familias soportadas, formato .strata de Qwen4 Compact/Balanced/Ultra, Inkling, Hy4, Ling) y descarga en su formato
   - estado: borrador
-  - actualizada: 2026-12-17
+  - porque: Poder descargar las variantes en formato Strata (Qwen4 Compact/Balanced/Ultra…) desde el buscador.
+  - actualizada: 2026-12-20
 - [ ] #7 [completo] Editor del modelo: sección Strata (contexto, slots, visión, MTP/DFlash2, layer split) que re-ejecuta la preparación; aviso de familias no soportadas (gpt-oss, Gemma 4)
   - estado: borrador
-  - actualizada: 2026-12-17
+  - porque: Cambiar contexto, slots o MTP de un modelo Strata desde el panel en vez de repetir la preparación a mano.
+  - actualizada: 2026-12-20
 - [ ] #8 [completo] Preparar en nodos remotos (Mapache, pods) por la federación, sin exec en el contenedor
   - estado: borrador
-  - actualizada: 2026-12-17
+  - porque: Usar Strata en Mapache y en pods, donde no se puede entrar al contenedor.
+  - actualizada: 2026-12-20
 - [ ] #9 [completo] Medir la VRAM real tras cargar y recalibrar la reserva (Strata agarra toda la libre: KV elástico/caché de expertos) para no bloquear el resto de modelos de la tarjeta
   - estado: borrador
-  - actualizada: 2026-12-17
+  - porque: Strata se queda con toda la VRAM libre y, sin recalibrar la reserva, bloquea al resto de modelos de la tarjeta.
+  - actualizada: 2026-12-20
 - [ ] #10 [completo] Changelog + docs (/docs/models) + quitar pasos manuales de la memoria; volver a medir contra llama mks con la versión de Strata del momento
   - estado: borrador
-  - actualizada: 2026-12-17
+  - porque: Que los clientes sepan que existe y cómo rinde, y comprobar que sigue compensando frente a llama.cpp.
+  - actualizada: 2026-12-20
