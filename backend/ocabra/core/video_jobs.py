@@ -100,6 +100,8 @@ class VideoJobManager:
             await session.execute(
                 update(VideoJob)
                 .where(VideoJob.status.in_(("queued", "in_progress")))
+                # Los que genera otro nodo siguen allí: se consultan al pedirlos.
+                .where(VideoJob.remote_peer_id.is_(None))
                 .values(
                     status="failed",
                     completed_at=datetime.now(UTC),

@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.214.0 — 2026-12-20
+
+- **`/v1/videos` se reparte por la federación como el resto de endpoints.**
+  Si otro nodo tiene el modelo de vídeo cargado y este no (un pod con
+  LTX-2.5), el vídeo se genera allí sin echar de la GPU de aquí al modelo de
+  chat. Para el cliente no cambia nada: recibe un id de este servidor y
+  consulta, descarga y borra aquí como siempre. Al terminar, el MP4 se copia
+  a este servidor, así que sigue disponible aunque el pod se apague (con la
+  retención habitual). Si el nodo se va antes de acabar, el vídeo termina
+  `failed` con el código `node_gone`.
+
 ## 0.213.0 — 2026-12-20
 
 - **Los pods de la nube pueden llevar el modelo de vídeo (LTX-2.5).** Se

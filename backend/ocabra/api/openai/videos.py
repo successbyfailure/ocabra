@@ -22,6 +22,7 @@ import asyncio
 import base64
 import tempfile
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -39,10 +40,11 @@ from ocabra.api.openai._deps import (
     get_profile_registry,
 )
 from ocabra.api.openai._media_urls import url_problem
+from ocabra.api.openai.deps import get_federation_manager
 from ocabra.config import settings
 from ocabra.core.image_header import image_size
 from ocabra.core.model_manager import declared_capabilities
-from ocabra.core.video_jobs import PendingVideo, normalize_size
+from ocabra.core.video_jobs import PendingVideo, normalize_size, videos_dir
 from ocabra.database import AsyncSessionLocal
 from ocabra.db.videos import VideoJob
 
@@ -260,6 +262,242 @@ def _parse_params(body: dict[str, Any]) -> dict[str, Any]:
     return params
 
 
+# ── Federación ─────────────────────────────────────────────────────────
+# Un vídeo puede generarse en otro nodo (un pod con LTX cargado). El hub
+# guarda su propia fila con el peer y el id remoto, consulta allí el estado y,
+# al terminar, se trae el MP4 a su disco: el pod es desechable y el cliente
+# sigue usando el id del hub.
+
+_FINAL = ("completed", "failed")
+_remote_sync_locks: dict[uuid.UUID, asyncio.Lock] = {}
+
+
+def _data_url(data: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+
+
+def _remote_body(model: str, params: dict[str, Any]) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "model": model,
+        "prompt": params["prompt"],
+        "seconds": str(params["seconds"]),
+        "size": f"{params['width']}x{params['height']}",
+    }
+    if params.get("seed") is not None:
+        body["seed"] = params["seed"]
+    if params.get("negative_prompt"):
+        body["negative_prompt"] = params["negative_prompt"]
+    if params.get("image_b64"):
+        body["input_reference"] = _data_url(base64.b64decode(params["image_b64"]))
+    if params.get("last_image_b64"):
+        body["last_frame"] = _data_url(base64.b64decode(params["last_image_b64"]))
+    return body
+
+
+async def _try_remote_create(
+    request: Request, user: UserContext, model: str, params: dict[str, Any]
+) -> dict[str, Any] | Response | None:
+    """Send the video to a peer when federation picks one.
+
+    Returns the hub's ``video`` object, a ``Response`` with the peer's error
+    worth passing on (a 4xx), or ``None`` to generate it here.
+    """
+    federation_manager = get_federation_manager(request)
+    if federation_manager is None or not settings.federation_enabled:
+        return None
+    from ocabra.api.openai._federation import body_for_peer
+    from ocabra.core.federation import (
+        note_federation_fallback,
+        resolve_federated,
+        should_fallback_to_local,
+    )
+
+    resolved: dict[str, Any] = {}
+    target, peer = await resolve_federated(
+        model,
+        get_model_manager(request),
+        federation_manager,
+        get_profile_registry(request),
+        required_capability="video_generation",
+        resolved=resolved,
+        user=getattr(request.state, "auth_user", None),
+    )
+    if target != "remote" or peer is None:
+        return None
+    body, _profile = await body_for_peer(
+        peer, model, _remote_body(model, params), resolved, get_profile_registry(request)
+    )
+    # The body goes as JSON whatever the client sent (the images as data URLs).
+    headers = {k: v for k, v in request.headers.items() if k.lower() != "content-type"}
+    request.state.federation_remote_node_id = peer.peer_id
+    try:
+        resp = await federation_manager.proxy_request(
+            peer=peer, path="/v1/videos", body=body, headers=headers, timeout=120.0
+        )
+    except Exception as exc:  # noqa: BLE001 — se genera aquí
+        logger.warning("video_federation_failed_local", peer=peer.name, error=str(exc))
+        request.state.federation_remote_node_id = None
+        note_federation_fallback(peer, exc)
+        return None
+    if resp.status_code >= 400:
+        if should_fallback_to_local(resp.status_code):
+            logger.warning(
+                "video_federation_rejected_local", peer=peer.name, status=resp.status_code
+            )
+            request.state.federation_remote_node_id = None
+            note_federation_fallback(peer, resp.status_code)
+            return None
+        return Response(
+            content=resp.content,
+            status_code=resp.status_code,
+            media_type=resp.headers.get("content-type"),
+        )
+    remote = resp.json()
+    job = VideoJob(
+        id=uuid.uuid4(),
+        user_id=uuid.UUID(user.user_id) if user.user_id else None,
+        model=model,
+        status=str(remote.get("status") or "queued"),
+        progress=int(remote.get("progress") or 0),
+        seconds=params["seconds"],
+        width=params["width"],
+        height=params["height"],
+        seed=params["seed"],
+        remote_peer_id=peer.peer_id,
+        remote_video_id=str(remote.get("id") or ""),
+    )
+    async with AsyncSessionLocal() as session:
+        session.add(job)
+        await session.commit()
+        await session.refresh(job)
+    logger.info(
+        "video_job_federated",
+        job_id=str(job.id),
+        peer=peer.name,
+        remote_id=job.remote_video_id,
+        model=model,
+    )
+    payload = job.to_openai_dict()
+    if remote.get("queue_position") is not None:
+        payload["queue_position"] = remote["queue_position"]
+    return payload
+
+
+def _peer_of(request: Request, peer_id: str) -> Any:
+    federation_manager = get_federation_manager(request)
+    if federation_manager is None:
+        return None, None
+    peer = next((p for p in federation_manager.get_all_peers() if p.peer_id == peer_id), None)
+    return federation_manager, peer
+
+
+async def _save(job: VideoJob, **values: Any) -> None:
+    async with AsyncSessionLocal() as session:
+        row = await session.get(VideoJob, job.id)
+        if row is None:
+            return
+        for key, value in values.items():
+            setattr(row, key, value)
+            setattr(job, key, value)
+        await session.commit()
+
+
+async def _sync_remote(request: Request, job: VideoJob) -> dict[str, Any]:
+    """Bring a federated job up to date; returns extra fields for the reply.
+
+    When the peer reports it ``completed``, the MP4 is copied here before the
+    job says so, so the content is served from this node from then on.
+    """
+    if not job.remote_peer_id or job.status in _FINAL:
+        return {}
+    lock = _remote_sync_locks.setdefault(job.id, asyncio.Lock())
+    async with lock:
+        async with AsyncSessionLocal() as session:
+            fresh = await session.get(VideoJob, job.id)
+        if fresh is None or fresh.status in _FINAL:
+            if fresh is not None:
+                for key in ("status", "progress", "storage_path", "bytes", "error", "seed"):
+                    setattr(job, key, getattr(fresh, key))
+                for key in ("completed_at", "expires_at", "started_at"):
+                    setattr(job, key, getattr(fresh, key))
+            return {}
+        federation_manager, peer = _peer_of(request, job.remote_peer_id)
+        if peer is None:
+            await _save(
+                job,
+                status="failed",
+                completed_at=datetime.now(UTC),
+                error={
+                    "code": "node_gone",
+                    "message": "The node generating this video left the federation.",
+                },
+            )
+            return {}
+        if not getattr(peer, "online", False):
+            return {}  # sin conexión ahora: se vuelve a mirar en la siguiente consulta
+        try:
+            resp = await federation_manager.proxy_get(peer, f"/v1/videos/{job.remote_video_id}")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("video_federation_poll_failed", job_id=str(job.id), error=str(exc))
+            return {}
+        if resp.status_code == 404:
+            await _save(
+                job,
+                status="failed",
+                completed_at=datetime.now(UTC),
+                error={"code": "node_lost_video", "message": "The node lost this video."},
+            )
+            return {}
+        if resp.status_code >= 400:
+            return {}
+        remote = resp.json()
+        status = str(remote.get("status") or job.status)
+        values: dict[str, Any] = {"progress": int(remote.get("progress") or 0)}
+        if remote.get("seed") is not None:
+            values["seed"] = int(remote["seed"])
+        if status == "failed":
+            values.update(
+                status="failed",
+                completed_at=datetime.now(UTC),
+                error=remote.get("error") or {"code": "node_failed", "message": "Failed."},
+            )
+        elif status == "completed":
+            try:
+                content = await federation_manager.proxy_get(
+                    peer, f"/v1/videos/{job.remote_video_id}/content", timeout=300.0
+                )
+            except Exception as exc:  # noqa: BLE001 — se reintenta en la siguiente consulta
+                logger.warning("video_federation_fetch_failed", job_id=str(job.id), error=str(exc))
+                content = None
+            if content is None or content.status_code != 200:
+                values["progress"] = 99
+            else:
+                path = videos_dir() / f"{job.id.hex}.mp4"
+                await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
+                await asyncio.to_thread(path.write_bytes, content.content)
+                now = datetime.now(UTC)
+                values.update(
+                    status="completed",
+                    progress=100,
+                    completed_at=now,
+                    expires_at=now + timedelta(hours=max(1, int(settings.video_retention_hours))),
+                    storage_path=str(path),
+                    bytes=len(content.content),
+                )
+                logger.info(
+                    "video_federation_fetched", job_id=str(job.id), bytes=len(content.content)
+                )
+        else:
+            values["status"] = status
+        await _save(job, **values)
+        if job.status in _FINAL:
+            _remote_sync_locks.pop(job.id, None)
+        extra = {}
+        if job.status not in _FINAL and remote.get("queue_position") is not None:
+            extra["queue_position"] = remote["queue_position"]
+        return extra
+
+
 @router.post("/videos", summary="Create a video")
 async def create_video(
     request: Request,
@@ -330,6 +568,12 @@ async def create_video(
             code="model_not_capable",
         )
 
+    remote = await _try_remote_create(request, user, model, params)
+    if isinstance(remote, Response):
+        return remote  # type: ignore[return-value]
+    if remote is not None:
+        return remote
+
     job = VideoJob(
         id=uuid.uuid4(),
         user_id=uuid.UUID(user.user_id) if user.user_id else None,
@@ -390,6 +634,9 @@ async def list_videos(
                 stmt = stmt.where(cmp)
         column = VideoJob.created_at if order == "asc" else desc(VideoJob.created_at)
         rows = (await session.execute(stmt.order_by(column).limit(limit + 1))).scalars().all()
+    for row in rows[:limit]:
+        if row.remote_peer_id and row.status not in _FINAL:
+            await _sync_remote(request, row)
     data = [row.to_openai_dict() for row in rows[:limit]]
     return {"object": "list", "data": data, "has_more": len(rows) > limit}
 
@@ -406,6 +653,9 @@ async def retrieve_video(
     Extension: ``queue_position`` (0 = generating now) while it waits.
     """
     job = await _owned_job(video_id, user)
+    if job.remote_peer_id:
+        extra = await _sync_remote(request, job)
+        return {**job.to_openai_dict(), **extra}
     payload = job.to_openai_dict()
     if job.status in ("queued", "in_progress"):
         position = _manager(request).queue_position(job.id)
@@ -417,6 +667,7 @@ async def retrieve_video(
 @router.get("/videos/{video_id}/content", summary="Download video content")
 async def download_video(
     video_id: str,
+    request: Request,
     user: Annotated[UserContext, Depends(get_openai_user)],
     variant: Annotated[str, Query(pattern="^(video|thumbnail)$")] = "video",
 ) -> Response:
@@ -427,6 +678,7 @@ async def download_video(
         404 unknown video; 409 if it is not ``completed`` yet; 410 if expired.
     """
     job = await _owned_job(video_id, user)
+    await _sync_remote(request, job)
     if job.status != "completed":
         raise _openai_error(
             f"Video '{video_id}' is {job.status}; content is available once it is completed.",
@@ -466,6 +718,7 @@ async def _thumbnail(path: Path) -> bytes:
 @router.delete("/videos/{video_id}", summary="Delete a video")
 async def delete_video(
     video_id: str,
+    request: Request,
     user: Annotated[UserContext, Depends(get_openai_user)],
 ) -> dict[str, Any]:
     """Delete a finished video and its file.
@@ -474,6 +727,7 @@ async def delete_video(
         404 unknown video; 409 while it is queued or generating.
     """
     job = await _owned_job(video_id, user)
+    await _sync_remote(request, job)
     if job.status in ("queued", "in_progress"):
         raise _openai_error(
             f"Video '{video_id}' is {job.status}; it can be deleted once it finishes.",

@@ -574,3 +574,144 @@ async def test_cancelar_un_video_no_para_la_cola():
         runner.cancel()
     assert statuses[first][-1] == "failed:cancelled"
     assert statuses[second][-1] == "completed"
+
+
+# ── Federación: el vídeo se genera en otro nodo ─────────────────────────
+
+
+def _federated_app(peer_response):
+    import httpx
+
+    app, jobs = _app()
+    peer = SimpleNamespace(peer_id="peer-1", name="video-ltx", online=True, models=[])
+    fm = MagicMock()
+    fm.proxy_request = AsyncMock(
+        return_value=httpx.Response(peer_response[0], json=peer_response[1])
+    )
+    fm.get_all_peers = MagicMock(return_value=[peer])
+    app.state.federation_manager = fm
+    return app, jobs, fm, peer
+
+
+def test_un_video_se_manda_al_nodo_que_tiene_el_modelo_cargado():
+    import base64
+
+    app, jobs, fm, peer = _federated_app(
+        (200, {"id": "video_remoto", "status": "queued", "progress": 0, "queue_position": 1})
+    )
+    image = _png(1000, 1000)
+    session = _Session()
+    with (
+        patch(f"{MODULE}.AsyncSessionLocal", lambda: session),
+        patch(f"{MODULE}.settings.federation_enabled", True),
+        patch(
+            "ocabra.core.federation.resolve_federated", AsyncMock(return_value=("remote", peer))
+        ),
+    ):
+        resp = TestClient(app, raise_server_exceptions=False).post(
+            "/v1/videos",
+            data={"model": "ltx-2.5", "prompt": "que se mueva", "seconds": "3"},
+            files={"input_reference": ("foto.png", image, "image/png")},
+        )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    row = session.added[0]
+    # El cliente recibe el id del hub; la fila apunta al trabajo remoto.
+    assert data["id"] == row.public_id and data["queue_position"] == 1
+    assert (row.remote_peer_id, row.remote_video_id) == ("peer-1", "video_remoto")
+    jobs.submit.assert_not_awaited()
+    kwargs = fm.proxy_request.await_args.kwargs
+    body = kwargs["body"]
+    assert body["prompt"] == "que se mueva" and body["size"] == "960x960"
+    assert body["seconds"] == "3"
+    assert base64.b64decode(body["input_reference"].split(",", 1)[1]) == image
+    # Va como JSON: la cabecera multipart del cliente no puede viajar.
+    assert all(k.lower() != "content-type" for k in kwargs["headers"])
+
+
+def test_un_error_del_cliente_en_el_nodo_se_devuelve_tal_cual():
+    app, jobs, fm, peer = _federated_app((400, {"error": {"message": "mal"}}))
+    session = _Session()
+    with (
+        patch(f"{MODULE}.AsyncSessionLocal", lambda: session),
+        patch(f"{MODULE}.settings.federation_enabled", True),
+        patch(
+            "ocabra.core.federation.resolve_federated", AsyncMock(return_value=("remote", peer))
+        ),
+    ):
+        resp = TestClient(app).post("/v1/videos", json={"model": "ltx-2.5", "prompt": "x"})
+    assert resp.status_code == 400 and not session.added
+    jobs.submit.assert_not_awaited()
+
+
+def test_si_el_nodo_falla_se_genera_aqui():
+    app, jobs, fm, peer = _federated_app((503, {"error": {"message": "ocupado"}}))
+    session = _Session()
+    with (
+        patch(f"{MODULE}.AsyncSessionLocal", lambda: session),
+        patch(f"{MODULE}.settings.federation_enabled", True),
+        patch(
+            "ocabra.core.federation.resolve_federated", AsyncMock(return_value=("remote", peer))
+        ),
+    ):
+        resp = TestClient(app).post("/v1/videos", json={"model": "ltx-2.5", "prompt": "x"})
+    assert resp.status_code == 200
+    assert session.added[0].remote_peer_id is None
+    jobs.submit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_al_acabar_en_el_nodo_el_mp4_se_copia_al_hub(tmp_path):
+    import uuid as _uuid
+
+    import httpx
+
+    from ocabra.api.openai import videos
+    from ocabra.db.videos import VideoJob
+
+    job = VideoJob(
+        id=_uuid.uuid4(), model="ltx-2.5", status="in_progress", progress=40, seconds=3,
+        width=640, height=384, remote_peer_id="peer-1", remote_video_id="video_remoto",
+    )  # fmt: skip
+    stored = VideoJob(**{c: getattr(job, c) for c in ("id", "model", "status", "progress",
+                       "seconds", "width", "height", "remote_peer_id", "remote_video_id")})  # fmt: skip
+
+    class _S:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, _model, _id):
+            return stored
+
+        async def commit(self):
+            return None
+
+    peer = SimpleNamespace(peer_id="peer-1", name="pod", online=True)
+    fm = MagicMock()
+    fm.get_all_peers = MagicMock(return_value=[peer])
+    calls = []
+
+    async def proxy_get(_peer, path, headers=None, **_kw):
+        calls.append(path)
+        if path.endswith("/content"):
+            return httpx.Response(200, content=b"MP4DATA")
+        return httpx.Response(200, json={"status": "completed", "progress": 100, "seed": 7})
+
+    fm.proxy_get = proxy_get
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(federation_manager=fm)))
+    with (
+        patch(f"{MODULE}.AsyncSessionLocal", lambda: _S()),
+        patch(f"{MODULE}.videos_dir", lambda: tmp_path),
+    ):
+        await videos._sync_remote(request, job)
+        assert calls == ["/v1/videos/video_remoto", "/v1/videos/video_remoto/content"]
+        assert job.status == "completed" and job.seed == 7 and job.bytes == 7
+        assert Path(job.storage_path).read_bytes() == b"MP4DATA"  # noqa: ASYNC240
+        assert job.expires_at is not None
+        # Terminado: no se vuelve a preguntar al nodo.
+        calls.clear()
+        await videos._sync_remote(request, job)
+        assert calls == []

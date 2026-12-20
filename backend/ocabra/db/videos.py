@@ -46,6 +46,9 @@ class VideoJob(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Generado en un nodo de la federación: su peer y el id que le dio.
+    remote_peer_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    remote_video_id: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     @property
     def public_id(self) -> str:
