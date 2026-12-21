@@ -16,6 +16,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.217.1 — 2026-12-21
+
+- **Los modelos de `rustingstrata` ya no fallan al cargar de vez en cuando.**
+  Una de cada 64 cargas terminaba con «unexpected argument» porque la clave
+  interna del proceso podía empezar por un guion.
+
 ## 0.217.0 — 2026-12-21
 
 - **Nuevo backend `rustingstrata`.** Motor GGUF en Rust pensado para MoE más

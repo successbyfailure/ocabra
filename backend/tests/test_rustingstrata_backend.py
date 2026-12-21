@@ -104,6 +104,8 @@ async def test_a_budget_sizes_the_expert_pool_not_a_vram_floor(tmp_path, monkeyp
     assert await backend.get_vram_estimate_mb("org/Qwen4:Q4") == 4312 + 1451 + 256
 
     key = _arg(cmd, "--api-key")
+    # A key starting with "-" is read as a flag by the CLI (Mapache, 2026-12-21).
+    assert int(key, 16) >= 0 and not key.startswith("-")
     assert backend.request_headers("org/Qwen4:Q4") == {"Authorization": f"Bearer {key}"}
     # An unknown model name makes the engine swap models: always its alias.
     body = backend.transform_request("org/Qwen4:Q4", "/v1/chat/completions", {"model": "x"})

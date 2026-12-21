@@ -351,7 +351,9 @@ class RustingStrataBackend(BackendInterface):
         expert_mb = None if runtime == "cpu" else self._expert_budget_mb(options, state_dir)
         if runtime == "vulkan":
             options["_vulkan_device"] = gpus[0]
-        key = secrets.token_urlsafe(32)
+        # Hex: a urlsafe key can start with "-" and the CLI reads it as a flag
+        # ("unexpected argument '-n'", Mapache 2026-12-21).
+        key = secrets.token_hex(32)
         cmd = self.build_command(
             model_id,
             options,
