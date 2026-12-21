@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.216.1 — 2026-12-21
+
+- **Los nodos con GPU AMD cargan de verdad los modelos de llama.cpp en la
+  tarjeta.** En 0.216.0 el nodo veía la Radeon y el panel planificaba con
+  ella, pero al cargar decidía que, sin driver de NVIDIA, era un nodo «solo
+  CPU»: llama.cpp arrancaba con `--device none`, todo corría en la CPU y los
+  MoE con caché de expertos fallaban con «MoE cache requires a GPU backend».
+  Ahora van a la GPU y cuentan en sus estadísticas.
+
 ## 0.216.0 — 2026-12-20
 
 - **Nodos con GPU AMD (Radeon).** Un nodo sin NVIDIA y con una tarjeta AMD

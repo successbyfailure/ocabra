@@ -837,8 +837,9 @@ def _resolve_multi_gpu_row(
 
 def _runs_on_cpu(placement: dict[str, Any]) -> bool:
     """The preset keeps every layer in RAM (``gpu_layers: 0``), or this node
-    has no NVIDIA driver at all (setup.sh --cpu)."""
-    from ocabra.core.backend_installer import cuda_driver_available
+    has no GPU llama.cpp can use (setup.sh --cpu: no NVIDIA driver, no AMD
+    card)."""
+    from ocabra.core.backend_installer import llama_gpu_available
 
     raw = placement.get("gpu_layers")
     try:
@@ -846,7 +847,7 @@ def _runs_on_cpu(placement: dict[str, Any]) -> bool:
             return True
     except (TypeError, ValueError):
         pass
-    return not cuda_driver_available()
+    return not llama_gpu_available()
 
 
 def _resolve_cpu_row(

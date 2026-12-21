@@ -3317,13 +3317,23 @@ class ModelManager:
                 # and BitNet in RAM whatever the config says: their GPU
                 # admission asked for VRAM that does not exist and refused
                 # every load («Need 3018 MB VRAM; total free 0 MB»).
-                from ocabra.core.backend_installer import cuda_driver_available
+                # llama.cpp also runs on AMD cards (Vulkan/ROCm builds);
+                # BitNet is a CUDA build only.
+                from ocabra.core.backend_installer import (
+                    cuda_driver_available,
+                    llama_gpu_available,
+                )
 
-                no_gpu_node = not cuda_driver_available()
+                is_llama = is_llama_cpp_family(state.backend_type)
+                no_gpu_node = (
+                    not await asyncio.to_thread(llama_gpu_available)
+                    if is_llama
+                    else not cuda_driver_available()
+                )
                 bitnet_cpu_only = state.backend_type == "bitnet" and (
                     no_gpu_node or self._resolve_bitnet_gpu_layers(state) <= 0
                 )
-                llama_cpp_cpu_only = is_llama_cpp_family(state.backend_type) and (
+                llama_cpp_cpu_only = is_llama and (
                     no_gpu_node
                     or resolve_llama_cpp_gpu_layers(state, settings.llama_cpp_gpu_layers) <= 0
                 )

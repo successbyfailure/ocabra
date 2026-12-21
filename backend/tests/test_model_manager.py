@@ -2461,6 +2461,7 @@ async def test_llama_cpp_on_a_node_without_nvidia_driver_skips_gpu_admission(mon
     from ocabra.core import backend_installer
 
     monkeypatch.setattr(backend_installer, "cuda_driver_available", lambda: False)
+    monkeypatch.setattr("ocabra.core.amd_gpu.discover", lambda *a, **k: [])
     wp = WorkerPool()
     backend = _BitnetPortBackend()
     wp.register_backend("llama_cpp", backend)
@@ -2488,6 +2489,45 @@ async def test_llama_cpp_on_a_node_without_nvidia_driver_skips_gpu_admission(mon
     assert state.status == ModelStatus.LOADED
     assert state.current_gpu == []
     scheduler.find_gpu_for_model.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_llama_cpp_on_an_amd_node_goes_through_gpu_admission(monkeypatch):
+    """Tester's RX 6650 XT (0.216.0): no libcuda, but an AMD card that the
+    Vulkan build uses. The load was treated as CPU (gpu=[], --device none);
+    it must be placed on the GPU like on an NVIDIA node. BitNet (CUDA only)
+    still runs in RAM there."""
+    from ocabra.core import backend_installer
+
+    monkeypatch.setattr(backend_installer, "cuda_driver_available", lambda: False)
+    monkeypatch.setattr("ocabra.core.amd_gpu.discover", lambda *a, **k: [object()])
+    wp = WorkerPool()
+    backend = _BitnetPortBackend()
+    wp.register_backend("llama_cpp", backend)
+    scheduler = AsyncMock()
+    scheduler.find_gpu_for_model = AsyncMock(return_value=[0])
+    mm = ModelManager(wp, gpu_scheduler=scheduler)
+
+    with (
+        patch("ocabra.core.model_manager.publish", new=AsyncMock()),
+        patch("ocabra.core.model_manager.set_key", new=AsyncMock()),
+    ):
+        from ocabra.core.model_manager import ModelState
+
+        mm._states["llama_cpp/tiny"] = ModelState(
+            model_id="llama_cpp/tiny",
+            display_name="tiny",
+            backend_type="llama_cpp",
+            load_policy=LoadPolicy.ON_DEMAND,
+            extra_config={"llama_cpp": {"gpu_layers": 99}},
+        )
+        mm._load_locks["llama_cpp/tiny"] = asyncio.Lock()
+
+        state = await mm.load("llama_cpp/tiny")
+
+    assert state.status == ModelStatus.LOADED
+    assert state.current_gpu == [0]
+    scheduler.find_gpu_for_model.assert_called()
 
 
 class _PiperStyleBackend(BackendInterface):

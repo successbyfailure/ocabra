@@ -891,8 +891,22 @@ async def test_on_a_node_without_driver_every_llama_preset_runs_on_cpu(monkeypat
     from ocabra.core import backend_installer
 
     monkeypatch.setattr(backend_installer, "cuda_driver_available", lambda: False)
+    monkeypatch.setattr("ocabra.core.amd_gpu.discover", lambda *a, **k: [])
     (row,) = await _resolve(monkeypatch, [_cap_preset("normal", gpus=[1], policy="forced")])
     assert row["fits"] is True and row["target_gpus"] == []
+
+
+@pytest.mark.asyncio
+async def test_an_amd_node_keeps_llama_presets_on_its_gpu(monkeypatch):
+    """Tester's RX 6650 XT (0.216.0): no NVIDIA driver, so every rung was
+    resolved as CPU and llama.cpp started with --device none while the panel
+    said «52 capas en GPU»."""
+    from ocabra.core import backend_installer
+
+    monkeypatch.setattr(backend_installer, "cuda_driver_available", lambda: False)
+    monkeypatch.setattr("ocabra.core.amd_gpu.discover", lambda *a, **k: [object()])
+    (row,) = await _resolve(monkeypatch, [_cap_preset("normal", gpus=[1], policy="forced")])
+    assert row["target_gpus"] == [1]
 
 
 @pytest.mark.asyncio

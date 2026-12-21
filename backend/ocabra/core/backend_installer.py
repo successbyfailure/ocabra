@@ -84,6 +84,22 @@ def cuda_driver_available() -> bool:
 PREBUILT_FLAVORS = ("vulkan", "rocm")
 
 
+def llama_gpu_available() -> bool:
+    """Whether llama.cpp can put layers on a GPU here: an NVIDIA driver, or
+    AMD cards (its Vulkan/ROCm builds). Other backends are CUDA builds and
+    keep asking :func:`cuda_driver_available`.
+
+    Before 0.216.1 the AMD half was missing: every llama.cpp load on an AMD
+    node became a CPU load (``--device none``) while the planner and the
+    panel counted on the GPU (tester's RX 6650 XT, 2026-12-21).
+    """
+    if cuda_driver_available():
+        return True
+    from ocabra.core import amd_gpu
+
+    return bool(amd_gpu.discover())
+
+
 def prebuilt_flavor(
     backend_type: str, requested: str | None = None, installed: str | None = None
 ) -> str | None:
