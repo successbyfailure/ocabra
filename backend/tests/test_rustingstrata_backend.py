@@ -49,15 +49,30 @@ def _arg(cmd: list[str], flag: str) -> str | None:
     return cmd[cmd.index(flag) + 1] if flag in cmd else None
 
 
+_REPORT = (
+    "[16:45:19] GPU memory: 4312 MB for weights and state (KV 340 MB for 32768 tokens, "
+    "prefill 1214 MB); plus 860 of 10240 experts on the GPU in 1451 MB\n"
+)
+
+
 @pytest.mark.asyncio
-async def test_a_budget_becomes_the_margin_the_engine_leaves_free(tmp_path, monkeypatch) -> None:
-    """The engine takes all free VRAM minus --vram-margin: the budget the
-    scheduler admitted is what it may take, so the margin is free − budget."""
+async def test_a_budget_sizes_the_expert_pool_not_a_vram_floor(tmp_path, monkeypatch) -> None:
+    """--vram-margin is a floor for every later allocation: another model on
+    the same card cut into it and every request failed with "out of memory"
+    (hub, 2026-12-21). The budget sizes the expert slots instead, first from
+    the GGUF and then from what the engine reported on the previous load."""
     binary, model = _install(tmp_path)
     spawn = AsyncMock(return_value=_Process())
     monkeypatch.setattr("asyncio.create_subprocess_exec", spawn)
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
     backend = RustingStrataBackend(gpu_manager=_Gpus("nvidia", free=22_000))
-    monkeypatch.setattr(backend, "_wait_for_startup", AsyncMock())
+
+    async def started(model_id, timeout_s):  # the engine logs its report while loading
+        backend._processes[model_id].log_path.write_text(_REPORT)
+
+    monkeypatch.setattr(backend, "_wait_for_startup", started)
+    monkeypatch.setattr("os.getpgid", lambda pid: pid)
+    monkeypatch.setattr("os.killpg", lambda pgid, sig: None)
     extra = {
         "rustingstrata": {
             "binary": str(binary),
@@ -74,7 +89,9 @@ async def test_a_budget_becomes_the_margin_the_engine_leaves_free(tmp_path, monk
     cmd = list(spawn.await_args.args)
     env = spawn.await_args.kwargs["env"]
     assert cmd[:2] == [str(binary), "serve"]
-    assert _arg(cmd, "--vram-margin") == "8000"
+    assert "--vram-margin" not in cmd
+    # Empty GGUF: no dense weights, so the first-load allowance and the driver context.
+    assert env["STRATA_EXPERT_MB"] == str(14_000 - 1600 - 256)
     assert _arg(cmd, "--backend") == "cuda" and _arg(cmd, "--device") == "0"
     assert env["CUDA_VISIBLE_DEVICES"] == "1"
     assert env["STRATA_NVRTC"].endswith("libnvrtc.so.12")
@@ -82,8 +99,9 @@ async def test_a_budget_becomes_the_margin_the_engine_leaves_free(tmp_path, monk
     assert _arg(cmd, "--ctx") == "65536" and _arg(cmd, "--kv") == "q8"
     assert _arg(cmd, "--mtp") == "2"
     assert _arg(cmd, "--addr") == "127.0.0.1:18123"
-    assert info.vram_used_mb == 14_000
-    assert await backend.get_vram_estimate_mb("org/Qwen4:Q4") == 14_000
+    # What the engine says it took, plus the driver context.
+    assert info.vram_used_mb == 4312 + 1451 + 256
+    assert await backend.get_vram_estimate_mb("org/Qwen4:Q4") == 4312 + 1451 + 256
 
     key = _arg(cmd, "--api-key")
     assert backend.request_headers("org/Qwen4:Q4") == {"Authorization": f"Bearer {key}"}
@@ -92,10 +110,25 @@ async def test_a_budget_becomes_the_margin_the_engine_leaves_free(tmp_path, monk
     assert body["model"] == _arg(cmd, "--alias") == "org__Qwen4_Q4"
     assert key not in backend.describe("org/Qwen4:Q4")["command"]
 
-    monkeypatch.setattr("os.getpgid", lambda pid: pid)
-    monkeypatch.setattr("os.killpg", lambda pgid, sig: None)
     await backend.unload("org/Qwen4:Q4")
     assert backend.describe("org/Qwen4:Q4") is None
+
+    # The next load knows the fixed part exactly.
+    await backend.load("org/Qwen4:Q4", [1], port=18123, extra_config=extra)
+    assert spawn.await_args.kwargs["env"]["STRATA_EXPERT_MB"] == str(14_000 - 4312 - 256)
+
+
+def test_without_a_budget_the_engine_sizes_itself_and_a_margin_is_only_by_hand(tmp_path) -> None:
+    binary, model = _install(tmp_path)
+    backend = RustingStrataBackend(gpu_manager=_Gpus("nvidia", free=10_000))
+    assert backend._expert_budget_mb({"model_path": str(model)}, tmp_path) is None
+    # A budget below the fixed part still asks for a small pool, never "unset".
+    assert (
+        backend._expert_budget_mb({"model_path": str(model), "vram_budget_mb": 600}, tmp_path) == 64
+    )
+    options = {"model_path": str(model), "vram_margin_mb": 100}
+    cmd = backend.build_command("m", options, port=1, api_key="k", runtime="cuda", binary=binary)
+    assert _arg(cmd, "--vram-margin") == "256"
 
 
 def test_mtp_is_left_out_with_parallel_requests_and_amd_gets_vulkan(tmp_path) -> None:
@@ -103,21 +136,11 @@ def test_mtp_is_left_out_with_parallel_requests_and_amd_gets_vulkan(tmp_path) ->
     backend = RustingStrataBackend(gpu_manager=_Gpus("amd", free=8000))
     options = {"model_path": str(model), "parallel_slots": 2, "mtp": 2, "_vulkan_device": 1}
     runtime = backend._gpu_runtime(options, [1])
-    cmd = backend.build_command(
-        "m", options, port=1, api_key="k", runtime=runtime, margin_mb=512, binary=binary
-    )
+    cmd = backend.build_command("m", options, port=1, api_key="k", runtime=runtime, binary=binary)
     assert runtime == "vulkan"
     assert _arg(cmd, "--device") == "1"
     assert "--mtp" not in cmd
     assert _arg(cmd, "--parallel") == "2"
-
-
-def test_without_a_budget_it_keeps_the_engine_default_margin() -> None:
-    backend = RustingStrataBackend(gpu_manager=_Gpus("nvidia", free=10_000))
-    assert backend._margin_mb({}, 0) == (512, 9488)
-    # A budget larger than what is free cannot push the margin under the floor.
-    assert backend._margin_mb({"vram_budget_mb": 12_000}, 0) == (256, 9744)
-    assert backend._margin_mb({"vram_margin_mb": 3000}, 0) == (3000, None)
 
 
 def test_no_gpu_runs_on_the_cpu(tmp_path) -> None:
@@ -129,7 +152,6 @@ def test_no_gpu_runs_on_the_cpu(tmp_path) -> None:
         port=1,
         api_key="k",
         runtime="cpu",
-        margin_mb=None,
         binary=binary,
     )
     assert "--fast-cpu" in cmd and "--gpu" not in cmd

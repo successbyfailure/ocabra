@@ -134,27 +134,48 @@ def lazy_tables_mb(path: str | os.PathLike[str] | None) -> int:
     return _sum_parts(path, "lazy_mb")
 
 
+def gguf_parts(path: str | os.PathLike[str]) -> list[Path]:
+    """Every file of a GGUF: ``x-00001-of-00003.gguf`` → its three parts."""
+    first = Path(path)
+    match = _SPLIT_PART.match(first.name)
+    if not match:
+        return [first]
+    count = int(match.group("count"))
+    return [
+        first.with_name(f"{match.group('stem')}-{i:05d}-of-{count:05d}.gguf")
+        for i in range(1, count + 1)
+    ]
+
+
 def _sum_parts(path: str | os.PathLike[str] | None, attr: str) -> int:
     if not path:
         return 0
     from ocabra.core.gguf_reader import read_gguf_header
 
-    first = Path(path)
-    match = _SPLIT_PART.match(first.name)
-    if match:
-        count = int(match.group("count"))
-        parts = [
-            first.with_name(f"{match.group('stem')}-{i:05d}-of-{count:05d}.gguf")
-            for i in range(1, count + 1)
-        ]
-    else:
-        parts = [first]
     total = 0.0
-    for part in parts:
+    for part in gguf_parts(path):
         header = read_gguf_header(part)
         if header is not None:
             total += getattr(header, attr)
     return int(total)
+
+
+def gguf_dense_and_expert_mb(path: str | os.PathLike[str] | None) -> tuple[int, int]:
+    """``(dense, experts)`` MiB of a GGUF across its parts. Dense leaves out the
+    routed experts and the row-lookup tables (they stay in host RAM): what an
+    engine that keeps experts apart puts on the GPU besides its cache."""
+    if not path:
+        return 0, 0
+    from ocabra.core.gguf_reader import read_gguf_header
+
+    total = experts = lookup = 0.0
+    for part in gguf_parts(path):
+        total += file_mb(part)
+        header = read_gguf_header(part)
+        if header is not None:
+            experts += sum(header.expert_mb_by_layer.values())
+            lookup += header.lookup_mb
+    return int(max(0.0, total - experts - lookup)), int(experts)
 
 
 def llama_ram_need_mb(

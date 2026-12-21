@@ -1538,8 +1538,8 @@ _RUSTINGSTRATA_FIELDS: list[Field] = [
         min=512,
         unit="MB",
         memory=True,
-        help="El motor llena la VRAM libre con expertos menos un margen: "
-        "oCabra calcula ese margen para que no pase de aquí. Vacío = toda la libre.",
+        help="Los expertos que no caben aquí corren en la CPU. Vacío = toda la VRAM "
+        "libre al cargar (menos 512 MB).",
     ),
     _f(
         _RS,
@@ -1550,7 +1550,8 @@ _RUSTINGSTRATA_FIELDS: list[Field] = [
         min=256,
         unit="MB",
         advanced=True,
-        help="Si se pone, gana al presupuesto.",
+        help="Deja libre siempre esta VRAM: el motor rechaza cualquier reserva que la "
+        "pise, también si la ocupa otro modelo. Solo en una GPU dedicada.",
     ),
     _f(
         _RS,

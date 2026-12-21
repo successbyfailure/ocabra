@@ -114,10 +114,14 @@ aleatoria que `request_headers()` entrega a `WorkerPool` y un alias fijo que
 `transform_request()` pone en `model` (el motor cambia de modelo si recibe un
 nombre que no conoce). Listo cuando `/health` da 200.
 
-El motor llena la VRAM libre de su GPU con expertos menos `--vram-margin`:
-oCabra traduce `vram_budget_mb` en ese margen al cargar (libre ahora −
-presupuesto, mínimo 256) y declara el presupuesto como VRAM usada. Sin
-presupuesto deja el margen por defecto (512) y declara todo lo libre.
+El motor llena la VRAM libre de su GPU con expertos. Con `vram_budget_mb`,
+oCabra fija el hueco de los expertos con `STRATA_EXPERT_MB` = presupuesto −
+parte fija (pesos densos, estado, K/V, prefill y 256 MB de contexto del
+driver); la parte fija se estima del GGUF la primera vez y se aprende exacta
+de la línea «GPU memory: N MB for weights and state» del log
+(`state/fixed-mb.json`). La VRAM declarada es la que el motor dice haber
+reservado. `--vram-margin` solo va si se pone a mano: el motor lo usa como
+suelo para toda reserva posterior, y otro modelo en la misma tarjeta lo pisa.
 NVIDIA usa CUDA con el NVRTC que trae el instalador (`STRATA_NVRTC`) y
 `CUDA_VISIBLE_DEVICES`; AMD usa Vulkan con el Mesa RADV del paquete Vulkan de
 llama.cpp instalado (`llama_fit.vulkan_driver_env`). La calibración y la caché

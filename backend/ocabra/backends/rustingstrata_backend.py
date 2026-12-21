@@ -5,9 +5,14 @@ RustingStrata License 1.0, shipped next to the binary by the installer).
 
 One ``rustingstrata serve`` process per model, on a private port, with its own
 API key. The engine fills the free VRAM of its GPU with expert slots and runs
-the rest on the CPU, leaving ``--vram-margin`` free: oCabra turns the model's
-VRAM budget into that margin at load time (free VRAM now minus the budget), so
-it takes what the scheduler admitted and not the whole card.
+the rest on the CPU. With a VRAM budget, oCabra sizes the expert slots with
+``STRATA_EXPERT_MB`` = budget − the fixed part (dense weights, state, K/V,
+prefill buffers, CUDA context), so the worker takes what the scheduler admitted
+and not the whole card. ``--vram-margin`` is not used for that: the engine
+keeps it as a floor for every later allocation, so another model loading on
+the same card made every request fail with "out of memory" (2026-12-21).
+The fixed part is estimated from the GGUF the first time and learnt exactly
+from the engine's own report ("GPU memory: N MB for weights and state").
 
 GPU runtime: CUDA on NVIDIA (kernels built by NVRTC, which the installer
 bundles), Vulkan on AMD with the Mesa RADV a llama.cpp Vulkan package already
@@ -17,7 +22,9 @@ carries, or the HIP path when asked for. No GPU: ``--fast-cpu``.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import re
 import secrets
 import signal
 import tempfile
@@ -42,10 +49,17 @@ BACKEND_TYPE = "rustingstrata"
 _STARTUP_TIMEOUT_S = 600
 _SHUTDOWN_TIMEOUT_S = 30
 _DEFAULT_CTX = 32768
-#: Left free when the model has no VRAM budget (the engine's own default for its expert slots).
-_DEFAULT_MARGIN_MB = 512
 #: Never ask for a smaller margin: the engine documents 128 MB as running out of memory.
 _MIN_MARGIN_MB = 256
+#: Driver context and allocator slack outside what the engine reports (measured 177 on a 3060).
+_CONTEXT_MB = 256
+#: First-load allowance for K/V and prefill buffers (Qwen4-35B-A3B at 32k q8: 340 + 1214).
+_FIRST_LOAD_CACHE_MB = 1600
+#: Smallest expert pool asked for: the engine treats an unset budget as "all free VRAM".
+_MIN_EXPERT_MB = 64
+_GPU_REPORT = re.compile(
+    r"GPU memory: (?P<fixed>\d+) MB for weights and state.*?experts on the GPU in (?P<experts>\d+) MB"
+)
 #: VRAM declared before the first load when the model sets no budget.
 _FALLBACK_ESTIMATE_MB = 6144
 _KV_TYPES = {
@@ -74,6 +88,14 @@ class _Worker:
     alias: str
     options: dict[str, Any]
     command: list[str] = field(default_factory=list)
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _int_or_none(value: Any) -> int | None:
@@ -157,16 +179,43 @@ class RustingStrataBackend(BackendInterface):
         vendor = getattr(self._gpu_manager, "vendor", None)
         return "vulkan" if vendor == "amd" else "cuda"
 
-    def _margin_mb(self, options: dict[str, Any], gpu: int) -> tuple[int, int | None]:
-        """``(--vram-margin, budget)`` for ``gpu``: free VRAM now minus the budget."""
-        explicit = _int_or_none(options.get("vram_margin_mb"))
-        if explicit is not None:
-            return max(_MIN_MARGIN_MB, explicit), None
+    @staticmethod
+    def _fixed_key(options: dict[str, Any]) -> str:
+        """What the fixed VRAM part depends on, as the learnt-figures cache key."""
+        parts = [
+            str(options.get(k) or "")
+            for k in (
+                "model_path",
+                "ctx_size",
+                "kv_cache_type",
+                "parallel_slots",
+                "mtp",
+                "mtp_model_path",
+                "mmproj_path",
+                "mmproj_model_id",
+                "chunk",
+            )
+        ]
+        return "|".join(parts)
+
+    def _fixed_mb(self, options: dict[str, Any], state_dir: Path) -> tuple[int, bool]:
+        """``(MB, learnt)``: the non-expert VRAM of this configuration, from an
+        earlier load's report or estimated from the GGUF."""
+        learnt = _read_json(state_dir / "fixed-mb.json").get(self._fixed_key(options))
+        if isinstance(learnt, int) and learnt > 0:
+            return learnt + _CONTEXT_MB, True
+        from ocabra.core.host_memory import gguf_dense_and_expert_mb
+
+        dense, _experts = gguf_dense_and_expert_mb(options.get("model_path"))
+        return dense + _FIRST_LOAD_CACHE_MB + _CONTEXT_MB, False
+
+    def _expert_budget_mb(self, options: dict[str, Any], state_dir: Path) -> int | None:
+        """``STRATA_EXPERT_MB`` for the model's VRAM budget, or None (no budget)."""
         budget = _int_or_none(options.get("vram_budget_mb"))
-        free = self._gpu_manager.live_free_vram_mb(gpu) if self._gpu_manager is not None else None
-        if not budget or free is None:
-            return _DEFAULT_MARGIN_MB, (max(0, free - _DEFAULT_MARGIN_MB) if free else None)
-        return max(_MIN_MARGIN_MB, free - budget), min(budget, max(0, free - _MIN_MARGIN_MB))
+        if not budget:
+            return None
+        fixed, _ = self._fixed_mb(options, state_dir)
+        return max(_MIN_EXPERT_MB, budget - fixed)
 
     def build_command(
         self,
@@ -176,7 +225,6 @@ class RustingStrataBackend(BackendInterface):
         port: int,
         api_key: str,
         runtime: str,
-        margin_mb: int | None,
         binary: Path,
     ) -> list[str]:
         """``rustingstrata serve`` arguments for one model (pure: tests use it)."""
@@ -207,8 +255,9 @@ class RustingStrataBackend(BackendInterface):
             # HIP_VISIBLE_DEVICES; Vulkan lists every card, so it is named.
             device = options.get("_vulkan_device", 0) if runtime == "vulkan" else 0
             cmd += ["--gpu", "--backend", runtime, "--device", str(device)]
-            if margin_mb is not None:
-                cmd += ["--vram-margin", str(int(margin_mb))]
+            margin = _int_or_none(options.get("vram_margin_mb"))
+            if margin is not None:  # a floor for every allocation: only by hand
+                cmd += ["--vram-margin", str(max(_MIN_MARGIN_MB, margin))]
         kv = str(options.get("kv_cache_type") or "q8").lower()
         if kv in _KV_TYPES:
             cmd += ["--kv", kv]
@@ -241,15 +290,18 @@ class RustingStrataBackend(BackendInterface):
     def _alias(model_id: str) -> str:
         return model_id.replace("/", "__").replace(":", "_")
 
+    @staticmethod
+    def _state_dir(options: dict[str, Any]) -> Path:
+        from ocabra.config import settings
+
+        default = Path(settings.backends_dir) / BACKEND_TYPE / "state"
+        return Path(str(options.get("state_dir") or default))
+
     def _environment(
         self, options: dict[str, Any], runtime: str, gpu_indices: list[int]
     ) -> dict[str, str]:
-        from ocabra.config import settings
-
         env = dict(os.environ)
-        state = Path(
-            str(options.get("state_dir") or Path(settings.backends_dir) / BACKEND_TYPE / "state")
-        )
+        state = self._state_dir(options)
         # Calibration, compiled CUDA kernels and expert profiles survive restarts.
         env["XDG_CACHE_HOME"] = str(state / "cache")
         env["XDG_DATA_HOME"] = str(state / "data")
@@ -295,7 +347,8 @@ class RustingStrataBackend(BackendInterface):
             )
         gpus = [int(g) for g in gpu_indices][:1]
         runtime = self._gpu_runtime(options, gpus)
-        margin, budget = (None, None) if runtime == "cpu" else self._margin_mb(options, gpus[0])
+        state_dir = self._state_dir(options)
+        expert_mb = None if runtime == "cpu" else self._expert_budget_mb(options, state_dir)
         if runtime == "vulkan":
             options["_vulkan_device"] = gpus[0]
         key = secrets.token_urlsafe(32)
@@ -305,10 +358,11 @@ class RustingStrataBackend(BackendInterface):
             port=port,
             api_key=key,
             runtime=runtime,
-            margin_mb=margin,
             binary=binary,
         )
         env = self._environment(options, runtime, gpus)
+        if expert_mb is not None:
+            env["STRATA_EXPERT_MB"] = str(expert_mb)
         for sub in ("cache", "data"):
             Path(env[f"XDG_{sub.upper()}_HOME"]).mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240
         log_path = Path(tempfile.gettempdir()) / f"rustingstrata-worker-{self._alias(model_id)}.log"
@@ -327,7 +381,7 @@ class RustingStrataBackend(BackendInterface):
             log_path=log_path,
             api_key=key,
             alias=self._alias(model_id),
-            options={**options, "_runtime": runtime, "_budget_mb": budget},
+            options={**options, "_runtime": runtime},
             command=[c if c != key else "***" for c in cmd],
         )
         self._processes[model_id] = worker
@@ -337,8 +391,8 @@ class RustingStrataBackend(BackendInterface):
             port=port,
             gpu_indices=gpus,
             runtime=runtime,
-            vram_margin_mb=margin,
-            vram_budget_mb=budget,
+            vram_budget_mb=options.get("vram_budget_mb"),
+            expert_mb=expert_mb,
         )
         try:
             await self._wait_for_startup(
@@ -347,16 +401,43 @@ class RustingStrataBackend(BackendInterface):
         except BaseException:
             await self._kill_process(model_id)
             raise
+        used = None
+        if runtime != "cpu":
+            used = self._learn_from_report(worker, state_dir)
+        worker.options["_used_mb"] = used
         return WorkerInfo(
             backend_type=BACKEND_TYPE,
             model_id=model_id,
             gpu_indices=gpus,
             port=port,
             pid=process.pid or 0,
-            vram_used_mb=int(budget)
-            if budget
-            else await self.get_vram_estimate_mb(model_id, extra),
+            vram_used_mb=used if used else await self.get_vram_estimate_mb(model_id, extra),
         )
+
+    def _learn_from_report(self, worker: _Worker, state_dir: Path) -> int | None:
+        """VRAM the engine says it took (its load report plus the driver
+        context), and the fixed part saved so the next load sizes the experts
+        exactly. None when the log has no report (an engine that changed it)."""
+        reports = list(_GPU_REPORT.finditer(self._log_tail(worker, 200_000)))
+        match = reports[-1] if reports else None  # the log is appended across loads
+        if match is None:
+            logger.warning("rustingstrata_no_gpu_report", model=worker.alias)
+            return None
+        fixed, experts = int(match["fixed"]), int(match["experts"])
+        path = state_dir / "fixed-mb.json"
+        learnt = _read_json(path)
+        key = self._fixed_key(worker.options)
+        if learnt.get(key) != fixed:
+            learnt[key] = fixed
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(learnt, indent=1))
+            except OSError as exc:
+                logger.warning("rustingstrata_fixed_mb_not_saved", error=str(exc))
+        logger.info(
+            "rustingstrata_gpu_memory", model=worker.alias, fixed_mb=fixed, experts_mb=experts
+        )
+        return fixed + experts + _CONTEXT_MB
 
     async def unload(self, model_id: str, *, endpoint_url: str | None = None) -> None:
         await self._kill_process(model_id, graceful=True)
@@ -394,8 +475,8 @@ class RustingStrataBackend(BackendInterface):
 
     async def get_vram_estimate_mb(self, model_id: str, extra_config: dict | None = None) -> int:
         worker = self._processes.get(model_id)
-        if worker and worker.options.get("_budget_mb"):
-            return int(worker.options["_budget_mb"])
+        if worker and worker.options.get("_used_mb"):
+            return int(worker.options["_used_mb"])
         options = self._options(extra_config)
         return _int_or_none(options.get("vram_budget_mb")) or _FALLBACK_ESTIMATE_MB
 
