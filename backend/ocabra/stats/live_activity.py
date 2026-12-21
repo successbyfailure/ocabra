@@ -1182,7 +1182,7 @@ def model_phase(
 
 # Backends que mantienen pesos en la RAM del host aunque corran en GPU (Strata
 # carga en RAM lo que no cabe en VRAM y lo trae bajo demanda).
-HOST_RAM_BACKENDS = frozenset({"strata"})
+HOST_RAM_BACKENDS = frozenset({"strata", "rustingstrata"})
 # llama.cpp también: tensores que se quedan en CPU (la tabla PLE de qwen4exp,
 # expertos con n_cpu_moe, los del borrador con --cpu-moe-draft). Se temía que
 # el RSS contase los pesos mapeados que ya se copiaron a la GPU, pero llama.cpp

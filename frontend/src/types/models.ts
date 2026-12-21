@@ -38,7 +38,8 @@ export type BackendType =
   | "llama_cpp"
   | "llamacpp_mks"
   | "sglang"
-  | "strata";
+  | "strata"
+  | "rustingstrata";
 
 /**
  * Backends that run a llama.cpp server: upstream and the Makespace fork.

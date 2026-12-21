@@ -21,7 +21,7 @@ se instalan por separado, `backend/ocabra/core/backend_installer.py`.
 
 Backends registrados hoy (prefijo del `model_id` = `backend_type`):
 `acestep`, `bitnet`, `chatterbox`, `diffusers`, `flashvsr`, `llama_cpp`,
-`llamacpp_mks`, `mage`, `ollama`, `piper`, `sglang`, `strata`,
+`llamacpp_mks`, `mage`, `ollama`, `piper`, `rustingstrata`, `sglang`, `strata`,
 `tensorrt_llm` (solo si su runtime está disponible; si no, se registra como
 deshabilitado), `tts`, `upscaler`, `vibeasr`, `vllm`, `voxtral`, `whisper`,
 `whisper_cpp`.
@@ -100,6 +100,28 @@ el worker localhost.
 
 `_runtime.capacity_vram_by_gpu_mb` declara reservas asimétricas validadas.
 ModelManager usa ese mapa para admisión y locks, sin dividir el total al 50 %.
+
+### 1.1b Backend RustingStrata
+
+Fuente: `backend/ocabra/backends/rustingstrata_backend.py`. Uses RustingStrata
+by Vasyl Trefilov (RustingStrata License 1.0: la licencia y el crédito viajan
+con el binario, `bin/LICENSE.md` y `bin/NOTICE`).
+
+Un despliegue `rustingstrata` sirve un GGUF (artefacto `gguf`, que
+`materialize()` deriva a `extra_config.rustingstrata.model_path`) con
+`rustingstrata serve` en localhost, un proceso por modelo, con una clave
+aleatoria que `request_headers()` entrega a `WorkerPool` y un alias fijo que
+`transform_request()` pone en `model` (el motor cambia de modelo si recibe un
+nombre que no conoce). Listo cuando `/health` da 200.
+
+El motor llena la VRAM libre de su GPU con expertos menos `--vram-margin`:
+oCabra traduce `vram_budget_mb` en ese margen al cargar (libre ahora −
+presupuesto, mínimo 256) y declara el presupuesto como VRAM usada. Sin
+presupuesto deja el margen por defecto (512) y declara todo lo libre.
+NVIDIA usa CUDA con el NVRTC que trae el instalador (`STRATA_NVRTC`) y
+`CUDA_VISIBLE_DEVICES`; AMD usa Vulkan con el Mesa RADV del paquete Vulkan de
+llama.cpp instalado (`llama_fit.vulkan_driver_env`). La calibración y la caché
+de kernels viven en `<backends_dir>/rustingstrata/state`.
 
 ### 1.2 Escalado de vídeo (VIDEO_UPSCALING)
 

@@ -26,6 +26,7 @@ const SHORT_LABELS: Record<string, string> = {
   whisper_cpp: "whisper.cpp",
   tensorrt_llm: "TensorRT",
   strata: "Strata",
+  rustingstrata: "RustingStrata",
 }
 
 export function backendLabel(backend: string): string {

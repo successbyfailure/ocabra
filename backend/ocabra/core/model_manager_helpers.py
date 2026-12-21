@@ -43,7 +43,7 @@ _VRAM_OVERRIDE_SECTIONS = {"llama_cpp": "llama_cpp", "llamacpp_mks": "llama_cpp"
 
 # Sections the cold-start context fallback scans, in order. Mirrors
 # ``capabilities.resolve_context_length_fallback``.
-_CONTEXT_SECTIONS = ("vllm", "sglang", "strata", "llama_cpp", "bitnet", "tensorrt_llm", "whisper")
+_CONTEXT_SECTIONS = ("vllm", "sglang", "strata", "rustingstrata", "llama_cpp", "bitnet", "tensorrt_llm", "whisper")
 _CONTEXT_KEYS = ("context_length", "max_model_len", "ctx_size")
 
 

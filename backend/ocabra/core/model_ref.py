@@ -7,6 +7,7 @@ KNOWN_BACKEND_TYPES = {
     "llamacpp_mks",
     "sglang",
     "strata",
+    "rustingstrata",
     "tensorrt_llm",
     "bitnet",
     "diffusers",

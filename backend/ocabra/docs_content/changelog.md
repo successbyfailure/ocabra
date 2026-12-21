@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.217.0 — 2026-12-21
+
+- **Nuevo backend `rustingstrata`.** Motor GGUF en Rust pensado para MoE más
+  grandes que la VRAM: los expertos que caben van a la GPU y el resto se
+  calcula en la CPU a la vez, con MTP. Funciona con CUDA (NVIDIA) y con
+  Vulkan (AMD). Se instala desde Backends y sirve cualquier GGUF del disco
+  por `/v1/chat/completions`, igual que los demás. Uses RustingStrata by
+  Vasyl Trefilov (https://github.com/RustingStudio/RustingStrata).
+
 ## 0.216.3 — 2026-12-21
 
 - **La decodificación especulativa (MTP) ya no se come la memoria de la

@@ -24,6 +24,7 @@ _TEXT_LLM_BACKENDS = {
     "vllm",
     "sglang",
     "strata",
+    "rustingstrata",
     "llama_cpp",
     "llamacpp_mks",
     "bitnet",
@@ -49,6 +50,7 @@ def resolve_context_length_fallback(state: ModelState) -> int:
         "vllm",
         "sglang",
         "strata",
+        "rustingstrata",
         "llama_cpp",
         "bitnet",
         "tensorrt_llm",
@@ -187,6 +189,18 @@ def declared_capabilities(state: ModelState) -> BackendCapabilities:
                 1,
                 int(runtime.get("parallelism") or section.get("parallel_slots") or 1),
             )
+        except (TypeError, ValueError):
+            caps.parallel_slots = 1
+        caps.context_per_request = caps.context_length
+
+    if backend_type == "rustingstrata":
+        section = extra.get("rustingstrata")
+        section = section if isinstance(section, dict) else {}
+        caps.completion = False
+        caps.chat = caps.tools = caps.reasoning = caps.streaming = True
+        caps.vision = bool(section.get("mmproj_path") or section.get("mmproj_model_id"))
+        try:
+            caps.parallel_slots = max(1, int(section.get("parallel_slots") or 1))
         except (TypeError, ValueError):
             caps.parallel_slots = 1
         caps.context_per_request = caps.context_length

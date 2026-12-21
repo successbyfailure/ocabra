@@ -1476,6 +1476,144 @@ _STRATA_FIELDS: list[Field] = [
 ]
 
 
+_RS = "rustingstrata"
+_RUSTINGSTRATA_FIELDS: list[Field] = [
+    _f(
+        _RS,
+        "model_path",
+        "string",
+        "GGUF",
+        "runtime",
+        nullable=False,
+        advanced=True,
+        help="Ruta absoluta al GGUF (el primer trozo si viene partido).",
+    ),
+    _f(
+        _RS,
+        "ctx_size",
+        "int",
+        "Contexto",
+        "context",
+        default=32_768,
+        min=256,
+        unit="tokens",
+        widget="context",
+        memory=True,
+    ),
+    _f(
+        _RS,
+        "parallel_slots",
+        "int",
+        "Peticiones simultáneas",
+        "context",
+        default=1,
+        min=1,
+        max=64,
+        memory=True,
+        help="Con más de 1 el motor apaga el MTP.",
+    ),
+    _f(
+        _RS,
+        "kv_cache_type",
+        "enum",
+        "Caché KV",
+        "context",
+        default="q8",
+        memory=True,
+        options=(
+            ("f16", "f16"),
+            ("q8", "q8"),
+            ("q5", "q5"),
+            ("q4", "q4"),
+            ("turbo4", "turbo4"),
+            ("turbo3", "turbo3"),
+        ),
+    ),
+    _f(
+        _RS,
+        "vram_budget_mb",
+        "int",
+        "VRAM que puede usar",
+        "gpus",
+        min=512,
+        unit="MB",
+        memory=True,
+        help="El motor llena la VRAM libre con expertos menos un margen: "
+        "oCabra calcula ese margen para que no pase de aquí. Vacío = toda la libre.",
+    ),
+    _f(
+        _RS,
+        "vram_margin_mb",
+        "int",
+        "Margen de VRAM fijo",
+        "gpus",
+        min=256,
+        unit="MB",
+        advanced=True,
+        help="Si se pone, gana al presupuesto.",
+    ),
+    _f(
+        _RS,
+        "gpu_backend",
+        "enum",
+        "Motor de GPU",
+        "gpus",
+        default="auto",
+        options=(
+            ("auto", "Automático (CUDA en NVIDIA, Vulkan en AMD)"),
+            ("cuda", "CUDA"),
+            ("vulkan", "Vulkan"),
+            ("hip", "HIP (experimental)"),
+        ),
+    ),
+    _f(
+        _RS,
+        "mtp",
+        "int",
+        "MTP (tokens por borrador)",
+        "acceleration",
+        min=1,
+        max=8,
+        help="Solo con el MTP embebido en el GGUF y 1 petición simultánea.",
+    ),
+    _f(_RS, "mtp_model_path", "string", "Fichero MTP aparte", "acceleration", advanced=True),
+    _f(_RS, "mmproj_path", "string", "Proyector de visión (mmproj)", "runtime", advanced=True),
+    _f(_RS, "ple_path", "string", "Tabla PLE aparte", "runtime", advanced=True),
+    _f(
+        _RS,
+        "chunk",
+        "string",
+        "Trozo de prefill",
+        "runtime",
+        advanced=True,
+        help="Número o «dynamic».",
+    ),
+    _f(_RS, "threads", "int", "Hilos de CPU", "runtime", min=1, advanced=True),
+    _f(
+        _RS,
+        "cache_ram_mb",
+        "int",
+        "Caché de expertos en RAM",
+        "runtime",
+        min=0,
+        unit="MB",
+        advanced=True,
+    ),
+    _f(_RS, "reasoning_effort", "string", "Razonamiento por defecto", "runtime", advanced=True),
+    _f(
+        _RS,
+        "startup_timeout_s",
+        "int",
+        "Tiempo máximo de arranque",
+        "runtime",
+        default=600,
+        min=5,
+        unit="s",
+        reload=False,
+    ),
+]
+
+
 _LLM_BACKENDS = {
     "llama_cpp",
     "llamacpp_mks",
@@ -1485,6 +1623,7 @@ _LLM_BACKENDS = {
     "sglang",
     "tensorrt_llm",
     "strata",
+    "rustingstrata",
 }
 
 _BACKEND_FIELDS: dict[str, list[Field]] = {
@@ -1501,6 +1640,7 @@ _BACKEND_FIELDS: dict[str, list[Field]] = {
     "piper": _PIPER_FIELDS,
     "diffusers": _DIFFUSERS_FIELDS,
     "strata": _STRATA_FIELDS,
+    "rustingstrata": _RUSTINGSTRATA_FIELDS,
 }
 
 # Keys of extra_config that the system writes and the editor must not offer.

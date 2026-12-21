@@ -19,6 +19,7 @@ const FAMILY: Record<string, LucideIcon> = {
   bitnet: Layers,
   sglang: Cpu,
   strata: Layers,
+  rustingstrata: Layers,
   whisper: AudioLines,
   whisper_cpp: AudioLines,
   whispercpp: AudioLines,

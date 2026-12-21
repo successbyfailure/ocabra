@@ -62,7 +62,6 @@ def _find_tokenizer_for_engine(engine_name: str, models_root) -> str | None:
     return str(best) if best else None
 
 
-
 def ensure_login_name() -> None:
     """Give the process (and every worker it spawns) a login name.
 
@@ -78,6 +77,7 @@ def ensure_login_name() -> None:
     name = os.environ.get("LOGNAME") or os.environ.get("USER") or "ocabra"
     os.environ.setdefault("LOGNAME", name)
     os.environ.setdefault("USER", name)
+
 
 async def _scan_and_register_trtllm_engines(model_manager) -> None:
     """Discover compiled TRT-LLM engines on disk and register any not yet in the model manager."""
@@ -331,6 +331,7 @@ async def _startup(app: FastAPI, teardown: _Teardown) -> None:
     from ocabra.backends.mageflow_backend import MageFlowBackend
     from ocabra.backends.ollama_backend import OllamaBackend
     from ocabra.backends.piper_backend import PiperBackend
+    from ocabra.backends.rustingstrata_backend import RustingStrataBackend
     from ocabra.backends.sglang_backend import SGLangBackend
     from ocabra.backends.strata_backend import StrataBackend
     from ocabra.backends.tensorrt_llm_backend import TensorRTLLMBackend
@@ -356,6 +357,7 @@ async def _startup(app: FastAPI, teardown: _Teardown) -> None:
     worker_pool.register_backend("ollama", OllamaBackend())
     worker_pool.register_backend("sglang", SGLangBackend())
     worker_pool.register_backend("strata", StrataBackend())
+    worker_pool.register_backend("rustingstrata", RustingStrataBackend(gpu_manager=gpu_manager))
     worker_pool.register_backend("whisper", WhisperBackend())
     worker_pool.register_backend("whisper_cpp", WhisperCppBackend())
     worker_pool.register_backend("vibeasr", VibeAsrBackend())

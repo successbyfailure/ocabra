@@ -311,7 +311,7 @@ def artifact_from_legacy_extra(
 
     if backend_type == "ollama":
         return {"kind": "ollama_tag", "source": "ollama", "ref": backend_model_id}
-    gguf = backend_type in LLAMA_CPP_FAMILY or backend_type == "bitnet"
+    gguf = backend_type in LLAMA_CPP_FAMILY or backend_type in {"bitnet", "rustingstrata"}
     art: dict[str, Any] = {
         "kind": "gguf" if gguf else KIND_BY_BACKEND.get(backend_type, "unknown"),
         "source": "local",

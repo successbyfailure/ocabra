@@ -272,7 +272,7 @@ def _resolve_requested_context_length(state, extra_config: dict[str, Any]) -> in
             value = extra_config.get(candidate)
             if isinstance(value, int) and value > 0:
                 return value
-    for section in ("vllm", "sglang", "strata", "llama_cpp", "bitnet", "tensorrt_llm"):
+    for section in ("vllm", "sglang", "strata", "rustingstrata", "llama_cpp", "bitnet", "tensorrt_llm"):
         nested = extra_config.get(section)
         if isinstance(nested, dict):
             for key in ("context_length", "max_model_len", "ctx_size"):

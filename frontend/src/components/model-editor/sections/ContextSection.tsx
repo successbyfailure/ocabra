@@ -103,7 +103,7 @@ export function ContextSection(props: SectionProps) {
 }
 
 function contextKeys(backend: string): string[] {
-  return ["vllm.max_model_len", "sglang.context_length", "tensorrt_llm.context_length", "ollama.num_ctx", "strata.native_context_length"].filter((k) =>
+  return ["vllm.max_model_len", "sglang.context_length", "tensorrt_llm.context_length", "ollama.num_ctx", "strata.native_context_length", "rustingstrata.ctx_size"].filter((k) =>
     k.startsWith(backend === "llamacpp_mks" ? "llama_cpp" : backend),
   )
 }

@@ -787,6 +787,7 @@ class ProfileRegistry:
         "llamacpp_mks": "llm",
         "sglang": "llm",
         "strata": "llm",
+        "rustingstrata": "llm",
         "tensorrt_llm": "llm",
         "bitnet": "llm",
         "ollama": "llm",
