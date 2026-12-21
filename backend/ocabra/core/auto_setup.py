@@ -600,10 +600,18 @@ async def _largest_cache(
 
 def _mapped_fits(project: _Projector, host_mb: int) -> bool:
     """Whether weights mapped from the file (mmap, not pinned) fit in RAM
-    without counting the ZFS ARC, which does not give way to them."""
+    without counting the ZFS ARC, which does not give way to them.
+
+    Measured as what stays resident (``project.ram_need``): row-lookup
+    tables mapped from the file are paged in a few KB per token. Counting
+    them raw, Qwen4-35B-A3B GSQ-RCO's 21.8 GB n-gram table
+    (``per_layer_token_embd``) made a 24 GB node «not fit» every split with
+    experts in RAM: the plan said «No cabe ni repartido entre GPU y RAM»
+    and fell back to 38 of 40 expert layers in RAM (tester, 2026-12-21).
+    """
     if not project.offload_limit_mb or not host_mb:
         return True
-    return host_mb <= project.offload_limit_mb - project.arc_mb
+    return int(project.ram_need(host_mb)) <= project.offload_limit_mb - project.arc_mb
 
 
 async def _fit_on(

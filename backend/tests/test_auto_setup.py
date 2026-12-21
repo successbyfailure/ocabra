@@ -647,3 +647,33 @@ def test_moe_en_ram_usa_la_mayor_cache_que_deja_el_contexto():
         au.moe_in_ram(_Project(), [0], {}, budgets, 262144, au.TARGET_CONTEXT, 41)
     )
     assert placement["moe_cache_mib"] == 6400 and ctx >= au.TARGET_CONTEXT
+
+
+def test_moe_en_ram_no_cuenta_las_tablas_de_consulta_mapeadas_como_ram():
+    """Qwen4-35B-A3B GSQ-RCO (tester, 21/12): su tabla n-gram de 21,8 GB
+    (per_layer_token_embd) se lee del fichero unos KB por token. Contada
+    entera, un nodo de 24 GB (20,6 GB de límite) «no cabía» con los expertos
+    en RAM y el plan caía a 38 de 40 capas de expertos en la CPU."""
+    import asyncio
+
+    lookup_mb = 21746
+
+    class _Project:
+        expert_mb_by_layer = (350.0,) * 40
+        offload_limit_mb = 20600
+        arc_mb = 0
+        ram_need = staticmethod(lambda host_mb: max(0, host_mb - lookup_mb))
+
+        async def __call__(self, gpus, over):
+            cache = int(over.get("moe_cache_mib") or 0)
+            vram = 2000 + cache + 2 * int(over["ctx_size"]) // 1024
+            return {"vram_by_gpu": {0: vram}, "host_mb": 14000 + lookup_mb}
+
+    result = asyncio.get_event_loop().run_until_complete(
+        au.moe_in_ram(_Project(), [0], {}, {0: 7600}, 262144, au.TARGET_CONTEXT, 40)
+    )
+    assert result is not None
+    ctx, placement, _ = result
+    assert placement["n_cpu_moe"] == 40 and placement.get("moe_cache_mib")
+    # Fijada en RAM (sin mmap) leería la tabla entera: se queda mapeada.
+    assert placement.get("mmap") is not False
