@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.216.2 — 2026-12-21
+
+- **Los MoE con tablas de consulta grandes ya se configuran solos en nodos
+  con poca RAM.** Modelos que traen una tabla que se lee del disco por
+  partes (la tabla n-gram de 21,8 GB de Qwen4-35B-A3B GSQ-RCO, las
+  incrustaciones por capa) se contaban enteros como RAM: en un nodo de
+  24 GB la configuración automática decía «No cabe ni repartido entre GPU y
+  RAM» o dejaba casi todos los expertos en la CPU sin la caché de expertos
+  en la GPU. Ahora esa tabla no cuenta y el reparto con caché vuelve a
+  estar disponible.
+
 ## 0.216.1 — 2026-12-21
 
 - **Los nodos con GPU AMD cargan de verdad los modelos de llama.cpp en la
