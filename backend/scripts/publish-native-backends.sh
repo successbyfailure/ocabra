@@ -32,7 +32,7 @@ build() {  # backend repo ref script bins cuda [flavor]
 }
 
 MKS_REPO=https://github.com/makespacemadrid/llama.cpp-mks
-MKS_REF="${LLAMACPP_MKS_REF:-7ccc9a612f55fbbeeac38284d5d8f3cd1ba4dd75}"
+MKS_REF="${LLAMACPP_MKS_REF:-e1cc7c594b96da1d893fb1bca8f3c290e75866a0}"
 LLAMA_REPO=https://github.com/ggml-org/llama.cpp
 LLAMA_REF="${LLAMA_CPP_REF:-e339c7d31d5c8eeba9d874277289071a4600c6f3}"
 ROCM_IMAGE="${ROCM_IMAGE:-rocm/dev-ubuntu-22.04:7.2.4-complete}"
