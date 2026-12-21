@@ -26,7 +26,8 @@ class _Gpus:
     def __init__(self, vendor: str | None, free: int | None) -> None:
         self._vendor, self._free = vendor, free
 
-    def vendor(self) -> str | None:
+    @property
+    def vendor(self) -> str | None:  # a property on GPUManager, not a method
         return self._vendor
 
     def live_free_vram_mb(self, idx: int) -> int | None:

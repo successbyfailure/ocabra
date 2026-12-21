@@ -154,7 +154,7 @@ class RustingStrataBackend(BackendInterface):
         wanted = str(options.get("gpu_backend") or "auto").lower()
         if wanted in {"cuda", "vulkan", "hip"}:
             return wanted
-        vendor = self._gpu_manager.vendor() if self._gpu_manager is not None else None
+        vendor = getattr(self._gpu_manager, "vendor", None)
         return "vulkan" if vendor == "amd" else "cuda"
 
     def _margin_mb(self, options: dict[str, Any], gpu: int) -> tuple[int, int | None]:
