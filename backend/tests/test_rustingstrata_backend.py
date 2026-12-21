@@ -196,3 +196,27 @@ def test_cold_capabilities_are_a_chat_model() -> None:
     assert caps.chat and caps.tools and caps.reasoning and caps.vision
     assert not caps.completion
     assert caps.context_length == 65536
+
+
+def test_the_report_is_read_across_lines_and_without_an_expert_line(tmp_path) -> None:
+    from ocabra.backends.rustingstrata_backend import _Worker
+
+    log = tmp_path / "w.log"
+    log.write_text(
+        "old: GPU memory: 9999 MB for weights and state; experts on the GPU in 9 MB\n"
+        "GPU memory: 2900 MB for weights and state (KV 340 MB)\n"
+        "plus 300 of 10240 experts on the GPU in 500 MB\n"
+    )
+    worker = _Worker(
+        process=None,
+        port=1,
+        log_file=None,
+        log_path=log,
+        api_key="k",
+        alias="m",
+        options={"model_path": "/m.gguf", "_expert_mb": 700},
+    )
+    backend = RustingStrataBackend()
+    assert backend._learn_from_report(worker, tmp_path) == 2900 + 500 + 256
+    log.write_text("GPU memory: 2900 MB for weights and state\n")
+    assert backend._learn_from_report(worker, tmp_path) == 2900 + 700 + 256

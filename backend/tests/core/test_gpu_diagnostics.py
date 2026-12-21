@@ -153,3 +153,12 @@ def test_rocm_build_needs_dev_kfd() -> None:
     assert gpu_diagnostics.problems(_report(host=fine, llamaBuilds=[_rocm_build()])) == []
     blind = gpu_diagnostics.problems(_report(host=fine, llamaBuilds=[_rocm_build([])]))
     assert any("(ROCm) no ve ninguna GPU" in p and "Vulkan" in p for p in blind)
+
+
+def test_rustingstrata_worker_logs_are_listed_too(tmp_path) -> None:
+    """Remote diagnosis of a peer's RustingStrata load (Mapache, 2026-12-21)."""
+    (tmp_path / "rustingstrata-worker-qwen.log").write_text("GPU memory: 1 MB")
+    (tmp_path / "other.log").write_text("no")
+    names = [item["name"] for item in gpu_diagnostics.worker_logs(tmp_path)]
+    assert names == ["rustingstrata-worker-qwen.log"]
+    assert gpu_diagnostics.read_worker_log("rustingstrata-worker-qwen.log", 100, tmp_path)

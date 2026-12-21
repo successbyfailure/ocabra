@@ -57,9 +57,9 @@ _CONTEXT_MB = 256
 _FIRST_LOAD_CACHE_MB = 1600
 #: Smallest expert pool asked for: the engine treats an unset budget as "all free VRAM".
 _MIN_EXPERT_MB = 64
-_GPU_REPORT = re.compile(
-    r"GPU memory: (?P<fixed>\d+) MB for weights and state.*?experts on the GPU in (?P<experts>\d+) MB"
-)
+# The two halves of the load report, read apart: they need not share a line.
+_GPU_FIXED = re.compile(r"GPU memory: (?P<mb>\d+) MB for weights and state")
+_GPU_EXPERTS = re.compile(r"experts on the GPU in (?P<mb>\d+) MB")
 #: VRAM declared before the first load when the model sets no budget.
 _FALLBACK_ESTIMATE_MB = 6144
 _KV_TYPES = {
@@ -383,7 +383,7 @@ class RustingStrataBackend(BackendInterface):
             log_path=log_path,
             api_key=key,
             alias=self._alias(model_id),
-            options={**options, "_runtime": runtime},
+            options={**options, "_runtime": runtime, "_expert_mb": expert_mb},
             command=[c if c != key else "***" for c in cmd],
         )
         self._processes[model_id] = worker
@@ -420,12 +420,18 @@ class RustingStrataBackend(BackendInterface):
         """VRAM the engine says it took (its load report plus the driver
         context), and the fixed part saved so the next load sizes the experts
         exactly. None when the log has no report (an engine that changed it)."""
-        reports = list(_GPU_REPORT.finditer(self._log_tail(worker, 200_000)))
-        match = reports[-1] if reports else None  # the log is appended across loads
-        if match is None:
+        tail = self._log_tail(worker, 200_000)
+        # The log is appended across loads: the last report is this one.
+        fixed_hits = list(_GPU_FIXED.finditer(tail))
+        if not fixed_hits:
             logger.warning("rustingstrata_no_gpu_report", model=worker.alias)
             return None
-        fixed, experts = int(match["fixed"]), int(match["experts"])
+        fixed = int(fixed_hits[-1]["mb"])
+        expert_hits = list(_GPU_EXPERTS.finditer(tail, fixed_hits[-1].end()))
+        if expert_hits:
+            experts = int(expert_hits[-1]["mb"])
+        else:  # no expert line: the pool it was given, if any
+            experts = _int_or_none(worker.options.get("_expert_mb")) or 0
         path = state_dir / "fixed-mb.json"
         learnt = _read_json(path)
         key = self._fixed_key(worker.options)

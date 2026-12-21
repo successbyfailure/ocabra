@@ -16,6 +16,15 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.217.2 — 2026-12-21
+
+- **`rustingstrata` declara la VRAM que usa de verdad en más modelos.** Si el
+  motor partía su informe de memoria en varias líneas, oCabra declaraba el
+  presupuesto entero en vez de lo que ocupaba (4400 MB frente a 3586 reales en
+  una GTX 1660), y esa tarjeta parecía más llena de lo que estaba.
+- Los logs de los workers de RustingStrata se ven en
+  `GET /ocabra/diagnostics/worker-logs`, como los de llama.cpp.
+
 ## 0.217.1 — 2026-12-21
 
 - **Los modelos de `rustingstrata` ya no fallan al cargar de vez en cuando.**

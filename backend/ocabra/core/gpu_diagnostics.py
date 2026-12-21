@@ -33,7 +33,8 @@ from ocabra.core import amd_gpu, llama_fit
 _LLAMA_BACKENDS = ("llamacpp_mks", "llama_cpp")
 _LIST_DEVICES_TIMEOUT_S = 30.0
 WORKER_LOG_DIR = Path("/tmp")
-_WORKER_LOG_RE = re.compile(r"^llama-cpp-worker-[A-Za-z0-9._-]+\.log$")
+# llama.cpp and RustingStrata workers (both log to /tmp; neither logs prompt text).
+_WORKER_LOG_RE = re.compile(r"^(?:llama-cpp|rustingstrata)-worker-[A-Za-z0-9._-]+\.log$")
 _DEVICE_LINE_RE = re.compile(r"^\s*(?P<name>(?:CUDA|Vulkan|ROCm|Metal|SYCL)\d+):\s*(?P<desc>.+)$")
 
 
@@ -242,7 +243,7 @@ async def collect(gpu_manager: Any, backends_dir: str | os.PathLike[str]) -> dic
 
 
 def worker_logs(log_dir: Path = WORKER_LOG_DIR) -> list[dict[str, Any]]:
-    """llama.cpp worker logs on this node, newest first."""
+    """llama.cpp and RustingStrata worker logs on this node, newest first."""
     out = []
     try:
         entries = list(log_dir.iterdir())
