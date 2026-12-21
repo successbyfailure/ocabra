@@ -108,7 +108,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 #: Versión de este fichero (la copia de cada proyecto se actualiza si es menor).
-VERSION = 13
+VERSION = 14
 
 DIRECTORIO = os.path.join("docs", "tareas")
 ARCHIVO = "archivo"
@@ -809,15 +809,20 @@ def escribir(linea: Linea) -> str:
 # Buscar
 # --------------------------------------------------------------------------
 
-def buscar(linea: Linea, consulta: str, *, que: str = "tarea") -> List[Union[Tarea, Plan]]:
-    """Por número (`#6` o `6`) o por un trozo del título. `que`: `tarea`,
-    `plan` o `todo`."""
-    candidatos: List[Union[Tarea, Plan]] = {
-        "tarea": linea.todas(), "plan": list(linea.planes), "todo": linea.numerados()}[que]
-    consulta = (consulta or "").strip()
-    m = re.match(r"^#?(\d+)$", consulta)
+_CON_LINEA = re.compile(r"^\s*([a-z0-9][a-z0-9_-]*)\s*#\s*(\d+)\s*$", re.I)
+_NUMERO_Y_TITULO = re.compile(r"^#(\d+)\s*[:.)—-]?\s+(.+)$", re.S)
+
+
+def linea_de_la_consulta(consulta: str) -> Tuple[Optional[str], str]:
+    """`ui#3` → («ui», «#3»); cualquier otra cosa → (None, la consulta). Así
+    se nombra una tarea en todas partes (`line#n`, GOVERNANCE)."""
+    m = _CON_LINEA.match(consulta or "")
     if m:
-        return [x for x in candidatos if x.n == int(m.group(1))]
+        return m.group(1).lower(), f"#{m.group(2)}"
+    return None, consulta
+
+
+def _por_titulo(candidatos, consulta: str) -> list:
     q = plano(consulta)
     if not q:
         return []
@@ -825,15 +830,45 @@ def buscar(linea: Linea, consulta: str, *, que: str = "tarea") -> List[Union[Tar
     return exactas or [x for x in candidatos if q in plano(x.titulo)]
 
 
+def buscar(linea: Linea, consulta: str, *, que: str = "tarea") -> List[Union[Tarea, Plan]]:
+    """Por número (`#6`, `6` o `<línea>#6`), por el título (entero o un trozo
+    que sólo esté en uno) o por los dos (`#6 Título`, como lo enseña
+    todo_list). `que`: `tarea`, `plan` o `todo`."""
+    candidatos: List[Union[Tarea, Plan]] = {
+        "tarea": linea.todas(), "plan": list(linea.planes), "todo": linea.numerados()}[que]
+    pedida, consulta = linea_de_la_consulta((consulta or "").strip())
+    if pedida and pedida != linea.slug:
+        return []
+    consulta = consulta.strip()
+    m = re.match(r"^#?(\d+)$", consulta)
+    if m:
+        return [x for x in candidatos if x.n == int(m.group(1))]
+    m = _NUMERO_Y_TITULO.match(consulta)
+    if m:
+        n, titulo = int(m.group(1)), m.group(2)
+        los_dos = [x for x in _por_titulo(candidatos, titulo) if x.n == n]
+        if los_dos:
+            return los_dos
+        consulta = titulo
+    return _por_titulo(candidatos, consulta)
+
+
 def _uno(linea: Linea, consulta: str, que: str):
+    pedida, _ = linea_de_la_consulta((consulta or "").strip())
+    if pedida and pedida != linea.slug:
+        raise ErrorDeTareas(f"«{consulta.strip()}» es de la línea {pedida}, no de {linea.slug}: "
+                            f"nombra la línea {pedida} o quita «{pedida}» de la tarea")
     encontrados = buscar(linea, consulta, que=que)
     if len(encontrados) == 1:
         return encontrados[0]
     if not encontrados:
         if que == "tarea" and buscar(linea, consulta, que="plan"):
-            raise ErrorDeTareas(f"«{consulta}» es un plan de {linea.slug}, no una tarea")
+            raise ErrorDeTareas(f"«{consulta}» es un plan de {linea.slug}, no una tarea: un plan está "
+                                "hecho cuando lo están sus tareas; ciérralas una a una o descarta el plan "
+                                "con una nota")
         if que == "plan" and buscar(linea, consulta, que="tarea"):
-            raise ErrorDeTareas(f"«{consulta}» es una tarea de {linea.slug}, no un plan")
+            raise ErrorDeTareas(f"«{consulta}» es una tarea de {linea.slug}, no un plan: nombra el "
+                                "número de un plan (los de la línea salen en su lista)")
         nombre = {"tarea": "ninguna tarea", "plan": "ningún plan", "todo": "nada"}[que]
         raise ErrorDeTareas(f"{nombre} de {linea.slug} coincide con «{consulta}»")
     lista = "; ".join(f"#{x.n} {x.titulo}" for x in encontrados[:8])
@@ -1272,7 +1307,9 @@ def terminar(linea: Linea, consulta: str, *, commits: Optional[List[str]] = None
     cerrándolo directamente)."""
     t = una(linea, consulta)
     if t.estado == "borrador":
-        raise ErrorDeTareas(f"#{t.n} es un borrador: lo aprueba el usuario antes de darlo por hecho")
+        raise ErrorDeTareas(f"#{t.n} es un borrador: lo aprueba el usuario antes de darlo por hecho "
+                            f"(«tareas aprueba {linea.slug} {t.n}» si te lo ha dicho; en Fulcrum, "
+                            "todo_update status=pendiente se lo pregunta)")
     consulta = str(t.n)
     partes = [hoy()]
     if commits:
@@ -1325,7 +1362,9 @@ def proponer_cierre(linea: Linea, consulta: str, propuesta: str) -> Tarea:
     if t.del_usuario():
         raise ErrorDeTareas(f"#{t.n} es del usuario ({t.tipo}): sólo la contesta él")
     if t.estado == "borrador":
-        raise ErrorDeTareas(f"#{t.n} es un borrador: lo aprueba el usuario antes de darlo por hecho")
+        raise ErrorDeTareas(f"#{t.n} es un borrador: lo aprueba el usuario antes de darlo por hecho "
+                            f"(«tareas aprueba {linea.slug} {t.n}» si te lo ha dicho; en Fulcrum, "
+                            "todo_update status=pendiente se lo pregunta)")
     if t.cerrada():
         raise ErrorDeTareas(f"#{t.n} ya está {t.estado}")
     t.propuesta = propuesta
@@ -1698,6 +1737,7 @@ TOPE_DE_DETALLE = 20_000
 _REF_G = re.compile(r"^G-\d+$", re.I)
 _REF_ADR = re.compile(r"^ADR-(\d{4})$", re.I)
 _TITULAR = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+_REF_LINEA = re.compile(r"^(?P<ruta>\S+?):(?P<desde>[1-9]\d*)(?:-(?P<hasta>\d+))?$")
 
 
 def carpeta_de_detalle(slug: str) -> str:
@@ -1725,6 +1765,9 @@ class Referencia:
     ruta: Optional[str] = None
     seccion: Optional[str] = None
     adr: Optional[str] = None  # número; su fichero se busca en DECISIONES
+    #: `ruta:42` o `ruta:42-60`: líneas en vez de sección (desde 1).
+    linea: Optional[int] = None
+    linea_fin: Optional[int] = None
 
 
 def partir_ref(ref: Optional[str]) -> Optional[Referencia]:
@@ -1738,9 +1781,15 @@ def partir_ref(ref: Optional[str]) -> Optional[Referencia]:
         return Referencia(r, adr=m.group(1))
     ruta, _, seccion = r.partition("#")
     ruta = ruta.strip()
+    linea = _REF_LINEA.match(ruta) if not seccion.strip() else None
+    if linea:
+        ruta = linea.group("ruta")
     if " " not in ruta and ("/" in ruta or ruta.endswith(".md")):
+        desde = int(linea.group("desde")) if linea else None
+        hasta = int(linea.group("hasta")) if linea and linea.group("hasta") else None
         return Referencia(r, ruta=ruta[2:] if ruta.startswith("./") else ruta,
-                          seccion=seccion.strip() or None)
+                          seccion=seccion.strip() or None, linea=desde,
+                          linea_fin=hasta if hasta and desde and hasta >= desde else None)
     return Referencia(r)
 
 
@@ -1756,9 +1805,18 @@ def extraer_seccion(texto: str, seccion: str) -> Optional[str]:
     """La sección cuyo titular empieza por `seccion` (sin acentos ni
     mayúsculas, o como el ancla de GitHub), hasta el siguiente titular de su
     nivel o mayor. Lo de dentro de bloques de código no cuenta como titular."""
+    s = seccion_con_lineas(texto, seccion)
+    return s[0] if s else None
+
+
+def seccion_con_lineas(texto: str, seccion: str) -> Optional[Tuple[str, int, int]]:
+    """Lo de `extraer_seccion` y dónde está: su texto y sus líneas primera y
+    última (desde 1, sin las vacías del final). Lo usa la ventana de la tarea
+    para abrir el editor en la sección y resaltarla (ui#74)."""
     q, q_slug = plano(seccion).lstrip("#").strip(), slug_de(seccion)
     filas = texto.splitlines()
     en_codigo, inicio, nivel = False, None, 0
+    fin = len(filas)
     for i, fila in enumerate(filas):
         if fila.lstrip().startswith("```"):
             en_codigo = not en_codigo
@@ -1767,22 +1825,32 @@ def extraer_seccion(texto: str, seccion: str) -> Optional[str]:
         if not m:
             continue
         if inicio is not None and len(m.group(1)) <= nivel:
-            return "\n".join(filas[inicio:i]).rstrip()
+            fin = i
+            break
         if inicio is None:
             t = plano(m.group(2))
             if _empieza(t, q) or (q_slug and slug_de(m.group(2)) == q_slug):
                 inicio, nivel = i, len(m.group(1))
     if inicio is not None:
-        return "\n".join(filas[inicio:]).rstrip()
+        return _con_lineas(filas, inicio, fin)
     return _filas_de_tabla(filas, q)
 
 
-def _filas_de_tabla(filas: List[str], q: str) -> Optional[str]:
+def _con_lineas(filas: List[str], inicio: int, fin: int) -> Tuple[str, int, int]:
+    """`filas[inicio:fin]` sin las vacías del final, con sus líneas desde 1."""
+    while fin > inicio + 1 and not filas[fin - 1].strip():
+        fin -= 1
+    return "\n".join(filas[inicio:fin]).rstrip(), inicio + 1, fin
+
+
+def _filas_de_tabla(filas: List[str], q: str) -> Optional[Tuple[str, int, int]]:
     """Si ningún titular coincide: las filas de tabla cuya primera celda
     empieza por lo buscado (un hallazgo `S-13` de un informe), cada una con la
-    cabecera de su tabla. Una celda `S-11, S-15` vale para `S-11`."""
+    cabecera de su tabla. Una celda `S-11, S-15` vale para `S-11`. Las líneas:
+    de la primera fila que coincide a la última."""
     salida: List[str] = []
     cabecera: List[str] = []
+    donde: List[int] = []
     for i, fila in enumerate(filas):
         if not fila.lstrip().startswith("|"):
             cabecera = []
@@ -1799,7 +1867,39 @@ def _filas_de_tabla(filas: List[str], q: str) -> Optional[str]:
                     salida.append("")
                 salida.extend(cabecera)
             salida.append(fila)
-    return "\n".join(salida) if salida else None
+            donde.append(i + 1)
+    return ("\n".join(salida), donde[0], donde[-1]) if salida else None
+
+
+def lineas_de_entrada(texto: str, n: int) -> Optional[Tuple[int, int]]:
+    """Dónde está `#n` en el fichero de su línea (desde 1): una tarea, su
+    `- [ ] #n …` con sus subelementos (lo sangrado debajo); un plan, su
+    titular `## #n …` hasta el siguiente de su nivel o mayor. None si no está.
+    Lo usa la ventana de la tarea para abrir el fichero en ella (ui#74)."""
+    filas = texto.splitlines()
+    numero = re.compile(rf"^#{n}(?!\d)")
+    en_codigo = False
+    for i, fila in enumerate(filas):
+        if fila.lstrip().startswith("```"):
+            en_codigo = not en_codigo
+            continue
+        if en_codigo:
+            continue
+        m = _TAREA.match(fila)
+        if m and numero.match(m.group("resto")):
+            sangria = len(m.group("ind"))
+            fin = i + 1
+            while fin < len(filas) and (not filas[fin].strip()
+                                        or len(filas[fin]) - len(filas[fin].lstrip(" ")) > sangria):
+                fin += 1
+            return _con_lineas(filas, i, fin)[1:]
+        t = _TITULO.match(fila)
+        if t and numero.match(t.group("resto")):
+            nivel = len(t.group("nivel"))
+            fin = next((j for j in range(i + 1, len(filas))
+                        if (o := _TITULO.match(filas[j])) and len(o.group("nivel")) <= nivel), len(filas))
+            return _con_lineas(filas, i, fin)[1:]
+    return None
 
 
 def recortar(texto: str) -> Tuple[str, bool]:
@@ -1871,14 +1971,41 @@ def resolver_ref(ref: Optional[str], leer_: Leer, listar: Listar) -> Optional[Di
     texto = leer_(ruta)
     if texto is None:
         return {"ref": r.texto, "ruta": ruta, "error": f"{ruta} no existe"}
+    # `lineas`: dónde está lo que nombra (desde 1), para que la ventana abra
+    # el editor ahí y lo resalte (ui#74). Sin sección ni línea, no va.
+    lineas: Optional[Tuple[int, int]] = None
     if r.seccion:
-        sec = extraer_seccion(texto, r.seccion)
+        sec = seccion_con_lineas(texto, r.seccion)
         if sec is None:
             return {"ref": r.texto, "ruta": ruta, "error": f"{ruta} no tiene la sección «{r.seccion}»"}
-        texto = sec
+        texto, lineas = sec[0], (sec[1], sec[2])
+    elif r.linea:
+        sec = _desde_la_linea(texto, r.linea, r.linea_fin)
+        if sec is None:
+            return {"ref": r.texto, "ruta": ruta, "error": f"{ruta} no tiene la línea {r.linea}"}
+        texto, lineas = sec[0], (sec[1], sec[2])
     texto, recortado = recortar(texto)
     return {"ref": r.texto, "ruta": ruta, **({"seccion": r.seccion} if r.seccion else {}),
+            **({"lineas": {"desde": lineas[0], "hasta": lineas[1]}} if lineas else {}),
             "texto": texto, **({"recortado": True} if recortado else {})}
+
+
+def _desde_la_linea(texto: str, desde: int, hasta: Optional[int]) -> Optional[Tuple[str, int, int]]:
+    """Lo que nombra `ruta:desde[-hasta]`: esas líneas; si es una sola y es un
+    titular, su sección entera (como `ruta#titular`)."""
+    filas = texto.splitlines()
+    if desde > len(filas):
+        return None
+    if hasta is None:
+        m = _TITULAR.match(filas[desde - 1])
+        if m:
+            nivel = len(m.group(1))
+            fin = next((j for j in range(desde, len(filas))
+                        if (o := _TITULAR.match(filas[j])) and len(o.group(1)) <= nivel), len(filas))
+            return _con_lineas(filas, desde - 1, fin)
+        hasta = desde
+    hasta = min(hasta, len(filas))
+    return "\n".join(filas[desde - 1:hasta]), desde, hasta
 
 
 def mostrar(linea: Linea, consulta: str, leer_: Leer, listar: Listar,

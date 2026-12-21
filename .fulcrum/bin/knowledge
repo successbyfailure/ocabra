@@ -58,7 +58,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 #: Versión de este fichero (la copia de cada proyecto se actualiza si es menor).
-VERSION = 3
+VERSION = 4
 
 DIRECTORIO = os.path.join("docs", "knowledge")
 INDICE = "README.md"
@@ -646,13 +646,24 @@ enlaza. Este fichero lo genera `python3 .fulcrum/bin/knowledge mapa`.
 """
 
 
-def mapa(sueltos: List[str], *, con_reglas: bool = False) -> str:
-    """`docs/README.md`: el mapa, y los documentos sueltos que aún quedan
-    fuera de los sitios de arriba (lo que hay que ir colocando)."""
+#: Las carpetas de `docs/` que ya salen en la tabla del mapa.
+CARPETAS_DEL_MAPA = {"tareas", "knowledge", "DECISIONS", "contratos", "informes"}
+
+
+def mapa(sueltos: List[str], *, con_reglas: bool = False,
+         carpetas: Optional[List[Tuple[str, bool]]] = None) -> str:
+    """`docs/README.md`: el mapa, las demás carpetas de `docs/` (las del
+    proyecto: `diseno/`, `pruebas-cnc/`…; `(nombre, tiene README.md)`) y los
+    documentos sueltos que aún quedan fuera de los sitios de arriba (lo que
+    hay que ir colocando)."""
     texto = MAPA
     if con_reglas:
         texto += ("\nLas reglas de cómo se lleva esta documentación (estados, cuándo se "
                   "actualiza cada cosa): [GOVERNANCE.md](GOVERNANCE.md).\n")
+    if carpetas:
+        texto += ("\nOtras carpetas de docs/:\n\n"
+                  + "\n".join(f"- [{c}/]({c}/README.md)" if readme else f"- [{c}/]({c}/)"
+                              for c, readme in sorted(carpetas, key=lambda x: x[0].lower())) + "\n")
     if sueltos:
         texto += ("\nFuera de esos sitios (antiguos o por colocar):\n\n"
                   + "\n".join(f"- [{s}]({s})" for s in sorted(sueltos)) + "\n")
@@ -815,15 +826,23 @@ class Carpeta:
                     salida.append(ficha_de_adr(f, fh.read()))
         return salida
 
+    def texto_del_mapa(self) -> str:
+        """Lo que debe decir `docs/README.md` con lo que hay hoy en `docs/`."""
+        docs = self.docs()
+        hay = os.listdir(docs) if os.path.isdir(docs) else []
+        sueltos = [f for f in hay if f.endswith(".md") and f not in _NO_SUELTOS]
+        carpetas = [(f, os.path.isfile(os.path.join(docs, f, "README.md"))) for f in hay
+                    if os.path.isdir(os.path.join(docs, f)) and not f.startswith(".")
+                    and f not in CARPETAS_DEL_MAPA]
+        reglas = os.path.exists(os.path.join(docs, "GOVERNANCE.md"))
+        return mapa(sueltos, con_reglas=reglas, carpetas=carpetas)
+
     def generar_mapa(self) -> List[str]:
         """Regenera `docs/README.md` y, si hay ADR, `docs/DECISIONS/README.md`.
         Devuelve los ficheros que cambió."""
         docs = self.docs()
-        sueltos = [f for f in os.listdir(docs) if f.endswith(".md") and f not in _NO_SUELTOS] \
-            if os.path.isdir(docs) else []
         cambiados = []
-        reglas = os.path.exists(os.path.join(docs, "GOVERNANCE.md"))
-        pares = [(os.path.join(docs, "README.md"), mapa(sueltos, con_reglas=reglas))]
+        pares = [(os.path.join(docs, "README.md"), self.texto_del_mapa())]
         if os.path.isdir(os.path.join(docs, "DECISIONS")):
             pares.append((os.path.join(docs, "DECISIONS", "README.md"), indice_de_decisiones(self.adrs())))
         for ruta, texto in pares:
