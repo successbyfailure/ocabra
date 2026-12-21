@@ -207,3 +207,77 @@ async def test_the_draft_is_counted_on_the_main_gpu(tmp_path, monkeypatch):
     out = await backend.project_memory("m", [0, 1], extra)
     assert "draft" in out["vram_breakdown_by_gpu"][1]
     assert "draft" not in out["vram_breakdown_by_gpu"][0]
+
+
+@pytest.mark.asyncio
+async def test_the_draft_goes_into_the_projection_when_the_tool_knows_it(tmp_path, monkeypatch):
+    """A llama-fit-params that takes --spec-type projects the draft context
+    with the main one, as llama-server fits them: nothing is added on top.
+    The calibrated table added 3.3 GB for 4 slots to Qwen4-35B-A3B, whose
+    draft took ~0.5 GB, and cost a tester's 8 GB card its expert cache."""
+    from types import SimpleNamespace
+
+    from ocabra.backends.llama_cpp_backend import LlamaCppBackend
+    from ocabra.core import llama_fit
+
+    modelo = tmp_path / "m.gguf"
+    modelo.write_bytes(b"GGUF" * 16)
+    backend = LlamaCppBackend()
+    monkeypatch.setattr(backend, "_resolve_model_file", lambda *a: modelo)
+    monkeypatch.setattr(backend, "_get_binary_path", lambda *a: "/bin/llama-server")
+    monkeypatch.setattr(llama_fit, "projects_speculative", AsyncMock(return_value=True))
+    project = AsyncMock(return_value=SimpleNamespace(gpus={0: {"weights": 6000}}, host={}, host_mb=0))
+    monkeypatch.setattr(llama_fit, "project", project)
+    extra = {
+        "llama_cpp": {
+            "parallel_slots": 4,
+            "speculative": {"spec_type": "draft-mtp", "draft_n": 2},
+        }
+    }
+    out = await backend.project_memory("m", [0], extra)
+    args = project.call_args.args[3]
+    assert args[args.index("--spec-type") + 1] == "draft-mtp"
+    assert args[args.index("--spec-draft-n-max") + 1] == "2"
+    assert "draft" not in out["vram_breakdown_by_gpu"][0]
+
+
+@pytest.mark.asyncio
+async def test_only_builds_that_list_the_flags_project_the_draft(tmp_path):
+    """Older llama-fit-params reject --spec-type: those keep the estimate on top."""
+    from ocabra.core import llama_fit
+
+    for listed, expected in (("--spec-type TYPE", True), ("--fit-print [on|off]", False)):
+        d = tmp_path / str(expected)
+        d.mkdir()
+        (d / "llama-server").write_text("")
+        fit = d / "llama-fit-params"
+        fit.write_text(f"#!/bin/sh\necho '{listed}'\n")
+        fit.chmod(0o755)
+        assert await llama_fit.projects_speculative(d / "llama-server") is expected
+    assert await llama_fit.projects_speculative(tmp_path / "missing" / "llama-server") is False
+
+
+@pytest.mark.asyncio
+async def test_a_draft_the_tool_cannot_measure_falls_back_to_the_estimate(tmp_path, monkeypatch):
+    """gemma4's MTP «Assistant» needs the main context to be measured: the
+    tool exits with an error and the projection is redone without the draft,
+    with the estimate on top."""
+    from types import SimpleNamespace
+
+    from ocabra.backends.llama_cpp_backend import LlamaCppBackend
+    from ocabra.core import llama_fit
+
+    modelo = tmp_path / "m.gguf"
+    modelo.write_bytes(b"GGUF" * 16)
+    backend = LlamaCppBackend()
+    monkeypatch.setattr(backend, "_resolve_model_file", lambda *a: modelo)
+    monkeypatch.setattr(backend, "_get_binary_path", lambda *a: "/bin/llama-server")
+    monkeypatch.setattr(llama_fit, "projects_speculative", AsyncMock(return_value=True))
+    main_only = SimpleNamespace(gpus={0: {"weights": 6000}}, host={}, host_mb=0)
+    project = AsyncMock(side_effect=lambda *a, **k: None if "--spec-type" in a[3] else main_only)
+    monkeypatch.setattr(llama_fit, "project", project)
+    extra = {"llama_cpp": {"parallel_slots": 1, "speculative": {"spec_type": "draft-mtp"}}}
+    out = await backend.project_memory("m", [0], extra)
+    assert project.await_count == 2
+    assert "--spec-type" not in project.call_args.args[3]
+    assert out["vram_breakdown_by_gpu"][0]["draft"] > 0

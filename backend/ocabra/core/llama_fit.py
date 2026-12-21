@@ -64,6 +64,57 @@ _cache: dict[tuple, FitProjection | None] = {}
 _locks: dict[tuple, asyncio.Lock] = {}
 
 
+_spec_support: dict[tuple[str, int], bool] = {}
+
+
+async def projects_speculative(server_bin: str | os.PathLike[str] | None) -> bool:
+    """Whether this build's ``llama-fit-params`` takes the speculative flags
+    (``--spec-type``, ``--model-draft``…) and prints the draft context with
+    the main one, as llama-server fits them together.
+
+    Older builds reject those flags, so callers add a calibrated estimate of
+    the draft on top instead. That table was measured on qwen3.8:27b before
+    llama-fit-params existed and counted the main compute buffer again: on
+    Qwen4-35B-A3B with 4 slots it added 3.3 GB to a draft that took ~0.5 GB,
+    and the 8 GB RX 6650 XT of a tester lost its expert cache (2560 → 512
+    MiB) and half its micro-batch — prefill 440 → 90 t/s (2026-12-21).
+    """
+    binary = fit_params_binary(server_bin)
+    if binary is None:
+        return False
+    try:
+        mtime = binary.stat().st_mtime_ns  # noqa: ASYNC240 — solo metadatos
+    except OSError:
+        return False
+    key = (str(binary), mtime)
+    if key in _spec_support:
+        return _spec_support[key]
+    supported = False
+    try:
+        env = dict(os.environ)
+        env["LD_LIBRARY_PATH"] = str(binary.parent) + (
+            f":{env['LD_LIBRARY_PATH']}" if env.get("LD_LIBRARY_PATH") else ""
+        )
+        proc = await asyncio.create_subprocess_exec(
+            str(binary),
+            "--help",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=env,
+        )
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=_TIMEOUT_S)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            out = b""
+        supported = b"--spec-type" in out
+    except Exception as exc:  # noqa: BLE001 - a capability probe must never break a load
+        logger.info("llama_fit_help_failed", binary=str(binary), error=str(exc))
+    _spec_support[key] = supported
+    return supported
+
+
 def fit_params_binary(server_bin: str | os.PathLike[str] | None) -> Path | None:
     """``llama-fit-params`` next to ``llama-server``, or ``None`` if absent."""
     if not server_bin:

@@ -662,6 +662,7 @@ def test_moe_en_ram_no_cuenta_las_tablas_de_consulta_mapeadas_como_ram():
         expert_mb_by_layer = (350.0,) * 40
         offload_limit_mb = 20600
         arc_mb = 0
+        lazy_mb = 0
         ram_need = staticmethod(lambda host_mb: max(0, host_mb - lookup_mb))
 
         async def __call__(self, gpus, over):
@@ -675,5 +676,36 @@ def test_moe_en_ram_no_cuenta_las_tablas_de_consulta_mapeadas_como_ram():
     assert result is not None
     ctx, placement, _ = result
     assert placement["n_cpu_moe"] == 40 and placement.get("moe_cache_mib")
-    # Fijada en RAM (sin mmap) leería la tabla entera: se queda mapeada.
+    # Sin tablas que llama.cpp deje mapeadas (lazy_mb 0), fijar leería la tabla
+    # entera: se queda con mmap.
     assert placement.get("mmap") is not False
+
+
+def test_moe_en_ram_fija_los_expertos_aunque_la_tabla_ngram_no_quepa_en_ram():
+    """Con --load-mode none llama.cpp sigue leyendo bajo demanda la tabla
+    n-gram (21,8 GB, más de 4 GiB): fijar solo mete en RAM los ~14 GB de
+    expertos. Contándola, un nodo de 32 GB nunca fijaba Qwen4 (tester, 21/12)
+    y se quedaba con mmap, el modo lento (+55 % fijado en el hub)."""
+    import asyncio
+
+    lookup_mb = 21746
+
+    class _Project:
+        expert_mb_by_layer = (350.0,) * 40
+        offload_limit_mb = 20600
+        arc_mb = 0
+        lazy_mb = lookup_mb
+        ram_need = staticmethod(lambda host_mb: max(0, host_mb - lookup_mb))
+
+        async def __call__(self, gpus, over):
+            cache = int(over.get("moe_cache_mib") or 0)
+            vram = 2000 + cache + 2 * int(over["ctx_size"]) // 1024
+            return {"vram_by_gpu": {0: vram}, "host_mb": 14000 + lookup_mb}
+
+    result = asyncio.get_event_loop().run_until_complete(
+        au.moe_in_ram(_Project(), [0], {}, {0: 7600}, 262144, au.TARGET_CONTEXT, 40)
+    )
+    assert result is not None
+    _, placement, _ = result
+    assert placement["n_cpu_moe"] == 40
+    assert placement.get("mmap") is False

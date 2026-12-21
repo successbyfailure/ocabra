@@ -117,3 +117,18 @@ def test_the_reclaimable_zfs_arc_counts_as_available(tmp_path, monkeypatch):
 def test_no_zfs_no_change(tmp_path, monkeypatch):
     monkeypatch.setattr(host_memory, "_ARCSTATS", tmp_path / "missing")
     assert host_memory.zfs_arc_reclaimable_mb() == 0
+
+
+def test_only_per_layer_tables_over_4_gib_stay_mapped_when_pinned(tmp_path):
+    """llama.cpp reads per-layer embedding tables over 4 GiB on demand even
+    with --load-mode none (--lazy-mode auto): Qwen4-35B-A3B's 21.8 GB n-gram
+    table, in the second part, is one; the 1 GB token embedding is not."""
+    first = _write_gguf(
+        tmp_path / "q-00001-of-00002.gguf",
+        [("token_embd.weight", 1000 * MIB), ("blk.0.ffn_up_exps.weight", 8 * MIB)],
+    )
+    _write_gguf(tmp_path / "q-00002-of-00002.gguf", [("per_layer_token_embd.weight", 21000 * MIB)])
+    assert host_memory.lazy_tables_mb(first) == 21000
+    assert host_memory.lookup_tables_mb(first) == 22000
+    small = _write_gguf(tmp_path / "g.gguf", [("per_layer_token_embd.weight", 3000 * MIB)])
+    assert host_memory.lazy_tables_mb(small) == 0

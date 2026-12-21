@@ -121,6 +121,20 @@ def lookup_tables_mb(path: str | os.PathLike[str] | None) -> int:
     per-layer table in the second part; counting it as resident made the
     editor say the model did not fit the node's RAM (2026-11-24).
     """
+    return _sum_parts(path, "lookup_mb")
+
+
+def lazy_tables_mb(path: str | os.PathLike[str] | None) -> int:
+    """MiB of the lookup tables llama.cpp leaves mapped even with the weights
+    pinned (``--load-mode none``), see ``gguf_reader._LAZY_TENSOR``: the part
+    of the CPU side a pinned load does not read into RAM. Qwen4-35B-A3B's
+    21.8 GB n-gram table is one; counted as pinned, a node with 32 GB of RAM
+    could never pin that model's experts (2026-12-21).
+    """
+    return _sum_parts(path, "lazy_mb")
+
+
+def _sum_parts(path: str | os.PathLike[str] | None, attr: str) -> int:
     if not path:
         return 0
     from ocabra.core.gguf_reader import read_gguf_header
@@ -139,7 +153,7 @@ def lookup_tables_mb(path: str | os.PathLike[str] | None) -> int:
     for part in parts:
         header = read_gguf_header(part)
         if header is not None:
-            total += header.lookup_mb
+            total += getattr(header, attr)
     return int(total)
 
 

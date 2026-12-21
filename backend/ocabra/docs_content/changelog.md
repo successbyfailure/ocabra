@@ -16,6 +16,22 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.216.3 — 2026-12-21
+
+- **La decodificación especulativa (MTP) ya no se come la memoria de la
+  GPU en la configuración automática.** Al activar el MTP, oCabra sumaba un
+  coste fijo medido en otro modelo (3,3 GB con 4 slots) que en Qwen4-35B-A3B
+  es ~0,5 GB: en una tarjeta de 8 GB el reparto automático recortaba la
+  caché de expertos y el micro-lote, y el MTP acababa siendo más lento que
+  sin él (la lectura del prompt bajaba de ~440 a 90 tokens/s). Con un
+  llama.cpp que lo soporte, el coste lo calcula ahora el propio llama.cpp;
+  con builds anteriores se mantiene la estimación de antes.
+- **Los MoE con tabla n-gram pueden fijar sus expertos en RAM.** llama.cpp
+  sigue leyendo esa tabla del disco aunque los pesos se fijen en memoria,
+  pero oCabra la contaba entera al decidir si fijaba: en nodos con 32 GB o
+  menos, Qwen4-35B-A3B nunca se fijaba y se quedaba en el modo mapeado, que
+  genera más despacio.
+
 ## 0.216.2 — 2026-12-21
 
 - **Los MoE con tablas de consulta grandes ya se configuran solos en nodos

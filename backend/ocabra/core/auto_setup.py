@@ -265,6 +265,8 @@ class _Projector:
         self.arc_mb: int = 0
         #: ``host_mb`` → RAM a load must keep resident (mlock, lookup tables).
         self.ram_need: Any = lambda host_mb: host_mb
+        #: MiB of the CPU side that stays mapped even pinned (host_memory.lazy_tables_mb).
+        self.lazy_mb: int = 0
         #: Some projection came back but went over ``host_limit_mb``.
         self.hit_ram_limit = False
         #: The backend returned no projection at all (no llama-fit-params).
@@ -545,8 +547,9 @@ async def moe_in_ram(
     placement: dict[str, Any] = {"gpu_layers": None, "n_cpu_moe": layers}
     if "moe_cache_mib" in candidate:
         placement["moe_cache_mib"] = candidate["moe_cache_mib"]
-    # Pinned, the whole CPU side is read into locked RAM (no lookup savings).
-    pinned_mb = int(proj.get("host_mb") or 0)
+    # Pinned, the CPU side is read into locked RAM, except the per-layer tables
+    # llama.cpp keeps reading on demand from the file (lazy_mb).
+    pinned_mb = _pinned_mb(project, int(proj.get("host_mb") or 0))
     if project.offload_limit_mb and pinned_mb <= project.offload_limit_mb * PIN_RAM_SHARE:
         placement["mmap"] = False
     elif not _mapped_fits(project, pinned_mb):
@@ -596,6 +599,12 @@ async def _largest_cache(
         else:
             top = mid
     return lo * step
+
+
+def _pinned_mb(project: _Projector, host_mb: int) -> int:
+    """RAM a pinned load (``--load-mode none``) reads in: the CPU side minus
+    the tables llama.cpp keeps mapped anyway (``project.lazy_mb``)."""
+    return max(0, int(host_mb) - int(getattr(project, "lazy_mb", 0) or 0))
 
 
 def _mapped_fits(project: _Projector, host_mb: int) -> bool:
@@ -757,7 +766,7 @@ async def _split_to_ram(
         ctx
         and host_mb
         and project.offload_limit_mb
-        and host_mb <= project.offload_limit_mb * PIN_RAM_SHARE
+        and _pinned_mb(project, host_mb) <= project.offload_limit_mb * PIN_RAM_SHARE
     ):
         placement["mmap"] = False
     elif ctx and not _mapped_fits(project, host_mb):
@@ -816,6 +825,7 @@ async def plan_setup(
     mlock = bool(settings.llama_cpp_mlock if mlock_opt is None else mlock_opt)
     model_file_mb = host_memory.file_mb(section.get("model_path"))
     lookup_mb = host_memory.lookup_tables_mb(section.get("model_path"))
+    lazy_mb = host_memory.lazy_tables_mb(section.get("model_path"))
 
     def ram_need(host_mb: int) -> int:
         return host_memory.llama_ram_need_mb(
@@ -826,6 +836,7 @@ async def plan_setup(
     ram_limit = max(0, int(mem["available_mb"]) - host_memory.RAM_MARGIN_MB) if mem else None
     project = _Projector(backend, state)
     project.arc_mb = int((mem or {}).get("arc_mb") or 0)
+    project.lazy_mb = lazy_mb
     from ocabra.core.cuda_probe import cuda_problem
 
     cuda_broken = await asyncio.to_thread(cuda_problem) if gpus else None
@@ -1271,6 +1282,7 @@ async def plan_placement(
     project.ram_need = lambda host_mb: host_memory.llama_ram_need_mb(
         host_mb, model_file_mb=model_file_mb, mlock=mlock, lookup_mb=lookup_mb
     )
+    project.lazy_mb = host_memory.lazy_tables_mb(section.get("model_path"))
     mem = host_memory.read_host_memory() if allow_cpu else None
     project.offload_limit_mb = (
         max(0, int(mem["available_mb"]) - host_memory.RAM_MARGIN_MB) if mem else None

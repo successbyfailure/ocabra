@@ -381,13 +381,40 @@ class LlamaCppBackend(BackendInterface):
             server_bin = self._get_binary_path(options.get("runtime"))
         except Exception:  # noqa: BLE001
             return None
+        fit_args = llama_fit.args_from_options(str(model_file), options)
+        speculative = options.get("speculative")
+        # The draft goes in the projection itself when the tool knows the
+        # flags; otherwise it is estimated on top, below.
+        draft_projected = False
+        if (
+            isinstance(speculative, dict)
+            and speculative.get("spec_type")
+            and await llama_fit.projects_speculative(server_bin)
+        ):
+            spec_args = await self._speculative_args(model_id, options)
+            if spec_args:
+                fit_args = [*fit_args, *spec_args]
+                draft_projected = True
         projection = await llama_fit.project(
             server_bin,
             str(model_file),
             visible,
-            llama_fit.args_from_options(str(model_file), options),
+            fit_args,
             options.get("tensor_split"),
         )
+        if projection is None and draft_projected:
+            # Some drafts cannot be measured apart from the main context
+            # (gemma4's MTP «Assistant» needs it as ctx_other): the tool exits
+            # with an error. Project the main model alone and estimate the
+            # draft on top, as with builds that do not know the flags.
+            draft_projected = False
+            projection = await llama_fit.project(
+                server_bin,
+                str(model_file),
+                visible,
+                llama_fit.args_from_options(str(model_file), options),
+                options.get("tensor_split"),
+            )
         if projection is None:
             return None
 
@@ -403,8 +430,12 @@ class LlamaCppBackend(BackendInterface):
         if main_index is not None and 0 <= main_index < len(visible):
             main = visible[main_index]
         extras: dict[str, int] = {}
-        speculative = options.get("speculative")
-        if isinstance(speculative, dict) and speculative.get("spec_type") and main is not None:
+        if (
+            not draft_projected
+            and isinstance(speculative, dict)
+            and speculative.get("spec_type")
+            and main is not None
+        ):
             slots = int(options.get("parallel_slots") or 1)
             # The table only has 1-3 slots measured; its per-slot fallback fell
             # ~1.1 GB short for qwen3.8 with 4 slots (projection 22.2 GB at 115k

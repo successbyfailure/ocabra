@@ -61,6 +61,12 @@ _EXPERT_TENSOR = re.compile(r"^blk\.(\d+)\.ffn_(?:up|down|gate|gate_up)_(?:ch|)e
 # llama.cpp keeps them in host RAM, but a token touches a few KB of them, so
 # they do not need to be resident: the mapping pages in what is read.
 _LOOKUP_TENSOR = re.compile(r"^(?:per_layer_)?token_embd\.weight$")
+#: Per-layer embedding tables llama.cpp reads on demand from the mapped file
+#: even when the weights are loaded with ``--load-mode none`` (its
+#: ``--lazy-mode auto``: ``TENSOR_READ_LAZY`` tensors over 4 GiB). Pinning the
+#: weights therefore does not read them into RAM.
+_LAZY_TENSOR = re.compile(r"^per_layer_token_embd\.weight$")
+_LAZY_MIN_MB = 4096.0
 
 
 @dataclass(frozen=True)
@@ -73,6 +79,8 @@ class GgufHeader:
     expert_mb_by_layer: dict[int, float]
     #: MiB of row-lookup tables (see ``_LOOKUP_TENSOR``) in this file.
     lookup_mb: float = 0.0
+    #: MiB of those tables llama.cpp keeps mapped even when pinning (``_LAZY_TENSOR``).
+    lazy_mb: float = 0.0
 
 
 def _gguf_read(f, fmt: str):
@@ -118,6 +126,7 @@ def _parse(path: str) -> GgufHeader:
     tensor_names: list[str] = []
     experts: dict[int, float] = {}
     lookup_mb = 0.0
+    lazy_mb = 0.0
     with open(path, "rb") as f:
         if f.read(4) != _GGUF_MAGIC:
             raise ValueError("not a GGUF file")
@@ -159,13 +168,15 @@ def _parse(path: str) -> GgufHeader:
                 size_mb = max(0, end - offset) / (1024 * 1024)
                 if _LOOKUP_TENSOR.match(name):
                     lookup_mb += size_mb
+                    if _LAZY_TENSOR.match(name) and size_mb > _LAZY_MIN_MB:
+                        lazy_mb += size_mb
                     continue
                 match = _EXPERT_TENSOR.match(name)
                 if not match:
                     continue
                 layer = int(match.group(1))
                 experts[layer] = experts.get(layer, 0.0) + size_mb
-    return GgufHeader(metadata, array_lengths, tuple(tensor_names), experts, lookup_mb)
+    return GgufHeader(metadata, array_lengths, tuple(tensor_names), experts, lookup_mb, lazy_mb)
 
 
 @functools.lru_cache(maxsize=256)
