@@ -4,127 +4,166 @@ objetivo: Reestructuración y deuda técnica pendiente de la revisión del 16/11
 prioridad: P3
 estado: activa
 creada: 2026-12-17
-siguiente: 25
+siguiente: 26
 ---
 
-- [ ] #9 INF-10 · Valores por defecto contradictorios (vLLM, diffusers)
+- [ ] #9 Cada ajuste tiene un único valor por defecto
+  - complejidad: media
   - porque: Valores por defecto distintos en código, compose y documentación hacen que el comportamiento dependa de dónde se mire.
-  - nota: Parcial (b591cf7a): vLLM y diffusers ya coinciden entre config.py, compose y config-reference. Faltan los defaults propios de diffusers_worker.py (sin efecto práctico), 11 getattr(settings,...,default) y pools fijos (database pool 30, redis 200).
+  - nota: INF-10 de la revisión. Parcial (b591cf7a): vLLM y diffusers ya coinciden entre config.py, compose y config-reference. Faltan los defaults propios de diffusers_worker.py (sin efecto práctico), 11 getattr(settings,...,default) y pools fijos (database.py:16-17 pool 30+50, redis_client.py:29 200).
   - ref: docs/REVISION-2026-11-16.md#Infraestructura y calidad
-  - actualizada: 2026-12-20
-- [ ] #10 INF-15 · settings se muta en caliente
+  - actualizada: 2026-12-22
+- [ ] #10 Un ajuste cambiado desde el panel llega también a quien lo copió al arrancar
+  - complejidad: media
   - porque: Quien copió un ajuste al arrancar no ve el cambio que se haga después desde el panel.
+  - nota: INF-15 de la revisión (settings se muta en caliente).
   - ref: docs/REVISION-2026-11-16.md#Infraestructura y calidad
-  - actualizada: 2026-12-20
-- [ ] #17 images-edits D-4: openai_audio_max_part_size_mb sin Field
+  - actualizada: 2026-12-22
+- [ ] #17 El tamaño máximo de las partes de audio subidas se valida como el de imágenes
+  - estado: lista
+  - complejidad: baja
   - porque: La setting no se valida y acepta valores absurdos; es trivial igualarla a la de imágenes.
+  - comprobar: openai_audio_max_part_size_mb lleva Field con límites como el de imágenes (config.py) y un test rechaza 0 y un valor desmesurado
+  - zona: backend/ocabra/config.py, backend/tests
+  - nota: D-4 del plan de images-edits: openai_audio_max_part_size_mb sin Field.
   - ref: docs/tasks/images-edits-plan.md#D-4
-  - actualizada: 2026-12-20
-- [ ] #18 images-edits D-2: from_pipe() + cpu_offload sin validar
+  - actualizada: 2026-12-22
+- [ ] #18 Probar la edición de imágenes (img2img, inpainting) con la descarga a CPU activa
   - estado: borrador
+  - complejidad: media
   - porque: Con offload activo, derivar img2img o inpainting de la pipeline base puede duplicar memoria o fallar, y nunca se ha probado.
+  - nota: D-2 del plan de images-edits: from_pipe() + cpu_offload sin validar.
   - ref: docs/tasks/images-edits-plan.md#D-2
-  - actualizada: 2026-12-20
-- [ ] #19 images-edits D-6: user no se reenvía al worker
+  - actualizada: 2026-12-22
+- [ ] #19 El worker de imágenes recibe el usuario final de la petición (campo user)
   - estado: borrador
+  - complejidad: baja
   - porque: Sin reenviar el campo user no se puede auditar ni repartir el coste por usuario final.
+  - nota: D-6 del plan de images-edits.
   - ref: docs/tasks/images-edits-plan.md#D-6
-  - actualizada: 2026-12-20
-- [ ] #20 images-edits D-7: validación de tamaño/formato antes de enviar
+  - actualizada: 2026-12-22
+- [ ] #20 Rechazar al momento las imágenes que el worker no podrá procesar por tamaño o formato
   - estado: borrador
+  - complejidad: baja
   - porque: Rechazar al momento imágenes que el worker no podrá procesar, en vez de fallar después de enviarlas.
+  - nota: D-7 del plan de images-edits.
   - ref: docs/tasks/images-edits-plan.md#D-7
-  - actualizada: 2026-12-20
-- [ ] #21 images-edits D-8: la caché de pipelines no se invalida al recargar el modelo base
+  - actualizada: 2026-12-22
+- [ ] #21 La edición de imágenes usa el modelo base nuevo tras recargarlo
   - estado: borrador
+  - complejidad: baja
   - porque: Si algún día se recarga en caliente el modelo base, las pipelines derivadas seguirían usando el viejo.
+  - nota: D-8 del plan de images-edits: la caché de pipelines no se invalida.
   - ref: docs/tasks/images-edits-plan.md#D-8
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
 - [x] #22 images-edits D-1/D-3/D-5: timeout fijo, streaming de federación inline, tests de streaming
   - estado: descartada
   - nota: Resueltos por REF-01 (pipeline único) y los timeouts por backend
   - ref: docs/tasks/images-edits-plan.md#D-1
   - actualizada: 2026-11-16
-- [ ] #23 Ficheros y directorios a borrar
+- [ ] #23 Borrar los ficheros muertos que quedan de la revisión
   - estado: borrador
+  - complejidad: baja
   - porque: Ficheros muertos, 82 ramas locales y 37 worktrees estorban al buscar y confunden a otras sesiones.
-  - nota: Parcial: casi todo borrado. Quedan caddy/services/index.html, workers/ raíz (solo __pycache__), backends «a decidir» (sglang, tensorrt_llm, voxtral, tts, chatterbox, vibeasr, bitnet) y se han vuelto a acumular 82 ramas locales y 37 worktrees.
+  - nota: 22/12: las ramas y worktrees acumulados ya no están (1 rama, 2 worktrees). Quedan caddy/services/index.html (en git, nadie lo referencia) y workers/ en la raíz (solo __pycache__, sin ficheros en git). Los backends «a decidir» van en backends#17 (cuarentena).
   - ref: docs/REVISION-2026-11-16.md#Ficheros y directorios a borrar
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
 - [x] #24 DUP-07 / DUP-10
   - estado: descartada
   - nota: Duplicación intencionada, se deja así
   - ref: docs/REVISION-2026-11-16.md#Duplicación que ha derivado
   - actualizada: 2026-11-19
+- [ ] #25 Git ignora la carpeta .worktrees/ donde trabajan las sesiones encargadas
+  - estado: borrador
+  - complejidad: baja
+  - porque: AGENTS.md manda crear los worktrees en .worktrees/ dentro del repo y .gitignore no la ignora: un git status los enseña y un add descuidado los arrastra.
+  - comprobar: git check-ignore .worktrees/x responde con la regla de .gitignore
+  - zona: .gitignore
+  - actualizada: 2026-12-22
 
 ## #1 Reestructuración (Parte 3 de la revisión)
 - porque: Hacer el código más fácil de cambiar sin romper otras partes: clases enormes y patrones repetidos.
 - ref: docs/REVISION-2026-11-16.md#Parte 3 — Reestructuración
 - nota: REF-01..15 hechas; quedan las de abajo
 
-- [ ] #2 REF-05 paso 4: terminar de trocear model_manager
+- [ ] #2 Partir model_manager (casi 8.000 líneas) en piezas
+  - complejidad: alta
   - porque: model_manager ya pasa de 8.000 líneas; cada cambio en él es arriesgado y difícil de revisar.
-  - nota: Ha empeorado: model_manager.py 7.993 líneas (ModelManager 197 métodos) frente a 6.201.
+  - nota: REF-05 paso 4. Ha empeorado: model_manager.py 8.036 líneas (ModelManager 197 métodos, 22/12) frente a 6.201. Va junto con vram-llamacpp#10 (árbitro de VRAM).
   - ref: docs/REVISION-2026-11-16.md#Parte 3 — Reestructuración
-  - actualizada: 2026-12-20
-- [ ] #3 REF-16 · Frontend: un único patrón de carga de datos
+  - actualizada: 2026-12-22
+- [ ] #3 Una sola forma de cargar y refrescar datos en el panel
+  - complejidad: alta
   - porque: Seis maneras distintas de cargar datos en el frontend dan pantallas desactualizadas y peticiones repetidas.
-  - nota: Mínimo: usePolling existe (90fa29e8) pero solo lo usa Stats; 36 .tsx con setInterval, 12 api.models.list().
+  - nota: REF-16. Mínimo: usePolling existe (90fa29e8) pero solo lo usa Stats; 36 .tsx con setInterval, 12 api.models.list().
   - ref: docs/REVISION-2026-11-16.md#Parte 3 — Reestructuración
-  - actualizada: 2026-12-20
-- [ ] #4 REF-17 · Frontend: tipos generados desde OpenAPI
+  - actualizada: 2026-12-22
+- [ ] #4 Los tipos del panel se generan desde la API (OpenAPI)
+  - complejidad: media
   - porque: Los tipos del frontend se escriben a mano y se desincronizan de lo que devuelve la API.
+  - nota: REF-17.
   - ref: docs/REVISION-2026-11-16.md#Parte 3 — Reestructuración
-  - actualizada: 2026-12-20
-- [ ] #5 REF-19 · Otras clases-dios (RealtimeSession, ServiceManager, BackendInstaller…)
+  - actualizada: 2026-12-22
+- [ ] #5 Partir las otras clases enormes (Realtime, servicios, instalador de backends, federación)
   - estado: borrador
+  - complejidad: alta
   - porque: Otras clases de miles de líneas (Realtime, servicios, instalador, federación) son difíciles de cambiar sin romper algo.
-  - nota: Han crecido: RealtimeSession 4.093 líneas/92 métodos, FederationManager 1.250, BackendInstaller 1.182, ServiceManager 1.158, ProfileRegistry 1.065.
+  - nota: REF-19. Han crecido: RealtimeSession 4.093 líneas/92 métodos, FederationManager 1.250, BackendInstaller 1.182, ServiceManager 1.158, ProfileRegistry 1.065.
   - ref: docs/REVISION-2026-11-16.md#Parte 3 — Reestructuración
-  - actualizada: 2026-12-20
-- [ ] #6 REF-20 · extra_config como cajón de sastre
+  - actualizada: 2026-12-22
+- [ ] #6 Los datos de cada modelo se leen de sus columnas y no de extra_config
+  - complejidad: media
   - porque: Mientras se lea extra_config en vez de las columnas, el mismo dato vive en dos sitios y puede divergir.
-  - nota: Parcial: columnas promovidas + promoted_columns_from_extra_config. Falta que los lectores usen las columnas (~32 lecturas de extra_config) y borrar esas claves.
+  - nota: REF-20. Parcial: columnas promovidas + promoted_columns_from_extra_config. Falta que los lectores usen las columnas (~32 lecturas de extra_config) y borrar esas claves.
   - ref: docs/REVISION-2026-11-16.md#Parte 3 — Reestructuración
-  - actualizada: 2026-12-20
-- [ ] #7 REF-10: retirar el campo detail mantenido por compatibilidad
+  - actualizada: 2026-12-22
+- [ ] #7 Quitar de las respuestas de error el campo detail duplicado (lo notan los clientes)
   - estado: borrador
+  - complejidad: baja
   - porque: El campo detail se mantiene duplicado solo por compatibilidad; quitarlo simplifica el formato de error (cambio visible para clientes).
-  - nota: Cambio visible para clientes: changelog con Acción
+  - nota: REF-10. Cambio visible para clientes: changelog con Acción.
   - ref: docs/REVISION-2026-11-16.md#Parte 3 — Reestructuración
-  - actualizada: 2026-12-20
-- [ ] #8 REF-02: deuda de logs del helper de procesos
+  - actualizada: 2026-12-22
+- [ ] #8 Los motores principales guardan sus logs y se leen todos igual
   - estado: borrador
+  - complejidad: media
   - porque: Los ~14 motores principales no guardan logs persistentes ni comparten su lectura; cuando uno falla cuesta ver por qué.
+  - nota: REF-02 (deuda de logs del helper de procesos).
   - ref: docs/REVISION-2026-11-16.md#Parte 3 — Reestructuración
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
 
 ## #11 Tests (TST-01..05)
 - porque: Que los tests den confianza de verdad: ordenados, con BD y Redis reales y cubriendo lo que hoy no se prueba.
 - ref: docs/REVISION-2026-11-16.md#Tests
 
-- [ ] #12 TST-01 · Organizar tests/ espejando ocabra/
+- [ ] #12 Ordenar los tests en carpetas como el código
   - estado: borrador
+  - complejidad: media
   - porque: Con unos 200 ficheros en la raíz de tests/ y sin criterio, cuesta encontrar los tests de cada módulo.
-  - nota: Ha empeorado: 203 test_*.py en la raíz de tests/ y 99 en core/.
+  - nota: TST-01. Ha empeorado: 203 test_*.py en la raíz de tests/ y 99 en core/.
   - ref: docs/REVISION-2026-11-16.md#Tests
-  - actualizada: 2026-12-20
-- [ ] #13 TST-02 · Integración con Postgres y Redis efímeros en el núcleo
+  - actualizada: 2026-12-22
+- [ ] #13 Probar el núcleo con Postgres y Redis reales
+  - complejidad: alta
   - porque: El núcleo se prueba casi solo con mocks; con Postgres y Redis reales saldrían fallos que hoy pasan.
-  - nota: Parcial: Postgres real con marker requires_db (30 ficheros) y servicio en CI. Falta Redis real (solo _FakeRedis) e integración de auth y scheduler.
+  - nota: TST-02. Parcial: Postgres real con marker requires_db (30 ficheros) y servicio en CI. Falta Redis real (solo _FakeRedis) e integración de auth y scheduler.
   - ref: docs/REVISION-2026-11-16.md#Tests
-  - actualizada: 2026-12-20
-- [ ] #14 TST-03 · Módulos sin test
+  - actualizada: 2026-12-22
+- [ ] #14 Tests para los módulos que no tienen ninguno
+  - complejidad: media
   - porque: Hay módulos en producción sin ningún test.
-  - nota: Parcial: ya tienen test services, estimate, sessions, files, cost_calculator, chat_glue. Faltan logical_models.py, piper_backend.py y tests propios de mageflow/flashvsr/upscaler.
+  - nota: TST-03. Parcial: ya tienen test services, estimate, sessions, files, cost_calculator, chat_glue y upscaler. 22/12: sin test propio logical_models.py, piper_backend.py, mageflow y flashvsr (sólo se citan de paso).
   - ref: docs/REVISION-2026-11-16.md#Tests
-  - actualizada: 2026-12-20
-- [ ] #15 TST-04 · Tests del frontend (13 de 23 páginas sin test)
+  - actualizada: 2026-12-22
+- [ ] #15 Tests para las páginas del panel que no tienen
+  - complejidad: media
   - porque: Unas 10 páginas del frontend no tienen test: una regresión ahí no se ve hasta producción.
-  - nota: Parcial: ~10 de 24 páginas sin test (ApiKeys, Batches, Federation, Routers, Services, Sessions, Stats, Training?, TrtllmEngines, Users); e2e borrado.
+  - nota: TST-04. 22/12: sin test de página ApiKeys, Batches, Federation (sí sus componentes), Routers, Services, Sessions, Stats, Training (sí su subcarpeta), TrtllmEngines y Users.
   - ref: docs/REVISION-2026-11-16.md#Tests
-  - actualizada: 2026-12-20
-- [ ] #16 TST-05 · Test de invariante de la matriz de endpoints
+  - actualizada: 2026-12-22
+- [ ] #16 Un test que obliga a cada endpoint a cumplir permisos, federación, routers y errores
+  - complejidad: media
   - porque: Un test por endpoint de permisos, federación, routers y errores evitaría que un endpoint nuevo se salte una regla.
+  - nota: TST-05.
   - ref: docs/REVISION-2026-11-16.md#Tests
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
