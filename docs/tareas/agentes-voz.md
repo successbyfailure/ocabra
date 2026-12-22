@@ -4,64 +4,82 @@ objetivo: Agentes (MCP, subagentes) y canal de voz Realtime completos
 prioridad: P2
 estado: activa
 creada: 2026-12-17
-siguiente: 12
+siguiente: 13
 ---
 
-- [ ] #1 Subagentes heredan los ajustes del padre
+- [ ] #1 Los subagentes usan la temperatura y el tope de salida que pidió el agente padre
+  - complejidad: baja
   - porque: Un subagente usa su propia temperatura, tope de salida y cabeceras aunque la petición del padre pidiera otros.
-  - nota: Parcial (0.192, 8022d658): se hereda solo el razonamiento (REASONING_KEYS). Falta temperatura, max_tokens, cabeceras…
-  - espera: decisión del usuario: alcance de la fase 3 de agentes
+  - nota: Parcial: se heredan el razonamiento (REASONING_KEYS, 0.192, 8022d658) y las cabeceras (per_request_headers, executor.py:967-981). Falta temperatura, max_tokens y el resto de ajustes de muestreo.
+  - espera: #12
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
-  - actualizada: 2026-12-20
-- [ ] #2 Handoff entre agentes
+  - actualizada: 2026-12-22
+- [ ] #2 Un agente puede pasar la conversación entera a otro (handoff)
+  - complejidad: alta
   - porque: Que un agente pueda pasar la conversación entera a otro en vez de solo delegarle una subtarea.
-  - espera: decisión del usuario: alcance de la fase 3 de agentes
+  - espera: #12
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
-  - actualizada: 2026-12-20
-- [ ] #3 Resultados de herramienta de más de 256 KB
+  - actualizada: 2026-12-22
+- [ ] #3 El resultado completo de una herramienta que devuelve más de 256 KB sigue disponible para el agente
+  - complejidad: media
   - porque: Que una herramienta que devuelve mucho (más de 256 KB) no desborde el contexto del agente.
-  - espera: decisión del usuario: alcance de la fase 3 de agentes
+  - nota: Parcial: hoy se trunca a mcp_result_max_bytes=262144 (executor.py:1200-1206, summarise_result) y el resto se pierde; las imágenes no pasan por el truncado.
+  - espera: #12
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
-  - actualizada: 2026-12-20
-- [ ] #4 Sesiones MCP persistentes
+  - actualizada: 2026-12-22
+- [ ] #4 Los servidores MCP con estado conservan su sesión entre llamadas del agente
+  - complejidad: alta
   - porque: Que un servidor MCP con estado (navegador, shell…) conserve su sesión entre llamadas del agente.
-  - espera: decisión del usuario: alcance de la fase 3 de agentes
+  - espera: #12
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
-  - actualizada: 2026-12-20
-- [ ] #5 Comprobación de grupo del servidor MCP
+  - actualizada: 2026-12-22
+- [ ] #5 Un agente sólo usa los servidores MCP de los grupos del usuario
+  - complejidad: baja
   - porque: Que a través de un agente solo se usen los servidores MCP de los grupos del usuario.
-  - nota: Las cabeceras x-mcp-* por petición ya se reenvían (chat_glue.py:279)
-  - espera: decisión del usuario: alcance de la fase 3 de agentes
+  - nota: Las cabeceras x-mcp-* por petición ya se reenvían (chat_glue.py). agents/resolver.py rellena server_group_id pero nadie lo lee: sólo se comprueba el grupo del agente.
+  - espera: #12
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
-  - actualizada: 2026-12-20
-- [ ] #6 Pasos de agente en Realtime sin traza raíz
+  - actualizada: 2026-12-22
+- [ ] #6 Los pasos de un agente lanzado por voz se ven agrupados en su traza
   - estado: borrador
+  - complejidad: baja
   - porque: Los pasos de un agente lanzado desde Realtime no cuelgan de ninguna traza raíz y no se ven agrupados al revisar qué hizo.
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
-  - actualizada: 2026-12-20
-- [ ] #7 Realtime: topes de 600 tokens y de razonamiento configurables
+  - actualizada: 2026-12-22
+- [ ] #7 Las respuestas de voz en tiempo real tienen un tope de salida y de razonamiento por defecto
   - estado: borrador
+  - complejidad: baja
   - porque: Sin tope de salida por defecto un agente de voz que razona de más suelta minutos de audio (22 min con gemma4 en «high»).
-  - nota: Parcial: razonamiento configurable (realtime_default_reasoning_budget=300 por entorno, por agente y por sesión). Falta tope de salida por defecto (max_response_output_tokens=None) y tope de razonamiento por nivel; el ajuste global no está en la UI.
+  - nota: Propuesto, sin decidir: 600 tokens de salida por defecto. Parcial: razonamiento configurable (realtime_default_reasoning_budget=300 por entorno, por agente y por sesión). Falta tope de salida (realtime_session.py:645 max_response_output_tokens=None), tope de razonamiento por nivel y el ajuste global en la UI (sólo está el nivel).
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
-  - actualizada: 2026-12-20
-- [ ] #8 STT especulativo en Realtime
+  - actualizada: 2026-12-22
+- [ ] #8 La voz empieza a transcribir durante el silencio, antes de que acabe el turno
   - estado: borrador
+  - complejidad: media
   - porque: Transcribir durante el silencio previo al commit adelantaría la respuesta de voz.
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
 - [x] #9 Música de fondo bajo las frases
   - nota: Hecho en 0.202.0 (5cdfab88): thinking_duck_db + realtime_waiting_mix, con test.
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
   - hecho: 2026-12-17
   - actualizada: 2026-12-17
-- [ ] #10 Endpoint de banco de frases
+- [ ] #10 Un dispositivo descarga sus frases fijas ya sintetizadas y las reproduce sin pedir TTS
   - estado: borrador
+  - complejidad: media
   - porque: Que un dispositivo descargue y guarde sus frases fijas y las reproduzca sin pedir TTS cada vez.
+  - nota: Sugerido, sin pedir. core/tts_cache.py sólo es una caché; no hay endpoint.
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
-  - actualizada: 2026-12-20
-- [ ] #11 Subagentes asíncronos: progreso dentro de MCP largas, aviso al padre, persistencia y reparto federado
+  - actualizada: 2026-12-22
+- [ ] #11 Los subagentes largos informan de su progreso, avisan al padre y sobreviven a un reinicio
   - estado: borrador
+  - complejidad: alta
   - porque: Los subagentes largos solo informan por salto: falta progreso dentro de herramientas MCP largas, aviso al padre sin sondeo y que sobrevivan a un reinicio.
   - ref: docs/tasks/subagentes-asincronos-plan.md#Fases posteriores
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
+- [ ] #12 ¿Qué entra en la fase 3 de agentes?
+  - tipo: pregunta
+  - porque: Cinco tareas de agentes (herencia de ajustes, handoff, resultados grandes, sesiones MCP persistentes, grupo del servidor MCP) esperan a que digas cuáles se hacen.
+  - opciones: Primero lo que corrige: herencia de ajustes, grupo del servidor MCP y resultados grandes (recomendada) — arregla lo que hoy se comporta mal; handoff y sesiones MCP persistentes quedan para después | Las cinco a la vez — fase más larga, todo el bloque de agentes cerrado | Aplazarla entera — los agentes siguen como están
+  - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
+  - actualizada: 2026-12-22
