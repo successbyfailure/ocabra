@@ -64,7 +64,7 @@ siguiente: 26
 - [ ] #23 Borrar los ficheros muertos que quedan de la revisión
   - estado: borrador
   - complejidad: baja
-  - porque: Ficheros muertos, 82 ramas locales y 37 worktrees estorban al buscar y confunden a otras sesiones.
+  - porque: Ficheros muertos que nadie referencia estorban al buscar y confunden a otras sesiones.
   - nota: 22/12: las ramas y worktrees acumulados ya no están (1 rama, 2 worktrees). Quedan caddy/services/index.html (en git, nadie lo referencia) y workers/ en la raíz (solo __pycache__, sin ficheros en git). Los backends «a decidir» van en backends#17 (cuarentena).
   - ref: docs/REVISION-2026-11-16.md#Ficheros y directorios a borrar
   - actualizada: 2026-12-22
@@ -150,14 +150,20 @@ siguiente: 26
   - ref: docs/REVISION-2026-11-16.md#Tests
   - actualizada: 2026-12-22
 - [ ] #14 Tests para los módulos que no tienen ninguno
+  - estado: lista
   - complejidad: media
   - porque: Hay módulos en producción sin ningún test.
+  - comprobar: logical_models.py, piper_backend.py, mageflow_backend.py y flashvsr_backend.py tienen cada uno un test propio en backend/tests que pasa con y sin Postgres, y ruff check limpio
+  - zona: backend/tests
   - nota: TST-03. Parcial: ya tienen test services, estimate, sessions, files, cost_calculator, chat_glue y upscaler. 22/12: sin test propio logical_models.py, piper_backend.py, mageflow y flashvsr (sólo se citan de paso).
   - ref: docs/REVISION-2026-11-16.md#Tests
   - actualizada: 2026-12-22
 - [ ] #15 Tests para las páginas del panel que no tienen
+  - estado: lista
   - complejidad: media
   - porque: Unas 10 páginas del frontend no tienen test: una regresión ahí no se ve hasta producción.
+  - comprobar: Las 10 páginas de la lista tienen un test de página en frontend/src/__tests__ y npm test pasa
+  - zona: frontend/src/__tests__
   - nota: TST-04. 22/12: sin test de página ApiKeys, Batches, Federation (sí sus componentes), Routers, Services, Sessions, Stats, Training (sí su subcarpeta), TrtllmEngines y Users.
   - ref: docs/REVISION-2026-11-16.md#Tests
   - actualizada: 2026-12-22
