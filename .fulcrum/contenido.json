@@ -1,3 +1,8 @@
 {
-  "repaso_de_tareas": "2026-12-22"
+  "repaso_de_tareas": "2026-12-22",
+  "contenido": {
+    "tareas": 17,
+    "knowledge": 4,
+    "fecha": "2026-12-22"
+  }
 }
