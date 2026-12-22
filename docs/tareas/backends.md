@@ -3,19 +3,20 @@ nombre: backends
 prioridad: P2
 estado: activa
 creada: 2026-12-17
-siguiente: 37
+siguiente: 50
 ---
 
 - [ ] #11 llama.cpp: la proyección con MTP suma 3,3 GB fijos con 4 slots (real ~450 MB, escala con el contexto) y bloquea MTP en modelos que caben
-  - estado: borrador
+  - estado: en_curso
   - porque: La proyección sobreestima la memoria con MTP y la admisión rechaza modelos que sí caben (Ornith-35B, 17/12).
-  - nota: Sigue: vram_planner.py:194-221 tabla fija {1:321,2:1098,3:834} MB y 549 MB/slot desde 4 slots, sin escalar con el contexto. Ornith-35B con draft-mtp proyectó 25,8 GB y la admisión lo rechazó (17/12).
-  - actualizada: 2026-12-20
-- [ ] #12 llama.cpp: la proyección de micro-lote 2048 + caché de expertos sobreestima ~1 GB y el plan acaba en ub1024 (prefill 1310 → 1000 en la 3060)
-  - estado: borrador
+  - nota: Hecho en local, sin publicar: fork e1cc7c594 (rama ocabra/fit-spec: llama-fit-params acepta flags de especulación y --fit-print suma el contexto del borrador; rc 3 si no puede medirlo, p. ej. gemma4 Assistant) + oCabra 0d0bb8ce (rama fix/mtp-draft-projection, v0.216.3: usa la herramienta si la soporta y si no la tabla de antes). Validado: qwen3.8:27b MTP n4 4 slots proyecta ~24,16 GB a 115k frente a 23,52 GB medidos (seguro); Qwen4 CPU: borrador +0,1 GB a 32k. Suite 4276 OK (1 fallo previo). Falta: push del fork, publicar llamacpp_mks (vulkan/rocm/cuda), merge+release 0.216.3.
+  - por: fulcrum:8c3c4182-f1c3-476c-afe2-04ffdf084a45
+  - actualizada: 2026-12-21
+- [x] #12 llama.cpp: la proyección de micro-lote 2048 + caché de expertos sobreestima ~1 GB y el plan acaba en ub1024 (prefill 1310 → 1000 en la 3060)
   - porque: La sobreestimación de ~1 GB baja el micro-lote del plan y el prefill pierde velocidad (1310 → 1000 en la 3060).
-  - nota: Probable doble cuenta: búfer de staging de op-offload + caché (con caché no hace falta subir expertos). Medido B: 9,7 GB reales frente a >10,4 proyectados. También: rebalanced_ratios de la admisión sigue proporcional.
-  - actualizada: 2026-12-20
+  - nota: Desplegado 22/12. Con -ub>512 se reproyecta a 512 y se cuenta la mitad del crecimiento del búfer de cálculo; carga de inkling-2-mini: 20,3 GB reales frente a 22,7 declarados.
+  - hecho: 2026-12-22 · 0dd0569a · 0.218.0
+  - actualizada: 2026-12-22
 - [ ] #13 vLLM 0.29.x: deuda técnica upstream
   - porque: Quitar los parches fijados de vLLM 0.29.x en cuanto upstream los resuelva, para no arrastrarlos.
   - espera: upstream: vLLM resuelve los arreglos fijados en 0.29.x
@@ -74,13 +75,16 @@ siguiente: 37
   - nota: 0.212.1 (1081937c): companion_files en la descarga; 7 tests.
   - hecho: 2026-12-17
   - actualizada: 2026-12-17
-- [ ] #25 llama.cpp: micro-lote por defecto 128 (llama_cpp_ubatch_size) en todo modelo en VRAM sin ubatch del preset; medir 512/1024 y subir el valor por defecto si compensa
+- [x] #25 llama.cpp: micro-lote por defecto 128 (llama_cpp_ubatch_size) en todo modelo en VRAM sin ubatch del preset; medir 512/1024 y subir el valor por defecto si compensa
   - porque: Con el micro-lote de 128 por defecto el prefill puede ir más lento de lo necesario; si 512 o 1024 compensan, subir el valor por defecto.
-  - actualizada: 2026-12-20
-- [ ] #26 gemma4:26b corre con MTP (draft-mtp) siendo un MoE que cabe en VRAM: medir sin MTP (en Ornith y Qwen4 el MTP viejo restaba)
-  - estado: borrador
+  - nota: Default 512 desplegado 22/12 (qwen3:8b +15 % de prefill por +46 MB). Cargas de prueba de inkling-2-mini y Qwen4-35B (los que más crecían) correctas.
+  - hecho: 2026-12-22 · 0dd0569a · 0.218.0
+  - actualizada: 2026-12-22
+- [x] #26 gemma4:26b corre con MTP (draft-mtp) siendo un MoE que cabe en VRAM: medir sin MTP (en Ornith y Qwen4 el MTP viejo restaba)
   - porque: En Ornith y Qwen4 el MTP restaba velocidad; gemma4:26b, que también es MoE y cabe en VRAM, podría ir más rápido sin él.
-  - actualizada: 2026-12-20
+  - nota: Medido 22/12 en la 3090 a 131k, mismos prompts, temp 0: con MTP 183 t/s (aceptación 50–70 %), sin MTP 128 t/s. MTP compensa (+43 %): la config de gemma4:26b se queda como está.
+  - hecho: 2026-12-22
+  - actualizada: 2026-12-22
 - [x] #27 Qwen4: prefill de prompts largos ~2x más lento desde el merge de upstream (QSA por listas de filas, #33007); reportar upstream o seguir el arreglo
   - estado: descartada
   - nota: Error de medida: el medidor generaba textos distintos en el host (py3.13) y en el contenedor (py3.11). Con el mismo texto, 1607-1694 t/s frente a 1567-2106 del binario viejo.
@@ -96,6 +100,67 @@ siguiente: 37
   - prueba: #30, #31, #32, #33, #34
   - donde: máquina del tester (federada al hub)
   - actualizada: 2026-12-20
+- [x] #37 Dar permiso de escritura en GHCR al token de gh del hub
+  - tipo: accion
+  - porque: El token actual solo tiene read:packages: GHCR rechaza (403) la subida de los paquetes Vulkan y de la release 0.216.0
+  - nota: Ejecutar `gh auth refresh -h github.com -s write:packages` y completar el login en el navegador. Después aviso al agente para que publique llamacpp_mks-vulkan y llama_cpp-vulkan, etiquete v0.216.0 y lance publish-release.sh.
+  - donde: terminal del hub (asimov), usuario makespace
+  - respuesta: Hecho: el token publica en GHCR (0.216.x y 0.217.x publicadas).
+  - hecho: 2026-12-22
+  - actualizada: 2026-12-22
+- [x] #39 La tabla n-gram de Qwen4 GSQ-RCO (mmap, se queda en disco) no debe contar como RAM al planificar
+  - complejidad: media
+  - porque: «Configurar automáticamente» dice que no cabe (cuenta 21,8 GB de RAM) cuando sí cabe con 7 GB en GPU y ~12 GB en RAM
+  - nota: 0.216.2 publicada y aplicada en remoto al nodo del tester: el autoajuste ya no dice «No cabe», elige todos los expertos en RAM + 2,5 GB de caché en GPU (44k) y un peldaño extendido de 216k. Escritura 13,7 → 25,6 t/s en su RX 6650 XT (Vulkan).
+  - por: fulcrum:8c3c4182-f1c3-476c-afe2-04ffdf084a45
+  - hecho: 2026-12-21 · 81edff9c 291d17fe
+  - actualizada: 2026-12-21
+- [x] #40 Variantes de Hugging Face: no ofrecer mmproj, tablas n-gram ni MTP como modelo; bajar todas las partes de un split y mostrar el nombre del fichero
+  - complejidad: media
+  - porque: Hoy se registran entradas que no cargan (CLIP cannot be used as main model, illegal split file idx) y no se sabe qué variante elegir entre etiquetas repetidas
+  - nota: Desplegado 22/12; variantes de ggml-org/Qwen4-35B-A3B-GGUF en vivo salen con sus 3 partes.
+  - hecho: 2026-12-22 · 0b9df882 9d1d6e34 · 0.218.0
+  - actualizada: 2026-12-22
+- [x] #41 MoE en GPU pequeña: peldaño «rápido» con menos contexto y más expertos en la GPU
+  - estado: descartada
+  - complejidad: media
+  - porque: En 8 GB el autoajuste prioriza 262k de contexto y deja 38/40 capas de expertos en CPU: 11–19 t/s frente a ~60 t/s de otro motor con 131k
+  - nota: Resuelto por #39: el reparto rápido ya existía y lo bloqueaba el conteo de la tabla n-gram. En la RX 6650 XT pasa de 13,7 a 25,6 t/s. El resto de distancia con su motor (Strata en Rust, ~60 t/s) es del motor: plan #1.
+  - actualizada: 2026-12-21
+- [x] #42 Descargas: reanudar el .incomplete tras cortes y reinicios, y no contar lo parcial contra el mínimo de espacio libre
+  - complejidad: media
+  - porque: Hoy una descarga cortada no se puede reanudar (el parcial cuenta como ocupado) y reiniciar la api la empieza de cero
+  - nota: Desplegado 22/12. Fuera de alcance: Ollama pull no reanuda y no se usa hf_xet.
+  - hecho: 2026-12-22 · 0b9df882 · 0.218.0
+  - actualizada: 2026-12-22
+- [x] #45 llama.cpp: fijar en RAM los expertos de los MoE con tabla n-gram (la tabla ya se queda mapeada; faltaba que el plan lo supiera)
+  - complejidad: baja
+  - porque: Con --load-mode none la tabla n-gram de Qwen4 (21,8 GB) también se lee entera a RAM; en nodos de 32 GB el plan no puede fijar y se queda con mmap, más lento.
+  - nota: Publicado en 0.216.3 y aplicado en el nodo del tester.
+  - hecho: 2026-12-22 · 0d0bb8ce · 0.216.3
+  - actualizada: 2026-12-22
+- [ ] #46 RustingStrata como backend de oCabra y comparación con nuestro llama.cpp en el nodo del tester
+  - estado: en_curso
+  - complejidad: media
+  - porque: El tester sacó 61 t/s con RustingStrata frente a 21 nuestros; hay que saber cuánto es motor y cuánto configuración antes de decidir integrarlo.
+  - nota: Publicado 0.217.0/0.217.1/0.217.2 (main da578531). Hub y Mapache en 0.217.2 con el backend instalado. Mapache (GTX 1660, Qwen3.6-35B-A3B UD-Q4_K_M, 32k q8, mismo GGUF): RustingStrata 4,4 GB → 33-34 t/s gen y 590-610 pp (MTP 1: 31 t/s, no compensa); llamacpp_mks auto 4,3 GB → 13-17 gen y 106-132 pp. 0.217.1: clave urlsafe podía empezar por '-' (1/64 cargas fallaba). 0.217.2: logs de RS en /ocabra/diagnostics/worker-logs. Batería del tester (~/gpu-bench/tester_amd, plan 0.217.2) con fase RustingStrata tras base/MTP de Vulkan; probada contra Mapache. Falta: la ventana del tester.
+  - actualizada: 2026-12-21
+- [ ] #47 Pasar al tester el prompt para su agente y acordar la próxima ventana de pruebas
+  - tipo: accion
+  - porque: La batería remota y la comparación con RustingStrata necesitan su PC libre unos 100 minutos y su agente preparado.
+  - nota: Prompt en ~/gpu-bench/tester_amd/prompt_tester.md (prepara el PC, no tocar la GPU durante la ventana, y después medir RustingStrata y oCabra con el mismo modelo y el mismo script). Cuando esté listo, avisar para lanzar ~/gpu-bench/tester_amd/run.sh.
+  - donde: Chat con el tester
+  - actualizada: 2026-12-21
+- [ ] #48 Get models recomienda modelo+backend según el hardware y los instala con un clic
+  - complejidad: media
+  - porque: Quien instala no sabe qué motor ni qué modelo le rinden en su máquina; hoy elige a ciegas y puede quedarse con la opción lenta
+  - nota: Pedido 21/12. La ventana «Get models» (también en la primera instalación / setup.sh) muestra recomendaciones según el hardware: GPU (vendor, VRAM; NVIDIA/AMD/sin GPU), RAM, CPU y disco; cada recomendación es la pareja modelo + backend (llamacpp_mks CUDA/Vulkan/ROCm, rustingstrata…) con la cifra esperada. Al hacer clic en una: descarga el modelo, instala el backend si falta (con el flavor de GPU que toque), da de alta el modelo con su configuración automática y lo deja listo para cargar, con progreso de las dos descargas. Datos de partida: Mapache GTX 1660 6 GB / 32 GB RAM, Qwen3.6-35B-A3B UD-Q4_K_M → RustingStrata 33-34 t/s y 590-610 pp frente a llamacpp_mks 13-17 y 106-132; MoE grandes en GPU pequeña → rustingstrata candidato (pendiente de confirmar en AMD, backends#46). Reutilizar llama-fit/auto_setup para saber qué cabe y /docs/models para el rendimiento. Ver v0.160 (install.sh/setup.sh + Get models).
+  - actualizada: 2026-12-21
+- [x] #49 Descargas de Hugging Face en paralelo (8 conexiones, trozos de 64 MB) en vez de un solo flujo
+  - porque: un flujo al CDN del Hub se queda en ~120 MB/s y hf_xet no reanuda
+  - nota: Desplegado en el hub 22/12 13:09 (hueco sin tráfico).
+  - hecho: 2026-12-22 · 9ea24a00 · 0.218.1
+  - actualizada: 2026-12-22
 
 ## #1 Strata de punta a punta: descargar, preparar, configurar y servir
 - porque: Poder servir modelos con Strata desde oCabra sin pasos manuales dentro del contenedor.
@@ -151,12 +216,12 @@ siguiente: 37
   - nota: Probado en el hub: llama-server --device Vulkan0 y llama-fit-params con --device en la RTX 3060 por Vulkan.
   - hecho: 2026-12-20 · 136a0ccf
   - actualizada: 2026-12-20
-- [ ] #32 Paquete OCI llama_cpp/llamacpp_mks con Vulkan y Mesa RADV incluidos, y el instalador lo elige solo en hosts AMD
-  - estado: en_curso
+- [x] #32 Paquete OCI llama_cpp/llamacpp_mks con Vulkan y Mesa RADV incluidos, y el instalador lo elige solo en hosts AMD
   - porque: Hoy solo hay paquete CUDA y en un host AMD acaba compilando para CPU
-  - nota: Construidos y probados en el hub ocabra-backend-build:llamacpp_mks-vulkan y :llama_cpp-vulkan (Mesa 25.0.7, ~230 MB). Falta publicarlos en GHCR (llamacpp_mks-vulkan, llama_cpp-vulkan): espera el OK del usuario.
+  - nota: Paquetes Vulkan publicados y localizables desde el instalador; la prueba en la RX 6650 XT es #36.
   - por: fulcrum:8c3c4182-f1c3-476c-afe2-04ffdf084a45
-  - actualizada: 2026-12-20
+  - hecho: 2026-12-21 · 64c1ab38
+  - actualizada: 2026-12-21
 - [x] #33 setup.sh detecta AMD y monta /dev/dri con los grupos del host en la api (docker-compose.amd.yml), también al recrear desde docker-agent
   - porque: Sin /dev/dri y el grupo render el binario Vulkan no ve la tarjeta
   - nota: docker compose config validado con la capa AMD (devices + group_add, sin gpus). setup.sh solo con bash -n: sin máquina AMD.
@@ -170,3 +235,24 @@ siguiente: 37
 - [ ] #35 Medir en la RX 6650 XT: llama-bench Vulkan (y ROCm si compensa) y decidir si se publica variante ROCm
   - porque: El rendimiento real de Vulkan frente a ROCm en RDNA2 depende de la tarjeta y de la versión de Mesa
   - actualizada: 2026-12-20
+- [x] #38 Build ROCm opcional de llama.cpp para AMD (llamacpp_mks-rocm, llama_cpp-rocm) elegible al instalar
+  - complejidad: alta
+  - porque: Vulkan funciona en cualquier Radeon pero ROCm rinde más en RDNA2+; el tester debe poder probar las dos desde el hub
+  - nota: Publicado en v0.216.0; el rendimiento y que funcione en la tarjeta real los cubren #35/#36.
+  - por: fulcrum:8c3c4182-f1c3-476c-afe2-04ffdf084a45
+  - hecho: 2026-12-21 · 9f6329db
+  - actualizada: 2026-12-21
+- [x] #43 llama.cpp carga en la GPU de los nodos AMD (antes iba a CPU con --device none)
+  - complejidad: baja
+  - porque: En 0.216.0 un nodo AMD veía la Radeon pero cargaba todo en CPU; informe del tester
+  - nota: 0.216.1 publicada 21/12 y aplicada en remoto al nodo del tester (jose8davod) desde el hub: Qwen4 GSQ-RCO cargó en GPU 0, 6,9 GB de VRAM real, 13,7 t/s (lento por la configuración, ver #41).
+  - por: fulcrum:8c3c4182-f1c3-476c-afe2-04ffdf084a45
+  - hecho: 2026-12-21 · 9a470609
+  - actualizada: 2026-12-21
+- [ ] #44 Batería de pruebas lista para el próximo rato con la RX 6650 XT del tester: un comando que mide todo y lo deja como estaba
+  - estado: en_curso
+  - complejidad: media
+  - porque: El tester presta el PC poco tiempo; hay que llegar con todo preparado y no perder el rato montando pruebas.
+  - nota: Lista en ~/gpu-bench/tester_amd/ (run.sh + suite.py + plan.json + prompt_tester.md). Actualizada 22/12: la batería pone el nodo en 0.217.2; orden Vulkan base/MTP → RustingStrata (131k+MTP1, 32k, 32k+MTP2, 131k) → resto Vulkan → ROCm; tope 120 min; restaura y revoca al salir. Arreglado que solo guardaba 500 caracteres del log del worker. Fase RustingStrata probada contra Mapache; el resto, sin probar en vivo en el tester.
+  - por: fulcrum:8c3c4182-f1c3-476c-afe2-04ffdf084a45
+  - actualizada: 2026-12-22

@@ -18,3 +18,5 @@ vigentes. Léelo al empezar una tarea; abre una entrada sólo si te hace falta.
 
 - backends#1 [aprendizaje] GPUs AMD sin ROCm: todo sale de sysfs y fdinfo
 - backends#2 [aprendizaje] Vulkan en llama.cpp: --device usa nombres globales
+- backends#3 [aprendizaje] Build ROCm de llama.cpp portable: rocm/dev-ubuntu-22.04 + rocBLAS/hipBLASLt filtrados
+- backends#4 [aprendizaje] Diagnosticar un nodo federado desde el hub sin el panel
