@@ -16,6 +16,17 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.218.2 — 2026-12-22
+
+- **Realtime: `response.create` ya no confirma el audio pendiente con
+  `server_vad`.** Tras una llamada a herramienta (`function_call_output` +
+  `response.create`) se lanzaba una transcripción de más y, si en el buffer
+  solo quedaba ruido o silencio, Whisper podía inventarse un turno del usuario
+  al que el modelo respondía. Ahora, con `server_vad`, el audio se queda en el
+  buffer hasta que el VAD lo confirme. Con `turn_detection: null` (turnos
+  manuales) no cambia nada: `response.create` sigue confirmando el buffer
+  antes de responder.
+
 ## 0.218.1 — 2026-12-22
 
 - **Las descargas de Hugging Face van unas 2–3 veces más rápido.** Los

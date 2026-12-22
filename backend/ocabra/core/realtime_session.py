@@ -1933,8 +1933,14 @@ class RealtimeSession:
             )
             return
 
-        # If there is buffered audio, commit it first
-        if self.audio_buffer:
+        # Manual turns (turn_detection: null) commit the buffered audio
+        # first, since nothing else will. With server_vad the VAD owns the
+        # buffer: it commits on speech_stopped. Committing here too (until
+        # 0.218.2) ran an extra STT after every function_call_output +
+        # response.create, and transcribing the leftover noise/silence after
+        # a VAD event made Whisper hallucinate a user turn. Whatever is
+        # buffered stays for the VAD's next commit.
+        if self.audio_buffer and not self.vad_enabled:
             await self._commit_audio_only()
 
         # Allow overriding instructions and generation params for just this
