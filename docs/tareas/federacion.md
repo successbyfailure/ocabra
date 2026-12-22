@@ -4,83 +4,110 @@ objetivo: Reparto entre nodos con coste real (evicción, capacidad) y túnel rob
 prioridad: P2
 estado: activa
 creada: 2026-12-17
-siguiente: 15
+siguiente: 17
 ---
 
-- [ ] #7 Esquinas del reparto: coste de expulsar, ping-pong, reintento en otro nodo, respaldo local caro, routers federados, nodos de pago
+- [ ] #7 Reparto entre nodos: reintentar en otro nodo, evitar ping-pong, no gastar en caro lo que se sirve en local, routers federados y nodos de pago
   - estado: borrador
+  - complejidad: alta
   - porque: Sin estas reglas el reparto puede expulsar un modelo en uso habiendo un pod ocioso, o hacer ping-pong entre dos clientes.
-  - nota: Mínimo: estrategia prefer con fallback=false y excluir pods con benchmark. Falta reintento en otro peer, coste de evicción, anti ping-pong, routers federados y nodos de pago.
+  - nota: Mínimo hecho: estrategia prefer con fallback=false y excluir pods con benchmark. Falta reintento en otro peer, anti ping-pong, respaldo local caro, routers federados y nodos de pago. El coste de expulsar un modelo está en federacion#3 (hueco 2).
   - ref: docs/tasks/cloud-storage-privacy-plan.md#4. Esquinas
-  - actualizada: 2026-12-20
-- [ ] #8 Túnel: trama BYE al salir un nodo
+  - actualizada: 2026-12-22
+- [ ] #8 Un nodo que se apaga avisa a los demás en vez de parecer caído
   - estado: borrador
+  - complejidad: baja
   - porque: Si un nodo se va, el otro no se entera hasta que cae el túnel: lo ve desconectado, no retirado.
   - ref: docs/tasks/federation-tunnel-runpod-plan.md#Deuda / pendiente
-  - actualizada: 2026-12-20
-- [ ] #9 Túnel: contrapresión por stream (hoy un stream lento bloquea el socket)
+  - actualizada: 2026-12-22
+- [ ] #9 Una respuesta lenta por la federación no frena a las demás que van por el mismo túnel
   - estado: borrador
+  - complejidad: alta
   - porque: Un stream lento llena su cola y bloquea el túnel entero para las demás peticiones.
+  - nota: Hay cola de 256 por stream, pero al llenarse pausa todos los streams (federation_tunnel.py:71-73).
   - ref: docs/tasks/federation-tunnel-runpod-plan.md#Deuda / pendiente
-  - actualizada: 2026-12-20
-- [ ] #10 Túnel: TTL de saltos para reenvío en enjambres de más de 2 nodos
+  - actualizada: 2026-12-22
+- [ ] #10 Peticiones que saltan por varios nodos en federaciones de más de dos
   - estado: borrador
+  - complejidad: media
   - porque: Hoy una petición no salta a un tercer nodo; con más de dos nodos haría falta reenvío con límite de saltos.
+  - nota: Hoy la cabecera x-ocabra-federation-hop impide reenviar más de un salto (federation_tunnel.py:238); no hay contador.
   - ref: docs/tasks/federation-tunnel-runpod-plan.md#Deuda / pendiente
-  - actualizada: 2026-12-20
-- [ ] #11 Panel remoto con eventos en vivo (hoy sondea cada 5 s)
+  - actualizada: 2026-12-22
+- [ ] #11 El panel de un nodo remoto se actualiza al momento
   - estado: borrador
+  - complejidad: media
   - porque: El panel remoto se refresca cada 5 s en vez de al momento.
   - ref: docs/tasks/federation-tunnel-runpod-plan.md#Ronda 1, cierre
-  - actualizada: 2026-12-20
-- [ ] #12 Precarga en pods de modelos que no sean llama.cpp
+  - actualizada: 2026-12-22
+- [ ] #12 Los pods pueden llevar modelos de vLLM, whisper, TTS y el resto de backends
   - estado: borrador
+  - complejidad: alta
   - porque: Los pods solo pueden llevar modelos de algunos backends; el resto no se puede usar en la nube sin montarlo a mano.
-  - nota: Parcial: ya se precargan diffusers, Ollama y comfyui_video (LTX-2.5, desde 0.213.0; core/cloud/preload.py REPLICABLE_BACKENDS). Falta vLLM, whisper, TTS y el resto.
+  - nota: Parcial: ya se precargan llama.cpp (llama_cpp, llamacpp_mks), diffusers, Ollama y comfyui_video (core/cloud/preload.py, REPLICABLE_BACKENDS y LLAMA_CPP_FAMILY). Falta vLLM, whisper, TTS y el resto.
   - ref: docs/tasks/federation-tunnel-runpod-plan.md#Ronda 1, cierre
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
 - [x] #13 El heartbeat lista todos los modelos cargados
   - estado: descartada
   - nota: Ya lo filtra federation_rules (Mi servidor, mis reglas)
   - ref: docs/tasks/federation-tunnel-runpod-plan.md#Deuda / pendiente
   - actualizada: 2026-11-16
-- [ ] #14 ¿Dónde se gestiona un batch cuyo modelo está en otro nodo?
+- [ ] #14 ¿Dónde se procesa un lote (batch) cuyo modelo sólo está en otro nodo?
   - tipo: pregunta
   - porque: Un batch sobre un modelo que solo está en otro nodo probablemente falla hoy (sin verificar).
-  - nota: El procesador ya llama a los endpoints propios por ASGI (core/batch_processor.py:843), así que cada línea pasaría por la federación; falta comprobar que funciona con INTERNAL_TOKEN.
+  - nota: Hueco 5 del plan. El procesador ya llama a los endpoints propios por ASGI (core/batch_processor.py:843), así que cada línea pasaría por la federación; si funciona hoy lo comprueba federacion#15.
   - opciones: En el hub, cada línea por la federación (recomendada) — ficheros, retención y privacidad en un solo sitio; si un pod se apaga solo fallan sus líneas y se reintentan | Mandar el lote entero al nodo — menos viajes por línea, pero los ficheros salen del hub y si el pod se apaga se pierde el lote
   - ref: docs/tasks/federation-modernizacion-plan.md#Hueco 5
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
+- [ ] #15 Comprobar si hoy funciona un lote (batch) con un modelo que sólo está en otro nodo
+  - estado: borrador
+  - complejidad: baja
+  - porque: La pregunta federacion#14 se contesta mejor sabiendo si la opción recomendada ya funciona con INTERNAL_TOKEN.
+  - ref: docs/tasks/federation-modernizacion-plan.md#Hueco 5
+  - actualizada: 2026-12-22
+- [ ] #16 Los nodos anuncian sus peticiones activas reales (hoy siempre 0)
+  - estado: borrador
+  - complejidad: baja
+  - porque: El reparto entre nodos cree que todos están ociosos: el heartbeat lee un atributo que ModelManager no tiene y manda 0.
+  - comprobar: El heartbeat de un nodo con peticiones en curso manda active_requests > 0, con un test que falla sin el arreglo
+  - zona: backend/ocabra/api/internal/federation.py, backend/tests
+  - nota: api/internal/federation.py:283 hace getattr(model_manager, "active_request_count", 0) y ese atributo no existe; visto al revisar las tareas el 22/12.
+  - actualizada: 2026-12-22
 
 ## #1 Modernización de la federación (huecos 1–5)
 - porque: Que el reparto entre nodos tenga en cuenta el coste real (expulsar modelos, capacidad) y no solo la carga del momento.
-- ref: docs/tasks/federation-modernizacion-plan.md
+- ref: docs/tasks/federation-modernizacion-plan.md#Contexto
 - nota: Estrategias de reparto ya en 0.97.0; quedan los huecos y las decisiones del usuario
 
-- [ ] #2 Hueco 1: sesgo local absoluto o ponderado
+- [ ] #2 ¿El nodo local debe ganar siempre que tenga el modelo cargado, o repartir con nodos menos ocupados?
   - tipo: pregunta
   - porque: El código dice que el nodo local tiene un sesgo de -5, pero en la práctica gana siempre: el código y su documentación engañan.
-  - nota: Hueco 1: federation.py select_target; -5 <= peer_score siempre es cierto.
+  - nota: Hueco 1: en select_target (federation.py) el sesgo local de -5 siempre gana; el docstring dice otra cosa.
   - opciones: Dejarlo absoluto y corregir el docstring (recomendada) — lo local sigue ganando siempre que el modelo esté cargado aquí; solo cambia la documentación del código | Ponderarlo de verdad — con el modelo cargado aquí, algunas peticiones irían a un nodo menos ocupado: más reparto, pero más latencia y tráfico de red
   - ref: docs/tasks/federation-modernizacion-plan.md#Hueco 1
-  - actualizada: 2026-12-20
-- [ ] #3 Hueco 2: coste de evicción en el reparto
+  - actualizada: 2026-12-22
+- [ ] #3 El reparto entre nodos tiene en cuenta que cargar aquí expulsa un modelo en uso
   - estado: borrador
+  - complejidad: alta
   - porque: Hoy una carga en frío aquí puede expulsar un modelo en uso aunque un peer tenga el pedido caliente.
   - ref: docs/tasks/federation-modernizacion-plan.md#Hueco 2
-  - actualizada: 2026-12-20
-- [ ] #4 Hueco 3: el heartbeat publica capacidad real (paralelismo, huecos libres)
+  - actualizada: 2026-12-22
+- [ ] #4 Cada nodo anuncia cuántas peticiones más puede atender
   - estado: borrador
+  - complejidad: media
   - porque: El reparto no conoce el paralelismo ni los huecos libres de cada peer: ese campo llega siempre vacío.
+  - nota: Hueco 3. Parcial: el heartbeat ya manda parallelism por modelo (0376dcd4). Falta el número de huecos libres; las peticiones activas siempre llegan a 0 (federacion#16).
   - ref: docs/tasks/federation-modernizacion-plan.md#Hueco 3
-  - actualizada: 2026-12-20
-- [ ] #5 Hueco 4: supuestos que rompe un equipo de memoria unificada
+  - actualizada: 2026-12-22
+- [ ] #5 La federación entiende los equipos de memoria unificada (Apple, Strix Halo, DGX Spark)
   - estado: borrador
+  - complejidad: alta
   - porque: Un equipo de memoria unificada (Apple, Strix Halo, DGX Spark) no encaja en las cifras de VRAM por tarjeta del heartbeat.
   - ref: docs/tasks/federation-modernizacion-plan.md#Hueco 4
-  - actualizada: 2026-12-20
-- [ ] #6 Hueco 5: realtime federado (relay de WebSocket)
+  - actualizada: 2026-12-22
+- [ ] #6 Voz en tiempo real con un modelo que sólo está en otro nodo
+  - complejidad: alta
   - porque: Realtime se sirve siempre en este nodo aunque el modelo solo esté en otro: lo carga aquí (tarda y expulsa otros) o falla.
   - nota: Decidido 20/12 (el usuario lo deja a criterio técnico): relay de WebSocket al nodo que tiene el modelo cuando no está cargado aquí. Antes, comprobar qué pasos del pipeline de realtime (STT/LLM/TTS) ya pasan por la federación. Batches: federacion#14.
   - ref: docs/tasks/federation-modernizacion-plan.md#Hueco 5
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
