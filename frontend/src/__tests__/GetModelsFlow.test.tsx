@@ -216,6 +216,7 @@ describe("Get models flow", () => {
           }),
         },
       }),
+      null,
     )
   }, 10000)
   it("Ollama: proposes the tag as name, llamacpp_mks as default plus ollama, and sends them", async () => {
@@ -265,6 +266,7 @@ describe("Get models flow", () => {
         backends: ["llamacpp_mks", "ollama"],
         backendType: "llamacpp_mks",
       }),
+      null,
     )
   }, 10000)
 
@@ -294,6 +296,8 @@ describe("Get models flow", () => {
         variantId: "q4",
         label: "Q4_K_M",
         artifact: "Qwen3-8B-Q4_K_M.gguf",
+        // Sent with the download (e.g. the table a split GGUF needs).
+        companionFiles: ["ngram/Qwen3-8B-ngram-Q8_0.gguf"],
         sizeGb: 5,
         format: "gguf",
         quantization: "Q4_K_M",
@@ -328,6 +332,7 @@ describe("Get models flow", () => {
         defaultBackend: "llama_cpp",
         backends: ["llama_cpp", "llamacpp_mks"],
       }),
+      ["ngram/Qwen3-8B-ngram-Q8_0.gguf"],
     )
   }, 10000)
 
