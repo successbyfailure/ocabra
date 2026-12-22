@@ -12,48 +12,58 @@ siguiente: 12
   - ref: docs/tasks/llama-cpp-elastic-kv-plan.md#Contexto máximo medido y reserva para whisper
   - hecho: 2026-12-17
   - actualizada: 2026-12-17
-- [ ] #9 Cuestiones abiertas del plan de KV elástica
+- [ ] #9 Resolver las dudas de diseño que quedan en la KV elástica de llama.cpp
   - estado: borrador
+  - complejidad: media
   - porque: Quedan dudas de diseño (penalización de la KV unificada, umbral para pasar a dos GPU…) que condicionan las fases siguientes.
   - nota: Respondidas en la práctica: MTP se reconstruye conservando el borrador, mmproj sigue activo al recrear, margen vram_buffer_mb. Siguen abiertas: penalización de la KV unificada a un usuario único, estabilidad de la ocupación para admisión, umbral de espera para pasar a dos GPU, qué aceptaría upstream.
   - ref: docs/tasks/llama-cpp-elastic-kv-plan.md#Cuestiones abiertas
-  - actualizada: 2026-12-20
-- [ ] #10 Árbitro VRAM: lo que queda de REF-03 (con REF-05 paso 4)
+  - actualizada: 2026-12-22
+- [ ] #10 Lo que cambia la VRAM pasa entero por el árbitro (sacarlo de model_manager)
+  - complejidad: alta
   - porque: Lo que cambia la VRAM sigue repartido dentro de model_manager; moverlo al árbitro lo hace más fácil de seguir.
+  - nota: Lo que queda de REF-03; se hace junto con deuda-codigo#2 (REF-05 paso 4, trocear model_manager), que mueve los mismos ejecutores.
   - ref: docs/tasks/vram-arbiter-plan.md#Lo que queda de REF-03 y por qué
-  - actualizada: 2026-12-20
-- [ ] #11 Reserva de services.py tras abortar un arranque
+  - actualizada: 2026-12-22
+- [ ] #11 La VRAM reservada por un servicio cuyo arranque falla se libera al momento
   - estado: borrador
+  - complejidad: baja
   - porque: Un servicio reserva VRAM aunque su arranque se haya abortado, y esa memoria queda bloqueada.
+  - nota: Parcial: con el contenedor parado, el health check la libera (service_manager.py:421-435); si el contenedor sigue vivo y el arranque falla, dura hasta caducar a los 1200 s (:54, :753-765).
   - ref: docs/tasks/vram-arbiter-plan.md#Fuera de alcance de la primera versión
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
 
 ## #1 KV elástica y paralelismo dinámico en llama.cpp (Bloque 22)
 - porque: Aprovechar la VRAM con llama.cpp ajustando contexto y slots en marcha en vez de reservar el máximo fijo.
 - ref: docs/tasks/llama-cpp-elastic-kv-plan.md#Fases de trabajo
 - nota: Pool fijo, admisión, UI, canary y recreación de contexto hechos (0.65–0.68.3)
 
-- [ ] #2 Fase 0: barrido de capacidad oportunista de los presets restantes
+- [ ] #2 Medir la capacidad real de los presets de llama.cpp que aún usan una estimada
+  - complejidad: media
   - porque: Los presets sin barrer usan capacidades estimadas, no medidas.
   - ref: docs/tasks/llama-cpp-elastic-kv-plan.md#Barrido de capacidad oportunista
-  - actualizada: 2026-12-20
-- [ ] #3 Fase 2: tokenización exacta antes de cargar (hoy estimación)
+  - actualizada: 2026-12-22
+- [ ] #3 Contar los tokens exactos de una petición antes de cargar el modelo
+  - complejidad: media
   - porque: Antes de cargar el presupuesto de tokens se estima: un error admite peticiones que no caben o rechaza las que sí.
-  - nota: Parcial (v0.51): conteo exacto con /apply-template + /tokenize si hay un runtime del mismo modelo cargado (runtime_coordinator.py:214). Falta el caso antes de cargar (sigue estimate_request_token_budget).
+  - nota: Parcial (v0.51): conteo exacto con /apply-template + /tokenize si hay un runtime del mismo modelo cargado. Falta el caso antes de cargar: sigue estimate_request_token_budget (runtime_coordinator.py:300, :860).
   - ref: docs/tasks/llama-cpp-elastic-kv-plan.md#Fase 2 WeightedSlotGate
-  - actualizada: 2026-12-20
-- [ ] #4 Fase 3: soak largo en producción
+  - actualizada: 2026-12-22
+- [ ] #4 Dejar días la KV elástica en producción y comprobar que no pierde memoria ni da OOM
+  - complejidad: media
   - porque: Comprobar en producción, durante días, que la KV elástica ni pierde memoria ni da OOM.
   - ref: docs/tasks/llama-cpp-elastic-kv-plan.md#Fase 3 Corrección y rendimiento
-  - actualizada: 2026-12-20
-- [ ] #5 Fase 4: observabilidad upstreamable
+  - actualizada: 2026-12-22
+- [ ] #5 Métricas de ocupación de la KV y de los slots que llama.cpp upstream pueda aceptar
+  - complejidad: media
   - porque: Métricas de ocupación de KV y slots que upstream pueda aceptar.
   - ref: docs/tasks/llama-cpp-elastic-kv-plan.md#Fase 4 Observabilidad upstreamable
-  - actualizada: 2026-12-20
-- [ ] #6 Fase 7: contribuciones upstream
+  - actualizada: 2026-12-22
+- [ ] #6 Proponer a llama.cpp upstream lo que sirva a todos de la KV elástica
+  - complejidad: alta
   - porque: Subir a llama.cpp lo que sirva a todos para no mantenerlo solo en el fork.
   - ref: docs/tasks/llama-cpp-elastic-kv-plan.md#Fase 7 Despliegue y upstream
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
 - [x] #7 Fase 5: recreación de contexto conservando pesos
   - estado: descartada
   - nota: Hecha en 0.65–0.68.3 (orquestación automática)
