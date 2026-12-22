@@ -42,9 +42,20 @@ producción: RTX 3060 (12 GB) + RTX 3090 (24 GB).
 
 ## El proyecto
 
-- Cómo se arranca: _(pendiente)_
-- Cómo se prueba: _(pendiente)_
-- Qué no se toca sin preguntar: _(pendiente)_
+- Cómo se arranca: `docker compose up -d` (producción, en `/docker/ocabra`). En
+  desarrollo: `cd backend && python -m uvicorn ocabra.main:app --reload --port 8000`
+  y `cd frontend && npm run dev`. Migraciones: `cd backend && alembic upgrade head`.
+- Cómo se prueba: backend con y sin Postgres (`cd backend && pytest`, y
+  `env -u DATABASE_URL .venv/bin/python -m pytest -q -p no:cacheprovider`;
+  trampas en `docs/knowledge/tests.md`), `ruff check .`; frontend con
+  `npm test` y `npm run lint`. Si cambia la versión, los tests del changelog
+  (`CLAUDE.md`, «Documentación que sirve el propio servidor»).
+- Qué no se toca sin preguntar: `git push` y las etiquetas `vX.Y.Z` (publicar
+  una actualiza solos los nodos con política `auto`); `docker-compose.yml`; las
+  migraciones de Alembic existentes (no se borran); reiniciar o recrear
+  servicios de producción y cargar modelos de prueba en las GPU del hub
+  (`docs/knowledge/operacion.md`); `APP_VERSION` en `.env` (no se vuelve a
+  añadir); lo que se guarda de las peticiones (privacidad, `CLAUDE.md`).
 
 ## Cómo trabajar
 
@@ -143,7 +154,10 @@ proyecto.
 - Sin push, merge, subida de versión ni despliegue: lo integra quien te lo
   encargó.
 - La máquina es compartida: tests y builds de uno en uno y con límite de
-  memoria.
+  memoria. Es además la de producción: nada de cargar modelos en sus GPU,
+  reiniciar servicios ni matar procesos por nombre (`docs/knowledge/operacion.md`).
+- La versión y el changelog los sube quien integra: si tu cambio lo nota un
+  cliente, di qué entrada de changelog haría falta.
 - Un fallo se arregla con un test que falla antes y pasa después. Al final,
   los tests del proyecto enteros.
 - Al terminar, devuelve tus commits, la salida de los tests, las decisiones
