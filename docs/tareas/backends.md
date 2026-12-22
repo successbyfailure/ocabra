@@ -3,7 +3,7 @@ nombre: backends
 prioridad: P2
 estado: activa
 creada: 2026-12-17
-siguiente: 52
+siguiente: 53
 ---
 
 - [ ] #11 llama.cpp: la proyección con MTP suma 3,3 GB fijos con 4 slots (real ~450 MB, escala con el contexto) y bloquea MTP en modelos que caben
@@ -17,37 +17,44 @@ siguiente: 52
   - nota: Desplegado 22/12. Con -ub>512 se reproyecta a 512 y se cuenta la mitad del crecimiento del búfer de cálculo; carga de inkling-2-mini: 20,3 GB reales frente a 22,7 declarados.
   - hecho: 2026-12-22 · 0dd0569a · 0.218.0
   - actualizada: 2026-12-22
-- [ ] #13 vLLM 0.29.x: deuda técnica upstream
+- [ ] #13 Quitar los arreglos fijados de vLLM 0.29.x cuando upstream los resuelva
+  - complejidad: media
   - porque: Quitar los parches fijados de vLLM 0.29.x en cuanto upstream los resuelva, para no arrastrarlos.
   - espera: upstream: vLLM resuelve los arreglos fijados en 0.29.x
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🛠️ Deuda técnica upstream — vLLM 0.29.x
-  - actualizada: 2026-12-20
-- [ ] #14 Investigar e integrar vLLM sleep mode
+  - actualizada: 2026-12-22
+- [ ] #14 Despertar un modelo de vLLM más rápido que una carga en frío (sleep mode)
   - estado: borrador
+  - complejidad: media
   - porque: Reactivar un modelo de vLLM mucho más rápido que una carga en frío sin dejarle toda la VRAM ocupada.
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🔬 Investigación pendiente — vLLM sleep mode
-  - actualizada: 2026-12-20
-- [ ] #15 Speculative decoding en Nemotron-H híbrido
+  - actualizada: 2026-12-22
+- [ ] #15 Decodificación especulativa en Nemotron-H
+  - complejidad: media
   - porque: Acelerar Nemotron-H con decodificación especulativa cuando upstream la soporte en híbridos.
   - espera: upstream: decodificación especulativa en modelos híbridos
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🔬 Investigación pendiente — speculative en Nemotron-H híbrido
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
 - [x] #16 Paralelismo de Qwen 3.8 en Ollama
   - estado: descartada
   - porque: Con Ollama, Qwen 3.8 solo atiende una petición a la vez (num_parallel forzado a 1).
   - nota: Descartada 20/12: Qwen 3.8 ya se sirve con llama.cpp, el paralelismo en Ollama no hace falta.
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#Revalidación pendiente — paralelismo de Qwen 3.8 en Ollama
   - actualizada: 2026-12-20
-- [ ] #17 Cuarentena de backends sin uso
+- [ ] #17 Apartar los backends que casi no se usan
   - estado: borrador
+  - complejidad: media
   - porque: Siete backends casi sin uso (sglang, tensorrt_llm, voxtral…) cuestan mantenimiento y tiempo de tests.
+  - nota: Candidatos: sglang, tensorrt_llm, voxtral, tts, chatterbox, vibeasr, bitnet (también listados en deuda-codigo#23). Aprobarla es decidir cuáles.
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#Decisiones aplazadas
-  - actualizada: 2026-12-20
-- [ ] #18 OpenAI Responses API
+  - actualizada: 2026-12-22
+- [ ] #18 Los clientes que usan la API Responses de OpenAI (/v1/responses) funcionan
   - estado: borrador
+  - complejidad: alta
   - porque: Los clientes que usan /v1/responses reciben 404; habría que evaluar soportarlo traduciéndolo a Chat Completions.
+  - nota: 22/12: no existe la ruta (sólo aparece en un mapeo de core/admission.py).
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#Decisiones aplazadas
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
 - [x] #19 Validación manual de TRT-LLM multi-engine
   - estado: descartada
   - nota: TRT-LLM sin uso en producción
@@ -139,32 +146,37 @@ siguiente: 52
   - nota: Publicado en 0.216.3 y aplicado en el nodo del tester.
   - hecho: 2026-12-22 · 0d0bb8ce · 0.216.3
   - actualizada: 2026-12-22
-- [ ] #46 RustingStrata como backend de oCabra y comparación con nuestro llama.cpp en el nodo del tester
+- [ ] #46 Saber cuánto de la ventaja de RustingStrata en el PC del tester es del motor y cuánto de configuración
   - estado: en_curso
   - complejidad: media
   - porque: El tester sacó 61 t/s con RustingStrata frente a 21 nuestros; hay que saber cuánto es motor y cuánto configuración antes de decidir integrarlo.
-  - nota: Publicado 0.217.0/0.217.1/0.217.2 (main da578531). Hub y Mapache en 0.217.2 con el backend instalado. Mapache (GTX 1660, Qwen3.6-35B-A3B UD-Q4_K_M, 32k q8, mismo GGUF): RustingStrata 4,4 GB → 33-34 t/s gen y 590-610 pp (MTP 1: 31 t/s, no compensa); llamacpp_mks auto 4,3 GB → 13-17 gen y 106-132 pp. 0.217.1: clave urlsafe podía empezar por '-' (1/64 cargas fallaba). 0.217.2: logs de RS en /ocabra/diagnostics/worker-logs. Batería del tester (~/gpu-bench/tester_amd, plan 0.217.2) con fase RustingStrata tras base/MTP de Vulkan; probada contra Mapache. Falta: la ventana del tester.
-  - actualizada: 2026-12-21
+  - nota: Mapache: RustingStrata 33–34 t/s frente a 13–17 de llamacpp_mks. Lo hecho, las medidas y lo que falta, en su detalle.
+  - espera: #47
+  - revisar: 2026-12-22 · La sesión que la llevaba acabó con todo publicado (0.217.2) y probado contra Mapache; sólo falta la ventana del tester
+  - actualizada: 2026-12-22
 - [ ] #47 Pasar al tester el prompt para su agente y acordar la próxima ventana de pruebas
   - tipo: accion
   - porque: Su agente hace la batería y el diagnóstico en su PC: necesita el prompt, una API key de administrador y el PC libre alrededor de 1 hora.
   - nota: Pasarle el prompt corto por el chat; las instrucciones completas están en docs/benchmarks/tester-amd/README.md. El tester crea la API key y devuelve el informe y el .tar.gz de resultados. No hay que lanzar nada desde el hub.
   - donde: Chat con el tester
   - actualizada: 2026-12-22
-- [ ] #48 Get models recomienda modelo+backend según el hardware y los instala con un clic
-  - complejidad: media
+- [ ] #48 «Get models» recomienda modelo y backend según el hardware y los instala con un clic
+  - complejidad: alta
   - porque: Quien instala no sabe qué motor ni qué modelo le rinden en su máquina; hoy elige a ciegas y puede quedarse con la opción lenta
-  - nota: Pedido 21/12. La ventana «Get models» (también en la primera instalación / setup.sh) muestra recomendaciones según el hardware: GPU (vendor, VRAM; NVIDIA/AMD/sin GPU), RAM, CPU y disco; cada recomendación es la pareja modelo + backend (llamacpp_mks CUDA/Vulkan/ROCm, rustingstrata…) con la cifra esperada. Al hacer clic en una: descarga el modelo, instala el backend si falta (con el flavor de GPU que toque), da de alta el modelo con su configuración automática y lo deja listo para cargar, con progreso de las dos descargas. Datos de partida: Mapache GTX 1660 6 GB / 32 GB RAM, Qwen3.6-35B-A3B UD-Q4_K_M → RustingStrata 33-34 t/s y 590-610 pp frente a llamacpp_mks 13-17 y 106-132; MoE grandes en GPU pequeña → rustingstrata candidato (pendiente de confirmar en AMD, backends#46). Reutilizar llama-fit/auto_setup para saber qué cabe y /docs/models para el rendimiento. Ver v0.160 (install.sh/setup.sh + Get models).
-  - actualizada: 2026-12-21
+  - nota: Pedido 21/12. Qué cambia, de dónde salen los datos y lo que queda fuera, en su detalle.
+  - actualizada: 2026-12-22
 - [x] #49 Descargas de Hugging Face en paralelo (8 conexiones, trozos de 64 MB) en vez de un solo flujo
   - porque: un flujo al CDN del Hub se queda en ~120 MB/s y hf_xet no reanuda
   - nota: Desplegado en el hub 22/12 13:09 (hueco sin tráfico).
   - hecho: 2026-12-22 · 9ea24a00 · 0.218.1
   - actualizada: 2026-12-22
-- [ ] #50 Medir Basalt-Ampere frente a llamacpp_mks con Qwen4-35B en la 3090
+- [ ] #50 Medir si Basalt-Ampere genera más rápido que nuestro llama.cpp con Qwen4-35B en la 3090
   - estado: en_curso
+  - complejidad: media
   - porque: Un fork para la serie 30 publica +45 % de generación; hay que comprobarlo en nuestro equipo antes de decidir si se integra
-  - nota: 22/12: fork compilado (imagen basalt-ampere:test, solo sm_86/qwen4exp); nuestro Q4_K_M de producción se convierte tal cual a .basalt (35 GB, 4 min) + DFlash2. Primer intento parado: la caché de expertos y la tabla n-gram bloquearon ~21 GB de RAM y el host se ahogó ~3 min (carga 241, healthcheck de Ollama caducado; recuperado). Único dato: ~145 t/s sin borrador, 21 GB de VRAM, 64k int8, host saturado. FALTA la medida de llama.cpp en las mismas condiciones. run.sh corregido (tope 12 GB de RAM, --ple-io direct, parada por RAM/carga/tráfico), sin relanzar. Todo en ~/gpu-bench/basalt; entrada temporal llamacpp_mks/prueba-qwen4-3090 por borrar.
+  - nota: Primer intento parado por ahogar el host; ~145 t/s sin borrador con el host saturado. Detalle con lo hecho y lo que falta.
+  - espera: #52
+  - revisar: 2026-12-22 · La sesión que la llevaba la dejó parada tras ahogar el host en el primer intento; run.sh corregido sin relanzar, falta la medida de llama.cpp en las mismas condiciones
   - actualizada: 2026-12-22
 - [ ] #51 La configuración automática tiene en cuenta la VRAM que ya gasta el escritorio
   - estado: borrador
@@ -172,47 +184,70 @@ siguiente: 52
   - porque: En PCs con pantalla, el reparto se calcula con la VRAM total y el modelo recién configurado no carga (error 409).
   - nota: Visto el 22/12 en Mapache (6 GB, escritorio 909 MB): llama.cpp pedía 4842–5098 MB con 4723 libres, y RustingStrata sin tope pide siempre 6144 MB. Aprobarla implica que el auto-setup reserve lo que gastan procesos ajenos a oCabra y que RustingStrata calcule su tope solo.
   - actualizada: 2026-12-22
+- [ ] #52 ¿Relanzo la medida de Basalt-Ampere en la 3090 del hub?
+  - tipo: pregunta
+  - porque: El primer intento ahogó el host unos 3 minutos (21 GB de RAM fijada); quedó parada a la espera de tu visto bueno.
+  - opciones: Relanzar en una ventana sin tráfico con el tope de 12 GB de RAM ya puesto (recomendada) — se mide en nuestro equipo real; riesgo acotado por la parada automática por RAM, carga y tráfico | Medirla en un pod con una 3090 — sin riesgo para producción, cuesta el pod y no es nuestra máquina | Dejarla — no se decide si se integra
+  - actualizada: 2026-12-22
 
 ## #1 Strata de punta a punta: descargar, preparar, configurar y servir
 - porque: Poder servir modelos con Strata desde oCabra sin pasos manuales dentro del contenedor.
-- nota: Hoy solo sirve un modelo preparado a mano (0.212.0: model_name arreglado). Mínimo = tareas 1-4 (usable por API sin exec en el contenedor); completo = 5-9. Medido 17/12: llama mks gana o empata salvo prefill caliente del coder (2393 vs 984) — prioridad baja. Detalle y receta manual en memoria project_strata_vs_llamamks_dec17.
+- nota: Hoy sólo sirve un modelo preparado a mano. Mínimo = #2–#5 (usable por API sin exec en el contenedor); completo = #6–#10. Prioridad baja: llama mks gana o empata salvo el prefill caliente. Medidas y receta manual, en el detalle del plan.
 
-- [ ] #2 [mínimo] El instalador del backend instala también el motor (strata update --no-control, cuda12/13 según driver) y los motores de forma de Qwen4 bajo demanda
+- [ ] #2 Instalar el backend Strata deja también su motor instalado
   - estado: borrador
+  - complejidad: media
   - porque: Sin esto el motor de Strata hay que instalarlo a mano dentro del contenedor.
-  - actualizada: 2026-12-20
-- [ ] #3 [mínimo] Operación «Preparar para Strata» (API + trabajo con progreso): setup.py --setup --no-start con STRATA_CONTROL_INSTALL=1, gguf-dir del modelo ya descargado (enlace .gguf para blobs de Ollama), run config copiado a strata-data/configs/
+  - nota: Mínimo. strata update --no-control (cuda12/13 según el driver) y los motores de forma de Qwen4 bajo demanda. Hoy install_strata.sh sólo instala el paquete de control.
+  - actualizada: 2026-12-22
+- [ ] #3 Preparar un modelo para Strata desde la API, con progreso
   - estado: borrador
+  - complejidad: media
   - porque: Preparar un modelo para Strata hoy exige ejecutar setup.py a mano en el contenedor.
-  - actualizada: 2026-12-20
-- [ ] #4 [mínimo] Alta automática Strata: registrar strata/<modelo> con config_path, GPU/contexto/slots leídos del run config, _runtime.capacity_vram_by_gpu_mb = VRAM entera de las GPU que usa, y crear el perfil (hoy no se crea por compartir nombre lógico con la versión llama.cpp)
+  - nota: Mínimo. setup.py --setup --no-start con STRATA_CONTROL_INSTALL=1 sobre el gguf-dir ya descargado (enlace .gguf para blobs de Ollama) y run config copiado a strata-data/configs/.
+  - actualizada: 2026-12-22
+- [ ] #4 Un modelo preparado para Strata se da de alta solo, con su perfil
   - estado: borrador
+  - complejidad: media
   - porque: Sin alta automática el modelo Strata no aparece con su perfil y hay que registrarlo a mano.
-  - actualizada: 2026-12-20
-- [ ] #5 [mínimo] La admisión respeta las GPU del run config (hoy falla si el planificador elige otras) y test e2e: preparar → cargar → chat/tools/stream → descargar
+  - nota: Mínimo. Registrar strata/<modelo> con config_path, GPU/contexto/slots del run config y _runtime.capacity_vram_by_gpu_mb = VRAM entera de sus GPU; crear el perfil (hoy no se crea por compartir nombre lógico con la versión llama.cpp).
+  - actualizada: 2026-12-22
+- [ ] #5 Un modelo Strata carga en las GPU de su preparación aunque el planificador prefiera otras
   - estado: borrador
+  - complejidad: media
   - porque: Hoy la carga falla si el planificador elige GPU distintas de las del run config.
-  - actualizada: 2026-12-20
-- [ ] #6 [completo] Buscador de descarga con variantes Strata (familias soportadas, formato .strata de Qwen4 Compact/Balanced/Ultra, Inkling, Hy4, Ling) y descarga en su formato
+  - nota: Mínimo. Y test de punta a punta: preparar → cargar → chat/tools/stream → descargar.
+  - actualizada: 2026-12-22
+- [ ] #6 Descargar desde el buscador las variantes en formato Strata
   - estado: borrador
+  - complejidad: media
   - porque: Poder descargar las variantes en formato Strata (Qwen4 Compact/Balanced/Ultra…) desde el buscador.
-  - actualizada: 2026-12-20
-- [ ] #7 [completo] Editor del modelo: sección Strata (contexto, slots, visión, MTP/DFlash2, layer split) que re-ejecuta la preparación; aviso de familias no soportadas (gpt-oss, Gemma 4)
+  - nota: Completo. Familias soportadas; .strata de Qwen4 Compact/Balanced/Ultra, Inkling, Hy4, Ling.
+  - actualizada: 2026-12-22
+- [ ] #7 Cambiar contexto, slots o MTP de un modelo Strata desde el editor del panel
   - estado: borrador
+  - complejidad: media
   - porque: Cambiar contexto, slots o MTP de un modelo Strata desde el panel en vez de repetir la preparación a mano.
-  - actualizada: 2026-12-20
-- [ ] #8 [completo] Preparar en nodos remotos (Mapache, pods) por la federación, sin exec en el contenedor
+  - nota: Completo. Sección Strata (contexto, slots, visión, MTP/DFlash2, layer split) que vuelve a preparar; aviso en familias no soportadas (gpt-oss, Gemma 4).
+  - actualizada: 2026-12-22
+- [ ] #8 Preparar modelos Strata en nodos remotos y pods por la federación
   - estado: borrador
+  - complejidad: media
   - porque: Usar Strata en Mapache y en pods, donde no se puede entrar al contenedor.
-  - actualizada: 2026-12-20
-- [ ] #9 [completo] Medir la VRAM real tras cargar y recalibrar la reserva (Strata agarra toda la libre: KV elástico/caché de expertos) para no bloquear el resto de modelos de la tarjeta
+  - nota: Completo.
+  - actualizada: 2026-12-22
+- [ ] #9 Un modelo Strata no bloquea al resto de modelos de su tarjeta
   - estado: borrador
+  - complejidad: media
   - porque: Strata se queda con toda la VRAM libre y, sin recalibrar la reserva, bloquea al resto de modelos de la tarjeta.
-  - actualizada: 2026-12-20
-- [ ] #10 [completo] Changelog + docs (/docs/models) + quitar pasos manuales de la memoria; volver a medir contra llama mks con la versión de Strata del momento
+  - nota: Completo. Medir la VRAM real tras cargar y recalibrar la reserva: Strata agarra toda la libre (KV elástica, caché de expertos).
+  - actualizada: 2026-12-22
+- [ ] #10 Documentar Strata para los clientes y volver a medirlo contra llama.cpp
   - estado: borrador
+  - complejidad: baja
   - porque: Que los clientes sepan que existe y cómo rinde, y comprobar que sigue compensando frente a llama.cpp.
-  - actualizada: 2026-12-20
+  - nota: Completo. Changelog + /docs/models; volver a medir con la versión de Strata del momento.
+  - actualizada: 2026-12-22
 
 ## #29 GPUs AMD con llama.cpp Vulkan (tester con RX 6650 XT)
 - porque: Sin esto un nodo con Radeon no ve su GPU y corre todo en CPU; además hay que poder diagnosticarlo y actualizarlo desde el hub por la federación
@@ -243,9 +278,11 @@ siguiente: 52
   - nota: GET /ocabra/diagnostics/gpu y worker-logs + sección en el diálogo Diagnóstico; tests backend y frontend. Requiere que el nodo del tester corra ≥0.216.0.
   - hecho: 2026-12-20 · 136a0ccf
   - actualizada: 2026-12-20
-- [ ] #35 Medir en la RX 6650 XT: llama-bench Vulkan (y ROCm si compensa) y decidir si se publica variante ROCm
+- [ ] #35 Medir la RX 6650 XT del tester con Vulkan y ROCm y decidir si se publica ROCm
+  - complejidad: baja
   - porque: El rendimiento real de Vulkan frente a ROCm en RDNA2 depende de la tarjeta y de la versión de Mesa
-  - actualizada: 2026-12-20
+  - espera: #47
+  - actualizada: 2026-12-22
 - [x] #38 Build ROCm opcional de llama.cpp para AMD (llamacpp_mks-rocm, llama_cpp-rocm) elegible al instalar
   - complejidad: alta
   - porque: Vulkan funciona en cualquier Radeon pero ROCm rinde más en RDNA2+; el tester debe poder probar las dos desde el hub
