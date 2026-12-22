@@ -13,6 +13,13 @@ enlaza. Este fichero lo genera `python3 .fulcrum/bin/knowledge mapa`.
 | Arquitectura | [ARQUITECTURA.md](ARQUITECTURA.md) | ¿Cómo está montado hoy? |
 | Informes | [informes/](informes/) | ¿Qué encontró tal revisión? (con fecha, no se retocan) |
 
+Otras carpetas de docs/:
+
+- [archive/](archive/)
+- [benchmarks/](benchmarks/)
+- [tasks/](tasks/)
+- [training/](training/)
+
 Fuera de esos sitios (antiguos o por colocar):
 
 - [API.md](API.md)

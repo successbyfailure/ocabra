@@ -125,3 +125,26 @@ Coordínate con ellos con las herramientas de Fulcrum (servidor MCP `fulcrum`).
 - Haz commit sólo de tus ficheros (`git add <ruta>`), nunca `git add -A` ni
   `git commit -a`.
 - Si ves cambios que no son tuyos, no los reviertas ni los incluyas.
+
+## Reglas del coder
+
+Las sigue cada sesión que un agente (el del proyecto) lanza para un encargo:
+Fulcrum se las pasa con él, así que el encargo sólo trae lo propio de la
+tarea. No van con quien trabaja directamente con el usuario. Ajústalas a este
+proyecto.
+
+- Trabaja en un worktree propio creado desde la rama principal, siempre en
+  `.worktrees/<nombre>` dentro del proyecto
+  (`git worktree add .worktrees/<nombre> -b <nombre> main`), no en la
+  carpeta del proyecto ni fuera de ella: ahí Fulcrum lo ve y avisa de lo que
+  queda sin integrar. Si el encargo lleva tarea, llámalo como ella
+  (`agentes-180`). Si el encargo ya te deja en uno, sigue en él.
+- Haz commit sólo de tus ficheros, por nombre (`git add <ruta>`).
+- Sin push, merge, subida de versión ni despliegue: lo integra quien te lo
+  encargó.
+- La máquina es compartida: tests y builds de uno en uno y con límite de
+  memoria.
+- Un fallo se arregla con un test que falla antes y pasa después. Al final,
+  los tests del proyecto enteros.
+- Al terminar, devuelve tus commits, la salida de los tests, las decisiones
+  que tomaste y lo que no pudiste comprobar.
