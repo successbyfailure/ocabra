@@ -3,7 +3,7 @@ nombre: backends
 prioridad: P2
 estado: activa
 creada: 2026-12-17
-siguiente: 50
+siguiente: 51
 ---
 
 - [ ] #11 llama.cpp: la proyección con MTP suma 3,3 GB fijos con 4 slots (real ~450 MB, escala con el contexto) y bloquea MTP en modelos que caben
@@ -148,9 +148,9 @@ siguiente: 50
 - [ ] #47 Pasar al tester el prompt para su agente y acordar la próxima ventana de pruebas
   - tipo: accion
   - porque: La batería remota y la comparación con RustingStrata necesitan su PC libre unos 100 minutos y su agente preparado.
-  - nota: Prompt en ~/gpu-bench/tester_amd/prompt_tester.md (prepara el PC, no tocar la GPU durante la ventana, y después medir RustingStrata y oCabra con el mismo modelo y el mismo script). Cuando esté listo, avisar para lanzar ~/gpu-bench/tester_amd/run.sh.
+  - nota: Prompt completo en docs/benchmarks/tester-amd/README.md (con bench_compare.py al lado); por el chat se pasa la versión corta que lo enlaza. Cuando el tester esté listo, avisar para lanzar ~/gpu-bench/tester_amd/run.sh.
   - donde: Chat con el tester
-  - actualizada: 2026-12-21
+  - actualizada: 2026-12-22
 - [ ] #48 Get models recomienda modelo+backend según el hardware y los instala con un clic
   - complejidad: media
   - porque: Quien instala no sabe qué motor ni qué modelo le rinden en su máquina; hoy elige a ciegas y puede quedarse con la opción lenta
@@ -160,6 +160,11 @@ siguiente: 50
   - porque: un flujo al CDN del Hub se queda en ~120 MB/s y hf_xet no reanuda
   - nota: Desplegado en el hub 22/12 13:09 (hueco sin tráfico).
   - hecho: 2026-12-22 · 9ea24a00 · 0.218.1
+  - actualizada: 2026-12-22
+- [ ] #50 Medir Basalt-Ampere frente a llamacpp_mks con Qwen4-35B en la 3090
+  - estado: en_curso
+  - porque: Un fork para la serie 30 publica +45 % de generación; hay que comprobarlo en nuestro equipo antes de decidir si se integra
+  - nota: 22/12: fork compilado (imagen basalt-ampere:test, solo sm_86/qwen4exp); nuestro Q4_K_M de producción se convierte tal cual a .basalt (35 GB, 4 min) + DFlash2. Primer intento parado: la caché de expertos y la tabla n-gram bloquearon ~21 GB de RAM y el host se ahogó ~3 min (carga 241, healthcheck de Ollama caducado; recuperado). Único dato: ~145 t/s sin borrador, 21 GB de VRAM, 64k int8, host saturado. FALTA la medida de llama.cpp en las mismas condiciones. run.sh corregido (tope 12 GB de RAM, --ple-io direct, parada por RAM/carga/tráfico), sin relanzar. Todo en ~/gpu-bench/basalt; entrada temporal llamacpp_mks/prueba-qwen4-3090 por borrar.
   - actualizada: 2026-12-22
 
 ## #1 Strata de punta a punta: descargar, preparar, configurar y servir
