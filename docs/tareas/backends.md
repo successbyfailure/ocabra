@@ -1,9 +1,10 @@
 ---
 nombre: backends
+objetivo: Que cada motor de inferencia se instale, cargue y rinda bien en cualquier nodo (NVIDIA, AMD, CPU) y que su memoria proyectada acierte
 prioridad: P2
 estado: activa
 creada: 2026-12-17
-siguiente: 53
+siguiente: 55
 ---
 
 - [ ] #11 llama.cpp: la proyección con MTP suma 3,3 GB fijos con 4 slots (real ~450 MB, escala con el contexto) y bloquea MTP en modelos que caben
@@ -19,7 +20,7 @@ siguiente: 53
   - actualizada: 2026-12-22
 - [ ] #13 Quitar los arreglos fijados de vLLM 0.29.x cuando upstream los resuelva
   - complejidad: media
-  - porque: Quitar los parches fijados de vLLM 0.29.x en cuanto upstream los resuelva, para no arrastrarlos.
+  - porque: Los pines puestos a mano para vLLM 0.29.x (p. ej. openai>=2.25.0) se quedan aunque ya no hagan falta y pueden chocar con la siguiente versión.
   - espera: upstream: vLLM resuelve los arreglos fijados en 0.29.x
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🛠️ Deuda técnica upstream — vLLM 0.29.x
   - actualizada: 2026-12-22
@@ -45,7 +46,8 @@ siguiente: 53
   - estado: borrador
   - complejidad: media
   - porque: Siete backends casi sin uso (sglang, tensorrt_llm, voxtral…) cuestan mantenimiento y tiempo de tests.
-  - nota: Candidatos: sglang, tensorrt_llm, voxtral, tts, chatterbox, vibeasr, bitnet (también listados en deuda-codigo#23). Aprobarla es decidir cuáles.
+  - nota: Candidatos: sglang, tensorrt_llm, voxtral, tts, chatterbox, vibeasr, bitnet (también listados en deuda-codigo#23). Cuáles, en backends#53.
+  - espera: #53
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#Decisiones aplazadas
   - actualizada: 2026-12-22
 - [ ] #18 Los clientes que usan la API Responses de OpenAI (/v1/responses) funcionan
@@ -164,6 +166,7 @@ siguiente: 53
   - complejidad: alta
   - porque: Quien instala no sabe qué motor ni qué modelo le rinden en su máquina; hoy elige a ciegas y puede quedarse con la opción lenta
   - nota: Pedido 21/12. Qué cambia, de dónde salen los datos y lo que queda fuera, en su detalle.
+  - espera: #54
   - actualizada: 2026-12-22
 - [x] #49 Descargas de Hugging Face en paralelo (8 conexiones, trozos de 64 MB) en vez de un solo flujo
   - porque: un flujo al CDN del Hub se queda en ~120 MB/s y hf_xet no reanuda
@@ -188,6 +191,18 @@ siguiente: 53
   - tipo: pregunta
   - porque: El primer intento ahogó el host unos 3 minutos (21 GB de RAM fijada); quedó parada a la espera de tu visto bueno.
   - opciones: Relanzar en una ventana sin tráfico con el tope de 12 GB de RAM ya puesto (recomendada) — se mide en nuestro equipo real; riesgo acotado por la parada automática por RAM, carga y tráfico | Medirla en un pod con una 3090 — sin riesgo para producción, cuesta el pod y no es nuestra máquina | Dejarla — no se decide si se integra
+  - actualizada: 2026-12-22
+- [ ] #53 ¿Qué backends casi sin uso se apartan?
+  - tipo: pregunta
+  - porque: backends#17 propone apartar siete backends (sglang, tensorrt_llm, voxtral, tts, chatterbox, vibeasr, bitnet) y aprobarla es elegir cuáles; cada uno cuesta mantenimiento y tiempo de tests.
+  - opciones: Los que no tengan ningún modelo dado de alta en el hub ni en los nodos (recomendada) — el agente lo mira antes y no se rompe nada en uso; los demás siguen | Los siete — menos código y tests, pero hay que dar de baja o migrar los modelos que los usen | Ninguno por ahora — todo sigue como está
+  - ref: docs/archive/ROADMAP-hasta-2026-12.md#Decisiones aplazadas
+  - actualizada: 2026-12-22
+- [ ] #54 ¿Cómo se mantiene la tabla de recomendaciones de «Get models»?
+  - tipo: pregunta
+  - porque: backends#48 necesita saber de dónde salen las cifras que se recomiendan; su detalle lo deja por decidir.
+  - opciones: A mano, en un fichero del repo que se repasa al publicar (recomendada) — sencillo y se puede empezar ya; puede quedarse viejo si nadie lo repasa | Calculada desde los benchmarks — siempre al día, pero sólo cubre lo medido en nuestras máquinas y depende de que haya ejecuciones recientes
+  - ref: docs/tareas/backends/48-get-models-recomienda-modelo-backend-segun-el-ha.md#Queda fuera / por decidir
   - actualizada: 2026-12-22
 
 ## #1 Strata de punta a punta: descargar, preparar, configurar y servir
@@ -278,9 +293,10 @@ siguiente: 53
   - nota: GET /ocabra/diagnostics/gpu y worker-logs + sección en el diálogo Diagnóstico; tests backend y frontend. Requiere que el nodo del tester corra ≥0.216.0.
   - hecho: 2026-12-20 · 136a0ccf
   - actualizada: 2026-12-20
-- [ ] #35 Medir la RX 6650 XT del tester con Vulkan y ROCm y decidir si se publica ROCm
+- [ ] #35 Comparar en la RX 6650 XT del tester la velocidad de llama.cpp con Vulkan y con ROCm
   - complejidad: baja
   - porque: El rendimiento real de Vulkan frente a ROCm en RDNA2 depende de la tarjeta y de la versión de Mesa
+  - nota: Los dos builds están publicados desde 0.216.0 (backends#38); ROCm va en una segunda tanda opcional de la batería.
   - espera: #47
   - actualizada: 2026-12-22
 - [x] #38 Build ROCm opcional de llama.cpp para AMD (llamacpp_mks-rocm, llama_cpp-rocm) elegible al instalar
