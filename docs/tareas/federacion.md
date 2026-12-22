@@ -4,16 +4,9 @@ objetivo: Reparto entre nodos con coste real (evicción, capacidad) y túnel rob
 prioridad: P2
 estado: activa
 creada: 2026-12-17
-siguiente: 17
+siguiente: 22
 ---
 
-- [ ] #7 Reparto entre nodos: reintentar en otro nodo, evitar ping-pong, no gastar en caro lo que se sirve en local, routers federados y nodos de pago
-  - estado: borrador
-  - complejidad: alta
-  - porque: Sin estas reglas el reparto puede expulsar un modelo en uso habiendo un pod ocioso, o hacer ping-pong entre dos clientes.
-  - nota: Mínimo hecho: estrategia prefer con fallback=false y excluir pods con benchmark. Falta reintento en otro peer, anti ping-pong, respaldo local caro, routers federados y nodos de pago. El coste de expulsar un modelo está en federacion#3 (hueco 2).
-  - ref: docs/tasks/cloud-storage-privacy-plan.md#4. Esquinas
-  - actualizada: 2026-12-22
 - [ ] #8 Un nodo que se apaga avisa a los demás en vez de parecer caído
   - estado: borrador
   - complejidad: baja
@@ -110,4 +103,40 @@ siguiente: 17
   - porque: Realtime se sirve siempre en este nodo aunque el modelo solo esté en otro: lo carga aquí (tarda y expulsa otros) o falla.
   - nota: Decidido 20/12 (el usuario lo deja a criterio técnico): relay de WebSocket al nodo que tiene el modelo cuando no está cargado aquí. Antes, comprobar qué pasos del pipeline de realtime (STT/LLM/TTS) ya pasan por la federación. Batches: federacion#14.
   - ref: docs/tasks/federation-modernizacion-plan.md#Hueco 5
+  - actualizada: 2026-12-22
+
+## #7 El reparto entre nodos acierta ante rechazos, expulsiones en bucle y costes
+- porque: Sin estas reglas el reparto puede expulsar un modelo en uso habiendo un pod ocioso, hacer ping-pong entre dos clientes o gastar en un pod lo que se sirve en local.
+- ref: docs/tasks/cloud-storage-privacy-plan.md#4. Esquinas para cuando se aborden las estrategias de reparto y error
+- nota: Mínimo hecho: estrategia prefer con fallback=false y excluir pods con benchmark. El coste de expulsar un modelo está en federacion#3 (hueco 2).
+
+- [ ] #17 Si un nodo rechaza una petición por sus reglas, se prueba el siguiente que tenga el modelo cargado
+  - estado: borrador
+  - complejidad: alta
+  - porque: Hoy un 429 por cuota o un 503 por modelo frío de un nodo hace caer la petición a local, aunque otro nodo la serviría al momento.
+  - ref: docs/tasks/cloud-storage-privacy-plan.md#4. Esquinas para cuando se aborden las estrategias de reparto y error
+  - actualizada: 2026-12-22
+- [ ] #18 Dos clientes cuyos modelos no caben juntos dejan de expulsarse en bucle: uno se manda a otro nodo
+  - estado: borrador
+  - complejidad: alta
+  - porque: Dos clientes que no caben juntos se expulsan el modelo el uno al otro sin parar (nemotron ↔ gemma4, 16/11) y los dos pagan cargas en frío.
+  - ref: docs/tasks/cloud-storage-privacy-plan.md#4. Esquinas para cuando se aborden las estrategias de reparto y error
+  - actualizada: 2026-12-22
+- [ ] #19 Cuando falla un nodo remoto no se dispara aquí una carga en frío que expulse un modelo en uso
+  - estado: borrador
+  - complejidad: media
+  - porque: El respaldo local tras un fallo del peer puede cargar en frío y echar un modelo en uso; a veces es mejor devolver el error.
+  - ref: docs/tasks/cloud-storage-privacy-plan.md#4. Esquinas para cuando se aborden las estrategias de reparto y error
+  - actualizada: 2026-12-22
+- [ ] #20 Los routers federados eligen destino teniendo en cuenta la latencia de red y el coste del pod
+  - estado: borrador
+  - complejidad: media
+  - porque: Hoy un router manda al primer destino con el modelo cargado en cualquier nodo, aunque sea un pod de pago o esté lejos.
+  - ref: docs/tasks/cloud-storage-privacy-plan.md#4. Esquinas para cuando se aborden las estrategias de reparto y error
+  - actualizada: 2026-12-22
+- [ ] #21 ¿Se prefiere usar un pod ya pagado o cargar aquí cuando hay sitio en los dos?
+  - tipo: pregunta
+  - porque: La regla de reparto con nodos de pago es una política tuya; sin ella el reparto no sabe qué priorizar.
+  - opciones: Usar el pod mientras esté encendido y cargar aquí sólo si no lo tiene (recomendada) — se aprovecha lo que ya se paga y no se expulsa nada aquí; más latencia de red | Cargar aquí si cabe y dejar el pod para cuando no — menos latencia, pero el pod puede estar pagándose ocioso y las cargas aquí pueden echar otros modelos
+  - ref: docs/tasks/cloud-storage-privacy-plan.md#4. Esquinas para cuando se aborden las estrategias de reparto y error
   - actualizada: 2026-12-22
