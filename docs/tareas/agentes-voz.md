@@ -4,7 +4,7 @@ objetivo: Agentes (MCP, subagentes) y canal de voz Realtime completos
 prioridad: P2
 estado: activa
 creada: 2026-12-17
-siguiente: 13
+siguiente: 14
 ---
 
 - [ ] #1 Los subagentes usan la temperatura y el tope de salida que pidió el agente padre
@@ -16,26 +16,26 @@ siguiente: 13
   - actualizada: 2026-12-22
 - [ ] #2 Un agente puede pasar la conversación entera a otro (handoff)
   - complejidad: alta
-  - porque: Que un agente pueda pasar la conversación entera a otro en vez de solo delegarle una subtarea.
+  - porque: Hoy un agente sólo puede delegar una subtarea y recibir el resultado; no puede ceder la conversación a otro más adecuado.
   - espera: #12
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
   - actualizada: 2026-12-22
 - [ ] #3 El resultado completo de una herramienta que devuelve más de 256 KB sigue disponible para el agente
   - complejidad: media
-  - porque: Que una herramienta que devuelve mucho (más de 256 KB) no desborde el contexto del agente.
+  - porque: Hoy el resultado de una herramienta se corta a 256 KB y lo que sobra se pierde: el agente responde con datos incompletos.
   - nota: Parcial: hoy se trunca a mcp_result_max_bytes=262144 (executor.py:1200-1206, summarise_result) y el resto se pierde; las imágenes no pasan por el truncado.
   - espera: #12
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
   - actualizada: 2026-12-22
 - [ ] #4 Los servidores MCP con estado conservan su sesión entre llamadas del agente
   - complejidad: alta
-  - porque: Que un servidor MCP con estado (navegador, shell…) conserve su sesión entre llamadas del agente.
+  - porque: Un servidor MCP con estado (navegador, shell…) pierde su sesión entre llamadas del agente y tiene que empezar de cero cada vez.
   - espera: #12
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
   - actualizada: 2026-12-22
 - [ ] #5 Un agente sólo usa los servidores MCP de los grupos del usuario
   - complejidad: baja
-  - porque: Que a través de un agente solo se usen los servidores MCP de los grupos del usuario.
+  - porque: Un agente puede usar servidores MCP de grupos a los que el usuario que lo llama no pertenece: sólo se comprueba el grupo del agente.
   - nota: Las cabeceras x-mcp-* por petición ya se reenvían (chat_glue.py). agents/resolver.py rellena server_group_id pero nadie lo lee: sólo se comprueba el grupo del agente.
   - espera: #12
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
@@ -50,7 +50,8 @@ siguiente: 13
   - estado: borrador
   - complejidad: baja
   - porque: Sin tope de salida por defecto un agente de voz que razona de más suelta minutos de audio (22 min con gemma4 en «high»).
-  - nota: Propuesto, sin decidir: 600 tokens de salida por defecto. Parcial: razonamiento configurable (realtime_default_reasoning_budget=300 por entorno, por agente y por sesión). Falta tope de salida (realtime_session.py:645 max_response_output_tokens=None), tope de razonamiento por nivel y el ajuste global en la UI (sólo está el nivel).
+  - nota: Parcial: razonamiento configurable (realtime_default_reasoning_budget=300 por entorno, por agente y por sesión). Falta tope de salida (realtime_session.py:645 max_response_output_tokens=None; el valor, agentes-voz#13), tope de razonamiento por nivel y el ajuste global en la UI (sólo está el nivel).
+  - espera: #13
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
   - actualizada: 2026-12-22
 - [ ] #8 La voz empieza a transcribir durante el silencio, antes de que acabe el turno
@@ -67,7 +68,7 @@ siguiente: 13
 - [ ] #10 Un dispositivo descarga sus frases fijas ya sintetizadas y las reproduce sin pedir TTS
   - estado: borrador
   - complejidad: media
-  - porque: Que un dispositivo descargue y guarde sus frases fijas y las reproduzca sin pedir TTS cada vez.
+  - porque: Cada vez que un dispositivo dice una frase fija pide TTS al servidor: gasta GPU y tarda, aunque la frase sea siempre la misma.
   - nota: Sugerido, sin pedir. core/tts_cache.py sólo es una caché; no hay endpoint.
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
   - actualizada: 2026-12-22
@@ -81,5 +82,11 @@ siguiente: 13
   - tipo: pregunta
   - porque: Cinco tareas de agentes (herencia de ajustes, handoff, resultados grandes, sesiones MCP persistentes, grupo del servidor MCP) esperan a que digas cuáles se hacen.
   - opciones: Primero lo que corrige: herencia de ajustes, grupo del servidor MCP y resultados grandes (recomendada) — arregla lo que hoy se comporta mal; handoff y sesiones MCP persistentes quedan para después | Las cinco a la vez — fase más larga, todo el bloque de agentes cerrado | Aplazarla entera — los agentes siguen como están
+  - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
+  - actualizada: 2026-12-22
+- [ ] #13 ¿Qué tope de salida llevan por defecto las respuestas de voz en tiempo real?
+  - tipo: pregunta
+  - porque: Hoy no hay tope (max_response_output_tokens=None) y un agente de voz que se enrolla suelta minutos de audio; el valor lo notan todos los clientes de Realtime.
+  - opciones: 600 tokens (recomendada) — unas 450 palabras, unos 3 minutos de voz como máximo; lo que pase de ahí se corta y cada agente o sesión puede subirlo | Un tope más alto, 1500 tokens — casi nunca corta, pero una respuesta desbocada sigue durando varios minutos | Sin tope por defecto — como hoy; sólo se limita si lo fija el agente o la sesión
   - ref: docs/archive/ROADMAP-hasta-2026-12.md#🚧 Bloque 26 — Agentes modernizados y voz (v0.180–0.189.0, 2026-12-06/09)
   - actualizada: 2026-12-22
