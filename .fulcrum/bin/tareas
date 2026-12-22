@@ -108,7 +108,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 #: Versión de este fichero (la copia de cada proyecto se actualiza si es menor).
-VERSION = 14
+VERSION = 15
 
 DIRECTORIO = os.path.join("docs", "tareas")
 ARCHIVO = "archivo"
@@ -1357,9 +1357,11 @@ def leer_propuesta(valor: Optional[str]) -> Dict[str, object]:
 
 def proponer_cierre(linea: Linea, consulta: str, propuesta: str) -> Tarea:
     """Una sesión supervisada da la tarea por hecha: se apunta la propuesta y
-    la tarea sigue en su estado (agentes#114)."""
+    la tarea sigue en su estado (agentes#114). En una prueba del usuario, el
+    agente propone que ya pasó, con la evidencia: la prueba sigue abierta y
+    sólo el usuario la contesta (agentes#177)."""
     t = una(linea, consulta)
-    if t.del_usuario():
+    if t.del_usuario() and t.tipo != "prueba":
         raise ErrorDeTareas(f"#{t.n} es del usuario ({t.tipo}): sólo la contesta él")
     if t.estado == "borrador":
         raise ErrorDeTareas(f"#{t.n} es un borrador: lo aprueba el usuario antes de darlo por hecho "
@@ -1503,6 +1505,7 @@ def contestar(linea: Linea, consulta: str, texto: Optional[str] = None, *,
         else:
             efectos.append(Efecto(otra, n, "reabrir", nota))
     t.respuesta = _resumen_de_respuesta(f"falla: {texto}")
+    t.propuesta = None  # lo que proponía el agente (que ya pasó), descartado
     t.espera = t.prueba
     if t.estado == "en_curso":
         t.estado = "pendiente"
@@ -1627,10 +1630,29 @@ def _tarea_dict(t: Tarea) -> Dict[str, object]:
     return d
 
 
+def prueba_ya_validada(t: Tarea, linea: Linea, otras: Optional[Lineas] = None) -> bool:
+    """Una prueba cuyas tareas (`prueba:`) están todas hechas y validadas (por
+    otra prueba o a mano): ya no hay nada que probar (agentes#177). Una de
+    otra línea que no está a la vista cuenta como sin validar."""
+    if t.tipo != "prueba":
+        return False
+    probadas = entradas_de(t.prueba)
+    if not probadas:
+        return False
+    for otra, n in probadas:
+        donde = linea if otra in (None, linea.slug) else (otras or {}).get(otra)
+        x = next((y for y in donde.todas() if y.n == n), None) if donde is not None else None
+        if x is None or x.estado != "hecha" or not x.validada:
+            return False
+    return True
+
+
 def te_toca(t: Tarea, linea: Linea, otras: Optional[Lineas] = None, fecha: Optional[str] = None) -> bool:
-    """Una pregunta, prueba o acción abierta que no espera a nada."""
+    """Una pregunta, prueba o acción abierta que no espera a nada (ni es una
+    prueba de lo ya validado)."""
     return (t.del_usuario() and not t.cerrada() and t.estado != "borrador"
-            and not esperas_pendientes(t, linea, otras, fecha))
+            and not esperas_pendientes(t, linea, otras, fecha)
+            and not prueba_ya_validada(t, linea, otras))
 
 
 #: Lo que puede pedir al usuario una entrada (`pide_al_usuario`), en el orden
@@ -1650,8 +1672,11 @@ def pide_al_usuario(t: Tarea, linea: Linea, otras: Optional[Lineas] = None,
     - `revisar`: del formato anterior, una tarea `a_revisar` (probar y validar);
     - `propuesta`: un borrador del agente; aprobarlo sólo lo deja pendiente.
 
-    Lo cerrado y lo que espera a algo (lo aplazado) no pide nada todavía."""
-    if t.cerrada() or esperas_pendientes(t, linea, otras, fecha):
+    Lo cerrado y lo que espera a algo (lo aplazado) no pide nada todavía; una
+    prueba de tareas ya validadas, tampoco (agentes#177). Una prueba que el
+    agente propone como pasada (`propuesta:`) se sigue pidiendo: la confirma
+    el usuario."""
+    if t.cerrada() or esperas_pendientes(t, linea, otras, fecha) or prueba_ya_validada(t, linea, otras):
         return None
     decision = len([o for o in (t.opciones or "").split("|") if o.strip()]) > 1
     if t.del_usuario():
