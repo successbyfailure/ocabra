@@ -281,3 +281,33 @@ async def test_a_draft_the_tool_cannot_measure_falls_back_to_the_estimate(tmp_pa
     assert project.await_count == 2
     assert "--spec-type" not in project.call_args.args[3]
     assert out["vram_breakdown_by_gpu"][0]["draft"] > 0
+
+
+@pytest.mark.asyncio
+async def test_a_big_micro_batch_counts_half_of_its_projected_compute_growth(tmp_path, monkeypatch):
+    """Above -ub 512 llama-fit-params' compute grows 2-5x faster than what
+    llama-server allocates (3060, 2026-12-22: Ornith-35B with its experts in
+    RAM, ub 2048 projected 6256 MB, used 5050). The planner then dropped to
+    ub 1024 and lost prefill (backends#12)."""
+    from ocabra.backends.llama_cpp_backend import LlamaCppBackend
+    from ocabra.core import llama_fit
+
+    modelo = tmp_path / "m.gguf"
+    modelo.write_bytes(b"GGUF" * 16)
+    backend = LlamaCppBackend()
+    monkeypatch.setattr(backend, "_resolve_model_file", lambda *a: modelo)
+    monkeypatch.setattr(backend, "_get_binary_path", lambda *a: "/bin/llama-server")
+    monkeypatch.setattr(llama_fit, "calibration_offset_mb", lambda *a: 0)
+
+    async def project(server, model, visible, args, split):
+        ub = int(args[args.index("-ub") + 1])
+        compute = {512: 537, 2048: 2148}[ub]
+        return llama_fit.FitProjection(
+            gpus={0: {"model": 1302, "context": 745, "compute": compute}}
+        )
+
+    monkeypatch.setattr(llama_fit, "project", project)
+    big = await backend.project_memory("m", [0], {"llama_cpp": {"ubatch_size": 2048}})
+    assert big["vram_breakdown_by_gpu"][0]["compute"] == 537 + (2148 - 537) // 2
+    small = await backend.project_memory("m", [0], {"llama_cpp": {"ubatch_size": 512}})
+    assert small["vram_breakdown_by_gpu"][0]["compute"] == 537

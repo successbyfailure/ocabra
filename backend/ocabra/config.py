@@ -285,7 +285,10 @@ class Settings(BaseSettings):
     llama_cpp_ctx_size: int = 4096
     llama_cpp_threads: int | None = None
     llama_cpp_batch_size: int = 512
-    llama_cpp_ubatch_size: int = 128
+    # 512, not 128 (2026-12-22, backends#25): on the 3060, qwen3:8b in VRAM
+    # read a 30k prompt at 1322 t/s against 1153 for 46 MB more, and up to 512
+    # llama-fit-params projects the compute buffer right, so plans stay exact.
+    llama_cpp_ubatch_size: int = 512
     llama_cpp_flash_attn: bool = False
     # Off by default (2026-11-10). With every layer on the GPU, locking the
     # mmap'd file only pins a host copy of weights the GPU already holds:
