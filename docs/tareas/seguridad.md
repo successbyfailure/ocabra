@@ -4,55 +4,94 @@ objetivo: Cerrar lo que queda de la revisión de seguridad del 16/11 y sus resid
 prioridad: P1
 estado: activa
 creada: 2026-12-17
-siguiente: 10
+siguiente: 14
 ---
 
-- [ ] #1 SEG-01 · Cuentas con contraseña por defecto o trivial
+- [ ] #1 El administrador no se queda con la contraseña por defecto en instalaciones hechas sin setup.sh
+  - complejidad: baja
   - porque: Una instalación nueva arranca con el administrador y la contraseña «ocabra» si nadie la cambia.
-  - nota: Parcial (0.90.0): se rechazan contraseñas débiles. Falta: OCABRA_ADMIN_PASS:-ocabra por defecto en docker-compose.yml:117 crea el admin igual (no fuerza cambio ni se niega a arrancar).
+  - nota: SEG-01. Parcial: 0.90.0 rechaza contraseñas débiles y setup.sh genera una aleatoria (setup.sh:333-345). Falta: con OCABRA_ADMIN_PASS vacío docker-compose.yml:117 usa «ocabra» y auth_manager.py:213-220 sólo avisa. Cómo, según seguridad#10.
+  - espera: #10
   - ref: docs/REVISION-2026-11-16.md#Crítica
-  - actualizada: 2026-12-20
-- [ ] #2 SEG-15 · Faltan X-Frame-Options y CSP en el panel
+  - actualizada: 2026-12-22
+- [ ] #2 El panel no se puede incrustar en webs ajenas
+  - complejidad: baja
   - porque: Sin X-Frame-Options ni CSP el panel se puede incrustar en otra web (clickjacking).
-  - nota: Parcial: nosniff y Referrer-Policy en Caddy, /metrics solo redes privadas. Decidido 20/12: /openapi.json se queda público; es el esquema del Swagger de /docs y solo lleva la API de clientes (41 rutas /v1, /api, health, version, ready, metrics; todo /ocabra/* va con include_in_schema=False).
+  - nota: SEG-15. Parcial: nosniff y Referrer-Policy en Caddy (caddy/Caddyfile:22-30, con el motivo de no poner XFO/CSP), /metrics solo redes privadas. Decidido 20/12: /openapi.json se queda público (solo la API de clientes; /ocabra/* va con include_in_schema=False).
+  - espera: #12
   - ref: docs/REVISION-2026-11-16.md#Media
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
 - [x] #3 SEG-20 · Revocación de JWT falla en abierto si Redis cae; cookie sin Secure
   - porque: Si Redis cae, un JWT revocado al cerrar sesión vuelve a valer.
   - nota: Cookie Secure por HTTPS hecha en 0.109.0. Decidido 20/12: la revocación por logout sigue fallando en abierto con Redis caído; cerrarla dejaría a todos sin panel justo cuando hay que arreglar algo, y el cambio de contraseña (que es la revocación que importa) ya no depende de Redis.
   - ref: docs/REVISION-2026-11-16.md#Baja
   - hecho: 2026-12-20
   - actualizada: 2026-12-20
-- [ ] #4 SEG-21 · Redis sin contraseña; hw-monitor privileged aplica límites de potencia leídos de Redis
-  - porque: hw-monitor tiene privilegios totales y aplica los límites de potencia que lee de Redis sin acotarlos al rango de la GPU.
-  - nota: Parcial (0.108.0): Redis con contraseña. Falta: hw-monitor privileged y aplica limit_w de Redis sin acotarlo al rango de la GPU (hw_monitor.py:371-376).
+- [ ] #4 hw-monitor no aplica límites de potencia fuera del rango de la GPU
+  - estado: lista
+  - complejidad: baja
+  - porque: hw-monitor tiene privilegios totales y aplica el límite de potencia que lee de Redis sin acotarlo: un valor absurdo llega tal cual a la tarjeta.
+  - comprobar: hw-monitor acota limit_w al rango de nvmlDeviceGetPowerManagementLimitConstraints (o lo rechaza con un log) y un test con un valor fuera de rango lo demuestra
+  - zona: hw-monitor
+  - nota: SEG-21. Redis con contraseña desde 0.108.0. hw_monitor.py:379-382 pasa float(limit_w) directo a nvmlDeviceSetPowerManagementLimit. Quitar privileged va aparte (seguridad#13).
   - ref: docs/REVISION-2026-11-16.md#Baja
-  - actualizada: 2026-12-20
-- [ ] #5 SEG-24 · /ocabra/stats/recent y /stats/requests muestran la actividad de todos a cualquier usuario
-  - estado: borrador
+  - actualizada: 2026-12-22
+- [ ] #5 ¿Cada usuario ve sólo su propia actividad en Estadísticas, o todos ven la de todos?
   - tipo: pregunta
   - porque: Cualquier usuario ve en estadísticas la actividad de todos; con varios usuarios puede no ser aceptable.
-  - nota: Decisión del 09/11 de dejarlo así; se revisa por ser multiusuario.
+  - nota: SEG-24. Decisión del 09/11 de dejarlo así (docstring de /stats/recent en api/internal/stats.py); se revisa por ser multiusuario. Hoy sólo se oculta IP y user-agent a quien no es admin.
   - opciones: Restringir: cada usuario ve solo lo suyo y los admins todo (recomendada) — nadie ve qué modelos ni cuándo usan los demás; el feed de peticiones del panel queda vacío de lo ajeno para no admins | Dejarlo como está — todos ven la actividad de todos, útil para saber si el servidor está ocupado
   - ref: docs/REVISION-2026-11-16.md#Baja
-  - actualizada: 2026-12-20
-- [ ] #6 Residuo SEG-04: la UI no oculta los campos que model_manager no puede tocar
+  - actualizada: 2026-12-22
+- [ ] #6 El editor de modelos oculta a un model_manager los campos que no puede cambiar
   - estado: borrador
+  - complejidad: baja
   - porque: Un model_manager ve campos que no puede cambiar y solo se entera con un 403 al guardar.
   - ref: docs/REVISION-2026-11-16.md#Alta
-  - actualizada: 2026-12-20
-- [ ] #7 Residuo SEG-09: reducir dónde se reparte el token de servicio
+  - actualizada: 2026-12-22
+- [ ] #7 El token de servicio deja de repartirse al gateway y a TRELLIS
   - estado: borrador
+  - complejidad: media
   - porque: El token de servicio (nivel model_manager) sigue en el gateway y en TRELLIS; si se filtra, da mucho acceso.
   - ref: docs/REVISION-2026-11-16.md#Media
-  - actualizada: 2026-12-20
-- [ ] #8 Residuo SEG-11: DNS rebinding en image_url/video_url y URLs de MCP
+  - actualizada: 2026-12-22
+- [ ] #8 Las URLs de imágenes, vídeos y servidores MCP no pueden apuntar a la red interna
   - estado: borrador
+  - complejidad: media
   - porque: Un dominio que resuelve distinto en la segunda consulta puede saltarse el filtro de URLs privadas, y las URLs de MCP no se filtran.
+  - nota: Residuo SEG-11. Sin protección contra DNS rebinding (api/openai/_media_urls.py:13-15: se resuelve y el backend vuelve a resolver) y las URLs de MCP no se filtran (schemas/mcp.py:81-95).
   - ref: docs/REVISION-2026-11-16.md#Media
-  - actualizada: 2026-12-20
-- [ ] #9 Residuo SEG-19: caducidad por defecto de claves antiguas sin expiración
+  - actualizada: 2026-12-22
+- [ ] #9 Las claves de API antiguas sin caducidad acaban caducando
   - estado: borrador
+  - complejidad: baja
   - porque: Las claves antiguas sin caducidad siguen valiendo indefinidamente si se filtran.
+  - nota: Residuo SEG-19. api/internal/auth.py:674-676 crea expires_at=None sin expires_in_days; no hay TTL por defecto.
   - ref: docs/REVISION-2026-11-16.md#Baja
-  - actualizada: 2026-12-20
+  - actualizada: 2026-12-22
+- [ ] #10 ¿Qué hace oCabra si el administrador sigue con la contraseña por defecto?
+  - tipo: pregunta
+  - porque: Una instalación hecha sin setup.sh crea el administrador con «ocabra» y el servidor arranca igual; sólo deja un aviso en el log.
+  - opciones: Obligar a cambiarla al entrar en el panel (recomendada) — nadie usa el panel con «ocabra», y los nodos ya instalados siguen arrancando | Negarse a arrancar — imposible dejarla, pero un nodo autoactualizado con la contraseña vieja se queda caído hasta que alguien la cambie | Dejarlo como está — setup.sh ya genera una aleatoria en instalaciones nuevas; el resto depende del aviso
+  - ref: docs/REVISION-2026-11-16.md#Crítica
+  - actualizada: 2026-12-22
+- [ ] #11 Cambiar la contraseña de las cuentas que la revisión encontró con «ocabra» o con su nombre de usuario
+  - tipo: accion
+  - porque: Son cuatro cuentas de producción (el administrador sembrado, otro administrador y dos model_manager) que cualquiera puede adivinar.
+  - nota: Si ya lo hiciste, contéstala como hecha. La revisión lo comprobó contra los hashes, sin iniciar sesión.
+  - donde: Panel de producción → Usuarios
+  - ref: docs/REVISION-2026-11-16.md#Crítica
+  - actualizada: 2026-12-22
+- [ ] #12 ¿Puede el panel prohibir que otra web lo incruste, dejando pasar a Home Assistant?
+  - tipo: pregunta
+  - porque: Sin X-Frame-Options ni CSP el panel se puede incrustar en otra web (clickjacking); hoy no se ponen porque Home Assistant lo muestra en un iframe y Swagger carga de un CDN.
+  - opciones: CSP frame-ancestors sólo con el dominio de Home Assistant (recomendada) — otras webs no lo incrustan; HA sigue igual; hay que decir su dominio | Prohibir cualquier iframe — más simple, pero el panel deja de verse dentro de Home Assistant | Dejarlo como está — el riesgo de clickjacking sigue
+  - ref: docs/REVISION-2026-11-16.md#Media
+  - actualizada: 2026-12-22
+- [ ] #13 hw-monitor funciona sin modo privileged
+  - estado: borrador
+  - complejidad: media
+  - porque: Con privileged, quien controle hw-monitor controla el host; sólo necesita leer RAPL y escribir límites de potencia.
+  - nota: Candidato y verificación en la ref: security_opt systempaths/apparmor unconfined (+ SYS_ADMIN si NVML lo pide). Escribir un límite sin privileged no se ha probado porque toca las GPU de producción: hace falta una ventana.
+  - ref: docs/REVISION-2026-11-16.md#Baja
+  - actualizada: 2026-12-22
