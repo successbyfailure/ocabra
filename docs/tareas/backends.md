@@ -3,7 +3,7 @@ nombre: backends
 prioridad: P2
 estado: activa
 creada: 2026-12-17
-siguiente: 51
+siguiente: 52
 ---
 
 - [ ] #11 llama.cpp: la proyección con MTP suma 3,3 GB fijos con 4 slots (real ~450 MB, escala con el contexto) y bloquea MTP en modelos que caben
@@ -147,8 +147,8 @@ siguiente: 51
   - actualizada: 2026-12-21
 - [ ] #47 Pasar al tester el prompt para su agente y acordar la próxima ventana de pruebas
   - tipo: accion
-  - porque: La batería remota y la comparación con RustingStrata necesitan su PC libre unos 100 minutos y su agente preparado.
-  - nota: Prompt completo en docs/benchmarks/tester-amd/README.md (con bench_compare.py al lado); por el chat se pasa la versión corta que lo enlaza. Cuando el tester esté listo, avisar para lanzar ~/gpu-bench/tester_amd/run.sh.
+  - porque: Su agente hace la batería y el diagnóstico en su PC: necesita el prompt, una API key de administrador y el PC libre alrededor de 1 hora.
+  - nota: Pasarle el prompt corto por el chat; las instrucciones completas están en docs/benchmarks/tester-amd/README.md. El tester crea la API key y devuelve el informe y el .tar.gz de resultados. No hay que lanzar nada desde el hub.
   - donde: Chat con el tester
   - actualizada: 2026-12-22
 - [ ] #48 Get models recomienda modelo+backend según el hardware y los instala con un clic
@@ -165,6 +165,12 @@ siguiente: 51
   - estado: en_curso
   - porque: Un fork para la serie 30 publica +45 % de generación; hay que comprobarlo en nuestro equipo antes de decidir si se integra
   - nota: 22/12: fork compilado (imagen basalt-ampere:test, solo sm_86/qwen4exp); nuestro Q4_K_M de producción se convierte tal cual a .basalt (35 GB, 4 min) + DFlash2. Primer intento parado: la caché de expertos y la tabla n-gram bloquearon ~21 GB de RAM y el host se ahogó ~3 min (carga 241, healthcheck de Ollama caducado; recuperado). Único dato: ~145 t/s sin borrador, 21 GB de VRAM, 64k int8, host saturado. FALTA la medida de llama.cpp en las mismas condiciones. run.sh corregido (tope 12 GB de RAM, --ple-io direct, parada por RAM/carga/tráfico), sin relanzar. Todo en ~/gpu-bench/basalt; entrada temporal llamacpp_mks/prueba-qwen4-3090 por borrar.
+  - actualizada: 2026-12-22
+- [ ] #51 La configuración automática tiene en cuenta la VRAM que ya gasta el escritorio
+  - estado: borrador
+  - complejidad: media
+  - porque: En PCs con pantalla, el reparto se calcula con la VRAM total y el modelo recién configurado no carga (error 409).
+  - nota: Visto el 22/12 en Mapache (6 GB, escritorio 909 MB): llama.cpp pedía 4842–5098 MB con 4723 libres, y RustingStrata sin tope pide siempre 6144 MB. Aprobarla implica que el auto-setup reserve lo que gastan procesos ajenos a oCabra y que RustingStrata calcule su tope solo.
   - actualizada: 2026-12-22
 
 ## #1 Strata de punta a punta: descargar, preparar, configurar y servir
@@ -258,6 +264,6 @@ siguiente: 51
   - estado: en_curso
   - complejidad: media
   - porque: El tester presta el PC poco tiempo; hay que llegar con todo preparado y no perder el rato montando pruebas.
-  - nota: 22/12: recortada a ~1 h (plan.json, tope 52 min contando actualización e instalación): Vulkan base/MTP2 → RustingStrata ×4 → MTP1 y ub2048. ROCm y ajustes finos en plan-extra.json (~75 min, opcional). Arreglado: exigía versión exacta y habría esperado 10 min si el nodo ya estaba en una posterior. Fase RustingStrata probada contra Mapache; en AMD, sin probar.
+  - nota: 22/12: cambio de enfoque: la batería la lanza y diagnostica el agente del tester en su PC con docs/benchmarks/tester-amd/bateria.py (check/start/status/stop/restore/external/pack, ~1 h); run.sh del hub queda de reserva. Probado contra Mapache (GTX 1660, a través del proxy): llama.cpp y RustingStrata con y sin MTP, parada, restauración, servidor externo y empaquetado sin la clave. Sin probar en AMD: actualización de oCabra, cambio a la build Vulkan y sensores amdgpu.
   - por: fulcrum:8c3c4182-f1c3-476c-afe2-04ffdf084a45
   - actualizada: 2026-12-22
