@@ -4,7 +4,7 @@ objetivo: Que la VRAM proyectada coincida con la real y que llama.cpp reparta co
 prioridad: P1
 estado: activa
 creada: 2026-12-17
-siguiente: 12
+siguiente: 13
 ---
 
 - [x] #8 Reserva de VRAM para whisper con diarización junto al LLM grande
@@ -56,12 +56,14 @@ siguiente: 12
   - actualizada: 2026-12-22
 - [ ] #5 Métricas de ocupación de la KV y de los slots que llama.cpp upstream pueda aceptar
   - complejidad: media
-  - porque: Métricas de ocupación de KV y slots que upstream pueda aceptar.
+  - porque: Sin métricas de ocupación no se ve si la KV elástica aprovecha la VRAM; si las acepta upstream dejamos de mantenerlas sólo en el fork.
+  - espera: #12
   - ref: docs/tasks/llama-cpp-elastic-kv-plan.md#Fase 4 Observabilidad upstreamable
   - actualizada: 2026-12-22
 - [ ] #6 Proponer a llama.cpp upstream lo que sirva a todos de la KV elástica
   - complejidad: alta
-  - porque: Subir a llama.cpp lo que sirva a todos para no mantenerlo solo en el fork.
+  - porque: Lo que sólo vive en el fork hay que rehacerlo en cada merge de upstream; lo que acepte llama.cpp deja de costarnos.
+  - espera: #5
   - ref: docs/tasks/llama-cpp-elastic-kv-plan.md#Fase 7 Despliegue y upstream
   - actualizada: 2026-12-22
 - [x] #7 Fase 5: recreación de contexto conservando pesos
@@ -69,3 +71,10 @@ siguiente: 12
   - nota: Hecha en 0.65–0.68.3 (orquestación automática)
   - ref: docs/tasks/llama-cpp-elastic-kv-plan.md#Fase 5 Recreación de contexto conservando pesos
   - actualizada: 2026-11-11
+- [ ] #12 Abrir en llama.cpp la discusión sobre métricas de ocupación de la KV y de los slots
+  - tipo: accion
+  - porque: La política de llama.cpp pide que la discusión previa y los PRs los abra y firme una persona; sin ella no se puede proponer nada upstream.
+  - nota: El agente prepara el texto (semántica de capacidad, ocupación y reserva, y las discusiones relacionadas ya localizadas); tú lo revisas y lo publicas con tu cuenta. Los PRs posteriores (vram-llamacpp#6) también los abres tú.
+  - donde: GitHub de llama.cpp (ggml-org/llama.cpp)
+  - ref: docs/tasks/llama-cpp-elastic-kv-plan.md#Fase 4 Observabilidad upstreamable
+  - actualizada: 2026-12-22
