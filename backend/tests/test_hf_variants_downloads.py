@@ -330,9 +330,11 @@ async def test_own_partial_bytes_do_not_count_against_free_space(
     job = _job()
     target = manager._hf_download_dir(job)
     target.mkdir(parents=True)
-    # 8 GB already downloaded by this job (sparse, no real disk used).
+    # 8 GB already downloaded by this job. The file is sparse so the test does
+    # not write 8 GB; the disk-usage reading is told it is all real.
     with hf_fetch.partial_path(target / job.artifact, "etag1").open("wb") as fh:
         fh.truncate(8 * GB)
+    monkeypatch.setattr(hf_fetch, "_disk_bytes", lambda p: p.stat().st_size)
     # A dead temporary file left by huggingface_hub in a killed process.
     orphan = target / ".cache" / "huggingface" / "download" / "x.etag.1234abcd.incomplete"
     orphan.parent.mkdir(parents=True)
@@ -492,3 +494,139 @@ def test_a_main_model_that_carries_its_own_mtp_layer_stays_a_model():
     assert companion_kind("dflash-Qwen4-35B-A3B-Q8_0.unsloth.gguf") == "draft"
     assert companion_kind("ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf") == "table"
     assert companion_kind("mmproj-Qwen4-35B-A3B-BF16.gguf") == "projector"
+
+
+# ── Parallel chunked download ────────────────────────────────────────────────
+
+
+def _parallel_small(monkeypatch, chunk: int = 1000) -> None:
+    monkeypatch.setattr(hf_fetch, "_PARALLEL_MIN_BYTES", 1)
+    monkeypatch.setattr(hf_fetch, "_CHUNK_BYTES", chunk)
+    monkeypatch.setattr(hf_fetch, "_SAVE_EVERY_BYTES", 1)
+
+
+def _range_of(request: httpx.Request) -> tuple[int, int] | None:
+    rng = request.headers.get("Range")
+    if rng is None:
+        return None
+    a, b = rng.removeprefix("bytes=").split("-")
+    return int(a), int(b)
+
+
+def _ranged_handler(payload: bytes, served: list):
+    def handler(request: httpx.Request) -> httpx.Response:
+        a, b = _range_of(request)
+        served.append((a, b))
+        return httpx.Response(206, content=payload[a : b + 1])
+
+    return handler
+
+
+def test_a_big_file_is_fetched_in_chunks_over_parallel_connections(monkeypatch, tmp_path) -> None:
+    payload = bytes(range(251)) * 40  # 10040 bytes → 11 chunks of 1000
+    _patch_metadata(monkeypatch, len(payload))
+    _parallel_small(monkeypatch)
+    served: list = []
+    with httpx.Client(transport=httpx.MockTransport(_ranged_handler(payload, served))) as client:
+        hf_fetch.fetch_repo_files(
+            "org/x", [hf_fetch.RepoFile("m.gguf", len(payload))], tmp_path, client=client
+        )
+    assert (tmp_path / "m.gguf").read_bytes() == payload
+    assert sorted(served) == [(a, min(a + 1000, len(payload)) - 1) for a in range(0, 10040, 1000)]
+    assert not list(tmp_path.glob(f".*{hf_fetch.PARTIAL_SUFFIX}"))
+
+
+def test_a_cut_chunk_continues_from_where_it_stopped(monkeypatch, tmp_path) -> None:
+    payload = b"a" * 3000 + b"b" * 3000
+    _patch_metadata(monkeypatch, len(payload))
+    _parallel_small(monkeypatch, chunk=3000)
+    served: list = []
+    cut = {"done": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        a, b = _range_of(request)
+        served.append((a, b))
+        if a == 3000 and not cut["done"]:
+            cut["done"] = True
+            return httpx.Response(206, stream=_CutStream(payload[3000:4200]))
+        return httpx.Response(206, content=payload[a : b + 1])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        hf_fetch.fetch_repo_files(
+            "org/x", [hf_fetch.RepoFile("m.gguf", len(payload))], tmp_path, client=client
+        )
+    assert (tmp_path / "m.gguf").read_bytes() == payload
+    assert (4200, 5999) in served
+
+
+def test_a_cancelled_parallel_download_resumes_without_fetching_again(
+    monkeypatch, tmp_path
+) -> None:
+    payload = bytes(range(256)) * 32  # 8192 bytes, 8 chunks
+    _patch_metadata(monkeypatch, len(payload))
+    _parallel_small(monkeypatch, chunk=1024)
+    monkeypatch.setattr(hf_fetch, "_CONNECTIONS", 1)
+    monkeypatch.setattr(hf_fetch, "_PROGRESS_EVERY_S", 0.0)
+
+    def progress(done: int, total: int) -> None:
+        if done >= 3000:
+            raise asyncio.CancelledError
+
+    first: list = []
+    with httpx.Client(transport=httpx.MockTransport(_ranged_handler(payload, first))) as client:
+        with pytest.raises(asyncio.CancelledError):
+            hf_fetch.fetch_repo_files(
+                "org/x",
+                [hf_fetch.RepoFile("m.gguf", len(payload))],
+                tmp_path,
+                client=client,
+                progress=progress,
+            )
+    part = hf_fetch.partial_path(tmp_path / "m.gguf", "etag1")
+    assert part.exists() and hf_fetch.parts_path(part).exists()
+
+    second: list = []
+    with httpx.Client(transport=httpx.MockTransport(_ranged_handler(payload, second))) as client:
+        hf_fetch.fetch_repo_files(
+            "org/x", [hf_fetch.RepoFile("m.gguf", len(payload))], tmp_path, client=client
+        )
+    assert (tmp_path / "m.gguf").read_bytes() == payload
+    assert sum(b - a + 1 for a, b in second) <= len(payload) - 3000
+    assert not hf_fetch.parts_path(part).exists()
+
+
+def test_a_server_without_range_falls_back_to_one_stream(monkeypatch, tmp_path) -> None:
+    payload = b"q" * 5000
+    _patch_metadata(monkeypatch, len(payload))
+    _parallel_small(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=payload)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        hf_fetch.fetch_repo_files(
+            "org/x", [hf_fetch.RepoFile("m.gguf", len(payload))], tmp_path, client=client
+        )
+    assert (tmp_path / "m.gguf").read_bytes() == payload
+
+
+def test_a_single_stream_partial_is_continued_in_parallel(monkeypatch, tmp_path) -> None:
+    payload = bytes(range(200)) * 30  # 6000
+    _patch_metadata(monkeypatch, len(payload))
+    _parallel_small(monkeypatch)
+    hf_fetch.partial_path(tmp_path / "m.gguf", "etag1").write_bytes(payload[:2500])
+    served: list = []
+    with httpx.Client(transport=httpx.MockTransport(_ranged_handler(payload, served))) as client:
+        hf_fetch.fetch_repo_files(
+            "org/x", [hf_fetch.RepoFile("m.gguf", len(payload))], tmp_path, client=client
+        )
+    assert (tmp_path / "m.gguf").read_bytes() == payload
+    assert min(a for a, _ in served) == 2500
+
+
+def test_a_sparse_partial_counts_only_what_is_on_disk(tmp_path) -> None:
+    part = hf_fetch.partial_path(tmp_path / "m.gguf", "etag1")
+    with part.open("wb") as fh:
+        fh.write(b"x" * 4096)
+        fh.truncate(1024 * 1024 * 1024)
+    assert hf_fetch.partial_bytes(tmp_path) < 64 * 1024 * 1024

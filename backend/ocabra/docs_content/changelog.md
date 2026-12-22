@@ -16,6 +16,14 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.218.1 — 2026-12-22
+
+- **Las descargas de Hugging Face van unas 2–3 veces más rápido.** Los
+  ficheros grandes (128 MB o más) se bajan a trozos por 8 conexiones a la vez:
+  en el hub, de ~120 MB/s a ~260–370 MB/s, lo mismo que el cliente Xet de
+  Hugging Face. Siguen reanudándose tras un corte o un reinicio, ahora trozo a
+  trozo, y lo descargado a medias solo cuenta lo que ocupa de verdad en disco.
+
 ## 0.218.0 — 2026-12-22
 
 - **Las variantes GGUF de un repo de Hugging Face ya son las que son.** El
