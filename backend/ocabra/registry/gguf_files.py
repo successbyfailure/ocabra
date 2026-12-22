@@ -57,11 +57,27 @@ def split_info(path: str) -> tuple[str, int, int] | None:
     return match.group("stem"), int(match.group("no")), int(match.group("count"))
 
 
+# Draft markers also name main models that carry their own MTP layer
+# ("...-CODER-MAX-MTP-Q4_K_M.gguf": 146 such files among the 25 most
+# downloaded "MTP-GGUF" repos, 2026-12-22). A draft head is a folder or the
+# start of its file name ("MTP/...", "mtp-gemma-...", "dflash-Qwen4-...").
+# "assistant" stays a marker anywhere: Gemma 4's drafts are
+# "gemma-4-E4B-it-assistant-Q8_0.gguf".
+_PREFIX_ONLY = {"mtp", "nextn", "draft", "dflash", "dspark"}
+
+
 def companion_kind(path: str) -> str | None:
     """Why a GGUF is not a main model (``projector``, ``draft``, ``adapter``,
     ``imatrix``, ``table``), or ``None`` when it is one."""
-    for match in _COMPANION_RE.finditer(path.lower()):
-        return _COMPANION_MARKERS[match.group(1)]
+    lowered = path.lower()
+    *folders, name = lowered.split("/")
+    for match in _COMPANION_RE.finditer(lowered):
+        marker = match.group(1)
+        if marker in _PREFIX_ONLY:
+            in_folder = marker in {f for folder in folders for f in re.split(r"[-_. ]", folder)}
+            if not in_folder and not re.match(rf"{re.escape(marker)}[-_.]", name):
+                continue
+        return _COMPANION_MARKERS[marker]
     return None
 
 

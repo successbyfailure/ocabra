@@ -479,3 +479,16 @@ def test_dns_failures_in_exceptions_and_stdlib_records_are_throttled() -> None:
     assert flt.filter(record("Temporary failure in name resolution")) is True
     assert flt.filter(record("Temporary failure in name resolution")) is False
     assert flt.filter(record("something else")) is True
+
+
+def test_a_main_model_that_carries_its_own_mtp_layer_stays_a_model():
+    """Repos name main GGUFs "...-MTP-Q4_K_M.gguf" when the MTP layer is inside:
+    hiding them as draft heads left those repos with nothing to install."""
+    from ocabra.registry.gguf_files import companion_kind, is_main_gguf
+
+    assert is_main_gguf("Qwen3.8-27B-Here-Uncen-NEO-CODER-MAX-MTP-Q4_K_M.gguf")
+    assert companion_kind("MTP/mtp-gemma-4-26B-A4B-it-Q8_0.gguf") == "draft"
+    assert companion_kind("mtp-Qwen4-35B-A3B-BF16.gguf") == "draft"
+    assert companion_kind("dflash-Qwen4-35B-A3B-Q8_0.unsloth.gguf") == "draft"
+    assert companion_kind("ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf") == "table"
+    assert companion_kind("mmproj-Qwen4-35B-A3B-BF16.gguf") == "projector"
