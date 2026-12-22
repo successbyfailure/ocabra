@@ -1,6 +1,6 @@
 ---
 nombre: backends
-siguiente: 5
+siguiente: 6
 ---
 
 - #1 [aprendizaje] GPUs AMD sin ROCm: todo sale de sysfs y fdinfo
@@ -22,3 +22,8 @@ siguiente: 5
   - comprobado: 2026-12-21
   - enlaces: backends#43, 9a470609
   El túnel del nodo vive en el proceso api del hub: hay que pasar por GET/POST /ocabra/federation/peers/{id}/proxy/<ruta> con auth system_admin. Un JWT firmado desde un python aparte da 401; lo que funciona es una API key temporal (ApiKey con expires_at, generate_api_key) guardada en un fichero 600 dentro del contenedor y revocada al acabar. Ojo: recrear la api borra /tmp del contenedor. Los scripts sueltos necesitan PYTHONPATH=/app. Útil: /ocabra/diagnostics/gpu, /diagnostics/worker-logs/{nombre}, /system/update/check y /system/update/apply (actualiza el nodo en remoto).
+
+- #5 [referencia] Fork llamacpp_mks: dónde vive y qué commit se publica
+  - comprobado: 2026-12-22
+  - enlaces: backends#11, f8c2159d
+  El backend llamacpp_mks se compila del fork github.com/makespacemadrid/llama.cpp-mks, rama ocabra/elastic-kv (el resto de ramas son de upstream). El commit que se empaqueta en OCI lo fija MKS_REF en backend/scripts/publish-native-backends.sh (llama_cpp upstream, LLAMA_REF); se cambia con un commit propio y luego GHCR_TOKEN=$(gh auth token) backend/scripts/publish-native-backends.sh llamacpp_mks [llamacpp_mks-vulkan …]. El commit tiene que estar empujado al fork antes, o el build no lo encuentra. Antes de mover la rama se deja una etiqueta ocabra/elastic-kv-<sha> como vuelta atrás.
