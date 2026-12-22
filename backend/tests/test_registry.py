@@ -1506,12 +1506,11 @@ async def test_hf_download_resolves_nemo_default_artifact(
 
     captured: dict[str, object] = {}
 
-    def fake_snapshot_download(**kwargs):
-        captured.update(kwargs)
-        return str(kwargs["local_dir"])
+    def fake_fetch(repo_id, files, local_dir, **kwargs):
+        captured["files"] = [f.path for f in files]
 
     monkeypatch.setattr("ocabra.registry.huggingface.model_info", lambda **_: fake_info)
-    monkeypatch.setattr("ocabra.registry.huggingface.snapshot_download", fake_snapshot_download)
+    monkeypatch.setattr("ocabra.registry.huggingface.fetch_repo_files", fake_fetch)
 
     registry = HuggingFaceRegistry()
     out = await registry.download(
@@ -1522,9 +1521,7 @@ async def test_hf_download_resolves_nemo_default_artifact(
     )
 
     assert out == tmp_path / "download"
-    allow_patterns = captured.get("allow_patterns")
-    assert isinstance(allow_patterns, list)
-    assert "canary-1b-v2.nemo" in allow_patterns
+    assert "canary-1b-v2.nemo" in captured["files"]
 
 
 @pytest.mark.asyncio

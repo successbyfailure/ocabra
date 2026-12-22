@@ -138,6 +138,10 @@ export interface HFModelVariant {
   compatibilityReason?: string | null;
   vllmSupport?: HFVLLMSupport | null;
   compatibleBackends?: CompatibleBackend[];
+  /** Repo files the weights are made of (every part of a split GGUF). */
+  files?: string[];
+  /** Extra files to download with the artifact (e.g. a split's n-gram table). */
+  companionFiles?: string[];
 }
 
 export interface OllamaModelCard {

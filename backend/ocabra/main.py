@@ -7,11 +7,15 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from ocabra.config import settings
+from ocabra.core.log_throttle import dns_throttle, install_stdlib_filter
 
 # ── Structlog configuration ───────────────────────────────────
 _is_prod = os.getenv("OCABRA_ENV", "development").lower() == "production"
 
 _processors = [
+    # Without local DNS every outbound loop logs the same resolution failure;
+    # log it once, then at most every few minutes (core/log_throttle.py).
+    dns_throttle,
     structlog.contextvars.merge_contextvars,
     structlog.stdlib.add_log_level,
     structlog.processors.TimeStamper(fmt="iso"),
@@ -29,6 +33,7 @@ structlog.configure(
     logger_factory=structlog.PrintLoggerFactory(file=sys.stdout),
     cache_logger_on_first_use=True,
 )
+install_stdlib_filter()
 
 logger = structlog.get_logger(__name__)
 

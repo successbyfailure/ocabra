@@ -131,6 +131,13 @@ class HFModelVariant(BaseModel):
     # Backends que pueden servir este fichero/repo, preferido primero:
     # ``[{backend, status, installed, reason}]`` (ocabra.core.compatibility).
     compatible_backends: list[dict[str, Any]] = Field(default_factory=list)
+    # Repo files the weights are made of (every part of a split GGUF, the
+    # lookup table standing in for a missing part), shown so variants with the
+    # same quantization label can be told apart.
+    files: list[str] = Field(default_factory=list)
+    # Extra repo files to send as ``companion_files`` when downloading this
+    # variant (e.g. the n-gram table chosen as a split's second part).
+    companion_files: list[str] = Field(default_factory=list)
 
 
 class OllamaModelCard(BaseModel):
@@ -235,3 +242,7 @@ class DownloadJob(BaseModel):
     # presets that could not be planned, a plan that needs more RAM… (they
     # used to reach only the api log).
     setup_warnings: list[str] = Field(default_factory=list)
+    # Times the job was put back in the queue after an api restart cut it
+    # (Hugging Face downloads resume from their partial files); capped so a
+    # download that keeps killing the process does not loop forever.
+    auto_resumes: int = 0

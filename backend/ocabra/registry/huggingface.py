@@ -8,12 +8,22 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from huggingface_hub import hf_hub_download, list_models, model_info, snapshot_download
+from huggingface_hub import hf_hub_download, list_models, model_info
+from huggingface_hub.utils import filter_repo_objects
 
 from ocabra.backends.vllm_recipes import get_vllm_recipe
 from ocabra.config import settings
 from ocabra.core.compatibility import backends_for_files, is_ternary_gguf
 from ocabra.core.model_ref import is_llama_cpp_family
+from ocabra.registry.gguf_files import (
+    GgufPlan,
+    is_main_gguf,
+    link_split_parts,
+    plan_artifact,
+    split_info,
+    table_candidates,
+)
+from ocabra.registry.hf_fetch import RepoFile, fetch_repo_files
 from ocabra.schemas.registry import (
     HFModelCard,
     HFModelDetail,
@@ -60,6 +70,10 @@ _BACKEND_BY_LIBRARY = {
     "chatterbox": "chatterbox",
 }
 
+# A quantization as a whole name token: Q4_K_M, Q3_K_XL, IQ3_XXS, Q8_0, BF16…
+_QUANT_TOKEN = re.compile(
+    r"^(?:i?q\d+(?:_[a-z0-9]+)*|tq\d_\d|i2_s|bf16|fp16|f16|f32)$", re.IGNORECASE
+)
 _UNSUPPORTED_TOKENIZER_CLASSES = {"tokenizersbackend", "tokenizersbackendfast"}
 _POOLING_TASKS = {"feature-extraction", "sentence-similarity"}
 _GENERATE_TASKS = {"text-generation", "text2text-generation", "image-text-to-text"}
@@ -184,6 +198,28 @@ def search_size_info(model: Any) -> dict[str, Any]:
         "formats": formats,
         "context_length": int(ctx) if isinstance(ctx, int) and ctx > 0 else None,
     }
+
+
+def _byte_progress(
+    progress_callback: Callable[[float, float | None], None],
+) -> Callable[[int, int], None]:
+    """Adapt ``fetch_repo_files``' ``(done, total)`` bytes to ``(pct, MB/s)``.
+
+    Speed counts only what this run transferred: a resumed download starts
+    with the partial bytes already done, which are not throughput.
+    """
+    start = time.monotonic()
+    first: list[int] = []
+
+    def _progress(done: int, total: int) -> None:
+        if not first:
+            first.append(done)
+        elapsed = max(time.monotonic() - start, 1e-6)
+        pct = min(100.0, done * 100.0 / total) if total else 0.0
+        moved = done - first[0]
+        progress_callback(pct, (moved / 1048576) / elapsed if moved > 0 else None)
+
+    return _progress
 
 
 class HuggingFaceRegistry:
@@ -457,10 +493,13 @@ class HuggingFaceRegistry:
         await asyncio.to_thread(target_dir.mkdir, parents=True, exist_ok=True)
         info = await asyncio.to_thread(
             lambda: model_info(
-                repo_id=repo_id, files_metadata=False, token=settings.hf_token or None
+                repo_id=repo_id, files_metadata=True, token=settings.hf_token or None
             )
         )
         sibling_names = [s.rfilename for s in (info.siblings or [])]
+        sibling_sizes = {
+            s.rfilename: int(getattr(s, "size", 0) or 0) for s in (info.siblings or [])
+        }
         backend_hint = self._infer_backend(
             task=getattr(info, "pipeline_tag", None),
             siblings=[{"rfilename": name} for name in sibling_names],
@@ -506,35 +545,47 @@ class HuggingFaceRegistry:
             backend_hint,
             artifact=resolved_artifact,
             companion_files=companion_files,
+            sizes=sibling_sizes,
         )
-
-        from tqdm.auto import tqdm as _BaseTqdm
-
-        _start = time.monotonic()
-
-        class _ProgressTqdm(_BaseTqdm):
-            def update(self, n=1):
-                super().update(n)
-                elapsed = max(time.monotonic() - _start, 1e-6)
-                speed_mbs = (self.n / (1024 * 1024)) / elapsed if self.n else None
-                pct = 0.0
-                if self.total and self.total > 0:
-                    pct = min(100.0, (self.n / self.total) * 100.0)
-                progress_callback(pct, speed_mbs)
-
-        def _run() -> str:
-            return snapshot_download(
-                repo_id=repo_id,
-                local_dir=str(target_dir),
-                token=settings.hf_token or None,
-                cache_dir=settings.hf_cache_dir or None,
-                allow_patterns=allow_patterns,
-                tqdm_class=_ProgressTqdm,
+        files = [
+            RepoFile(name, sibling_sizes.get(name) or None)
+            for name in filter_repo_objects(sibling_names, allow_patterns=allow_patterns)
+        ]
+        plan = (
+            self._gguf_plan(resolved_artifact, sibling_sizes, companion_files)
+            if resolved_artifact and resolved_artifact.lower().endswith(".gguf")
+            else None
+        )
+        if plan is not None and plan.missing:
+            raise ValueError(
+                f"{resolved_artifact} is split in parts and the repo lacks part(s) "
+                f"{', '.join(map(str, plan.missing))}: llama.cpp could not load it"
             )
 
-        downloaded = await asyncio.to_thread(_run)
+        _progress = _byte_progress(progress_callback)
+
+        await asyncio.to_thread(
+            fetch_repo_files,
+            repo_id,
+            files,
+            target_dir,
+            revision=getattr(info, "sha", None),
+            token=settings.hf_token or None,
+            progress=_progress,
+        )
+        if plan is not None:
+            await asyncio.to_thread(link_split_parts, target_dir, plan.links)
         progress_callback(100.0, None)
-        return Path(downloaded)
+        return target_dir
+
+    @staticmethod
+    def _gguf_plan(
+        artifact: str, sizes: dict[str, int], companion_files: list[str] | None
+    ) -> GgufPlan:
+        """``plan_artifact`` honouring a lookup table picked by the variant."""
+        tables = table_candidates(sizes)
+        table = next((f for f in companion_files or [] if f in tables), None)
+        return plan_artifact(artifact, sizes, table=table)
 
     async def download_files(
         self,
@@ -564,22 +615,17 @@ class HuggingFaceRegistry:
         ]
         if not wanted:
             raise ValueError(f"{repo_id}: none of the requested files exist in the repo")
-        total = sum(int(getattr(s, "size", 0) or 0) for s in wanted) or 1
-        done = 0
-        start = time.monotonic()
-        for sibling in wanted:
-            await asyncio.to_thread(
-                hf_hub_download,
-                repo_id=repo_id,
-                filename=sibling.rfilename,
-                revision=revision,
-                local_dir=str(target_dir),
-                token=token,
-                cache_dir=settings.hf_cache_dir or None,
-            )
-            done += int(getattr(sibling, "size", 0) or 0)
-            elapsed = max(time.monotonic() - start, 1e-6)
-            progress_callback(min(100.0, done * 100.0 / total), done / 1048576 / elapsed)
+        _progress = _byte_progress(progress_callback)
+
+        await asyncio.to_thread(
+            fetch_repo_files,
+            repo_id,
+            [RepoFile(s.rfilename, int(getattr(s, "size", 0) or 0) or None) for s in wanted],
+            target_dir,
+            revision=revision or getattr(info, "sha", None),
+            token=token,
+            progress=_progress,
+        )
         progress_callback(100.0, None)
         return target_dir
 
@@ -759,8 +805,30 @@ class HuggingFaceRegistry:
         backend_hint: str,
         artifact: str | None = None,
         companion_files: list[str] | None = None,
+        sizes: dict[str, int] | None = None,
     ) -> list[str] | None:
         names = [name.lower() for name in siblings]
+        if artifact and artifact.lower().endswith(".gguf"):
+            # Exact names only. Globs such as "*.json"/"*.txt" also matched
+            # every other build's files in subfolders (Qwen4 GSQ-RCO's
+            # tensor-allocation/*.txt, mtp-patch/*.json), so a download fetched
+            # — and could fail on — files of another variant.
+            plan = self._gguf_plan(artifact, sizes or dict.fromkeys(siblings, 0), companion_files)
+            wanted = list(plan.files)
+            # Small metadata at the root of the repo (cards, licence, config).
+            wanted += [
+                name
+                for name in siblings
+                if "/" not in name and re.match(r"(?i)^(readme|license|licence).*|.*\.json$", name)
+            ]
+            available = set(siblings)
+            wanted += [n for n in companion_files or [] if n in available]
+            out: list[str] = []
+            for name in wanted:
+                pattern = re.sub(r"([*?\[\]])", r"[\1]", name)
+                if pattern not in out:
+                    out.append(pattern)
+            return out
         if artifact:
             patterns = [
                 artifact,
@@ -876,79 +944,97 @@ class HuggingFaceRegistry:
     def _gguf_variants(
         self, items: list[dict[str, Any]], has_standard: bool
     ) -> list[HFModelVariant]:
-        """One ``HFModelVariant`` per ``.gguf`` file in the repo.
+        """One ``HFModelVariant`` per GGUF build in the repo.
 
-        Each GGUF in a HF repo is a self-contained quantization, so we expose
-        them as independent variants targeting the ``llama_cpp`` backend.
-        Multi-part GGUFs (``*-00001-of-00003.gguf``) are grouped under a
-        single variant keyed on the base name; the variant downloads all
-        shards via a glob pattern.
+        Only main models are offered (``gguf_files.is_main_gguf``): projectors,
+        MTP/draft heads, LoRA adapters, lookup tables and the non-first parts of
+        a split are files a model loads, not models, and registering them left
+        entries that never loaded. A split build is one variant that downloads
+        every part, wherever the repo keeps it; when its only missing part is a
+        lookup table shared by every build (Qwen4's n-gram table) there is one
+        variant per table, since the user picks which to download.
         """
-        gguf_items = [item for item in items if item["name"].lower().endswith(".gguf")]
-        if not gguf_items:
+        sizes = {
+            item["name"]: int(item["size"] or 0)
+            for item in items
+            if item["name"].lower().endswith(".gguf")
+        }
+        primaries = [name for name in sizes if is_main_gguf(name)]
+        if not primaries:
             return []
 
-        # Group multi-part shards: same prefix before "-00001-of-NNNNN".
-        shard_re = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
-        groups: dict[str, list[dict[str, Any]]] = {}
-        for item in gguf_items:
-            stem = shard_re.sub("", item["name"])
-            groups.setdefault(stem, []).append(item)
+        # Heuristic: prefer Q4_K_M, then the rest by name. For a typical GGUF
+        # mirror the user wants a moderate quant rather than the largest.
+        preferred = {"Q4_K_M": 0, "Q5_K_M": 1, "Q4_K_S": 2, "Q8_0": 3}
 
+        def _sort_key(name: str) -> tuple[int, str]:
+            quant = self._extract_quant_from_filename(name) or ""
+            return (preferred.get(quant, 99), name.lower())
+
+        tables = table_candidates(sizes)
         variants: list[HFModelVariant] = []
-
-        # Sort groups so the most useful quantization tends to come first.
-        # Heuristic: prefer Q4_K_M, then by size ascending (lighter quants
-        # first). For a typical GGUF mirror the user will want a moderate
-        # quant rather than the largest.
-        def _sort_key(group_name: str) -> tuple[int, str]:
-            quant = self._extract_quant_from_filename(group_name) or ""
-            preferred = {"Q4_K_M": 0, "Q5_K_M": 1, "Q4_K_S": 2, "Q8_0": 3}
-            return (preferred.get(quant, 99), group_name.lower())
-
-        sorted_names = sorted(groups.keys(), key=_sort_key)
         any_default_assigned = False
-        for stem in sorted_names:
-            shards = sorted(groups[stem], key=lambda entry: entry["name"].lower())
-            primary = shards[0]
-            total_size = sum(entry["size"] for entry in shards if entry["size"])
-            quant = self._extract_quant_from_filename(stem) or self._extract_quant_from_filename(
-                primary["name"]
-            )
-            label_quant = quant or "GGUF"
-            if len(shards) > 1:
-                label = f"{label_quant} ({len(shards)} shards)"
-                # For multi-shard, set artifact to the first part so the
-                # downloader can derive the glob; the allow_patterns logic
-                # treats the prefix as the match.
-                artifact = primary["name"]
-            else:
-                label = f"{label_quant}"
-                artifact = primary["name"]
-            # Use first listed quant as default only if there is no standard
-            # safetensors variant; otherwise standard remains the default.
-            is_default = not has_standard and not any_default_assigned
-            if is_default:
-                any_default_assigned = True
-            variants.append(
-                HFModelVariant(
-                    variant_id=Path(stem).stem.replace("/", "_") or "gguf",
-                    label=label,
-                    artifact=artifact,
-                    size_gb=(total_size / (1024**3)) if total_size > 0 else None,
-                    format="gguf",
-                    quantization=quant,
-                    # The Makespace llama.cpp fork is the production one; the
-                    # API layer falls back to upstream when it isn't installed.
-                    backend_type="bitnet" if is_ternary_gguf(primary["name"]) else "llamacpp_mks",
-                    is_default=is_default,
-                    installable=True,
-                    compatibility="compatible",
-                    compatibility_reason=(f"GGUF artifact {primary['name']} for llama.cpp."),
-                    compatible_backends=backends_for_files([primary["name"]]),
-                    vllm_support=None,
+        for primary in sorted(primaries, key=_sort_key):
+            plans = [plan_artifact(primary, sizes)]
+            if plans[0].table is not None:
+                plans = [plan_artifact(primary, sizes, table=t) for t in tables]
+            quant = self._extract_quant_from_filename(primary) or "GGUF"
+            base_id = Path(primary).name.removesuffix(".gguf").replace("/", "_") or "gguf"
+            for plan in plans:
+                info = split_info(primary)
+                label = quant
+                if info is not None:
+                    label = f"{quant} ({info[2]} partes)"
+                if plan.table is not None:
+                    table_quant = self._extract_quant_from_filename(plan.table)
+                    label += (
+                        f" + tabla {Path(plan.table).stem}"
+                        if not table_quant
+                        else (f" + tabla n-gram {table_quant}")
+                    )
+                installable = not plan.missing
+                if plan.missing:
+                    reason = (
+                        f"Faltan en el repo las partes {', '.join(map(str, plan.missing))} de "
+                        f"{info[2] if info else 1} de {primary}: llama.cpp no podría cargarlo."
+                    )
+                elif plan.table is not None:
+                    reason = (
+                        f"{primary} + {plan.table} como su parte "
+                        f"{info[2] if info else 2}: se descargan las dos y se enlaza la tabla "
+                        "junto al modelo con el nombre que espera llama.cpp."
+                    )
+                elif len(plan.files) > 1:
+                    reason = f"GGUF en {len(plan.files)} partes ({primary}…); se descargan todas."
+                else:
+                    reason = f"GGUF artifact {primary} for llama.cpp."
+                is_default = installable and not has_standard and not any_default_assigned
+                if is_default:
+                    any_default_assigned = True
+                variant_id = base_id
+                if plan.table is not None and len(plans) > 1:
+                    variant_id = f"{base_id}--{Path(plan.table).stem}"
+                variants.append(
+                    HFModelVariant(
+                        variant_id=variant_id,
+                        label=label,
+                        artifact=primary,
+                        size_gb=(plan.size / (1024**3)) if plan.size > 0 else None,
+                        format="gguf",
+                        quantization=self._extract_quant_from_filename(primary),
+                        # The Makespace llama.cpp fork is the production one; the
+                        # API layer falls back to upstream when it isn't installed.
+                        backend_type="bitnet" if is_ternary_gguf(primary) else "llamacpp_mks",
+                        is_default=is_default,
+                        installable=installable,
+                        compatibility="compatible" if installable else "unsupported",
+                        compatibility_reason=reason,
+                        compatible_backends=backends_for_files([primary]),
+                        vllm_support=None,
+                        files=list(plan.files),
+                        companion_files=[plan.table] if plan.table else [],
+                    )
                 )
-            )
         return variants
 
     def _nemo_variants(self, repo_id: str, items: list[dict[str, Any]]) -> list[HFModelVariant]:
@@ -985,6 +1071,13 @@ class HuggingFaceRegistry:
         return variants
 
     def _extract_quant_from_filename(self, filename: str) -> str | None:
+        # Whole-token match first: the regex below reads "Q3_K_XL" and
+        # "Q3_K_XXS" as "Q3_K", which gave one repo three variants all
+        # labelled "Q3_K".
+        stem = Path(filename).name.removesuffix(".gguf")
+        for token in reversed(re.split(r"[-.\s]", stem)):
+            if _QUANT_TOKEN.match(token):
+                return token.upper()
         low = filename.lower()
         m = re.search(r"(q\d+_k_[msl]|q\d+_k|q\d_[01]|q8_0|iq\d(?:_[a-z0-9]+)?)", low)
         if m:

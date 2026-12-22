@@ -61,6 +61,23 @@ interface InstallTarget {
 
 const LLAMACPP_PREFERRED: BackendType = "llamacpp_mks"
 
+/**
+ * Text of a Hugging Face variant in the picker. The file name goes in: a repo
+ * can have several builds with the same quantization label (two «Q8_0» from
+ * different folders), and without it there was no telling them apart.
+ */
+export function hfVariantOptionText(variant: HFModelVariant): string {
+  const parts = [variant.label]
+  const fileName = variant.artifact?.split("/").pop()
+  if (fileName && !variant.label.includes(fileName)) parts.push(fileName)
+  if (variant.sizeGb) parts.push(`${variant.sizeGb.toFixed(1)} GB`)
+  if (variant.quantization && !variant.label.includes(variant.quantization)) {
+    parts.push(variant.quantization)
+  }
+  if (variant.backendType) parts.push(variant.backendType)
+  return parts.join(" · ")
+}
+
 function isGgufVariant(variant: HFModelVariant | null | undefined): boolean {
   if (!variant) return false
   return variant.format?.toLowerCase() === "gguf" || Boolean(variant.artifact?.toLowerCase().endsWith(".gguf"))
@@ -736,6 +753,7 @@ export function GetModels() {
         modelRef,
         artifact,
         registerConfig,
+        installTarget.source === "huggingface" ? (selectedHFVariant?.companionFiles ?? null) : null,
       )
       addJob(job)
       toast.success(
@@ -1001,10 +1019,7 @@ export function GetModels() {
                       ) : (
                         hfVariants.map((variant) => (
                           <option key={variant.variantId} value={variant.variantId}>
-                            {variant.label}
-                            {variant.sizeGb ? ` · ${variant.sizeGb.toFixed(1)} GB` : ""}
-                            {variant.quantization ? ` · ${variant.quantization}` : ""}
-                            {variant.backendType ? ` · ${variant.backendType}` : ""}
+                            {hfVariantOptionText(variant)}
                             {variant.installable === false ? " · incompatible" : fitLabel(variant.sizeGb)}
                           </option>
                         ))
