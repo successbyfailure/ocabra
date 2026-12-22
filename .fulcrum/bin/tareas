@@ -105,8 +105,8 @@ De la idea a la cola (ADR-0022), sólo en las tareas del agente:
   nada, por prioridad de la línea y orden del fichero.
 - `devuelta: fecha · motivo`: de `lista` o `en_curso` volvió a `pendiente`. Se
   quita al volver a `lista` o al cerrarla.
-- `revisar: fecha · qué pasó`: la sesión que la llevaba acabó sin cerrarla;
-  sigue `en_curso` y `por:` dice quién la llevó. Se quita al volver a
+- `revisar: fecha · qué pasó`: la sesión que la llevaba acabó sin cerrarla, o
+  el usuario la probó y falla; está `en_curso` y `por:` dice quién la llevó. Se quita al volver a
   encargarla o al cambiarla de estado.
 """
 from __future__ import annotations
@@ -125,7 +125,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 #: Versión de este fichero (la copia de cada proyecto se actualiza si es menor).
-VERSION = 16
+VERSION = 17
 
 DIRECTORIO = os.path.join("docs", "tareas")
 ARCHIVO = "archivo"
@@ -1666,8 +1666,8 @@ def contestar(linea: Linea, consulta: str, texto: Optional[str] = None, *,
     - Pregunta: `texto` (la opción elegida o lo que diga) → `hecha` con `respuesta:`.
     - Acción: «hecho», o lo que salió → `hecha`.
     - Prueba: `resultado` funciona → `hecha` y valida las tareas de `prueba:`;
-      falla → las vuelve a `pendiente` con lo que falló, y la prueba se queda
-      abierta esperándolas.
+      falla → las deja por revisar (`en_curso` con lo que falló en `revisar:`),
+      y la prueba se queda abierta esperándolas.
 
     Devuelve la entrada y los efectos sobre otras líneas, que aplica quien
     las tenga."""
@@ -1705,7 +1705,7 @@ def contestar(linea: Linea, consulta: str, texto: Optional[str] = None, *,
         marcar(linea, str(t.n), estado="hecha")
         t.respuesta, t.espera = _resumen_de_respuesta("funciona" + (f": {texto}" if texto else "")), None
         return t, efectos
-    nota = f"falló la prueba {linea.slug}#{t.n}: {_resumen_de_respuesta(texto)}"
+    nota = f"{FALLO_LA_PRUEBA} {linea.slug}#{t.n}: {_resumen_de_respuesta(texto)}"
     for otra, n in probadas:
         if otra in (None, linea.slug):
             aplicar_efecto(linea, Efecto(linea.slug, n, "reabrir", nota))
@@ -1717,6 +1717,24 @@ def contestar(linea: Linea, consulta: str, texto: Optional[str] = None, *,
     if t.estado == "en_curso":
         t.estado = "pendiente"
     return t.tocar(), efectos
+
+
+#: Cómo empieza en `revisar:` lo que el usuario probó y falla.
+FALLO_LA_PRUEBA = "falló la prueba"
+FALLO_AL_PROBARLA = "falló al probarla"
+
+
+def la_probo_y_falla(t: Tarea) -> bool:
+    return any(x in (t.revisar or "") for x in (FALLO_LA_PRUEBA, FALLO_AL_PROBARLA))
+
+
+def motivo_de_revisar(t: Tarea, que: str) -> str:
+    """`que` para `revisar:`, sin perder lo que el usuario dijo que falla: eso
+    sólo se va cuando alguien retoma, devuelve o cierra la tarea."""
+    if not la_probo_y_falla(t):
+        return que
+    antes = re.sub(r"^\d{4}-\d{2}-\d{2} · ", "", t.revisar or "")
+    return antes if que in antes else f"{antes} · {que}"
 
 
 def aplicar_efecto(linea: Linea, efecto: Efecto) -> Optional[Tarea]:
@@ -1731,12 +1749,16 @@ def aplicar_efecto(linea: Linea, efecto: Efecto) -> Optional[Tarea]:
         if t.estado != "hecha":
             return None
         t.validada = hoy()
-        if t.nota and t.nota.startswith("falló la prueba"):
-            t.nota = None  # ya se arregló: la prueba lo dice
+        if t.nota and t.nota.startswith(FALLO_LA_PRUEBA):
+            t.nota = None  # del formato de antes de la versión 17: ya se arregló
         return t.tocar()
     if t.estado == "descartada":
         return None
-    return marcar(linea, str(t.n), estado="pendiente", nota=efecto.nota)
+    if t.del_usuario():
+        return marcar(linea, str(t.n), estado="pendiente", nota=efecto.nota)
+    # Por revisar: sale en Ejecución con lo que ha pasado, y quien la retome
+    # lo lee (ADR-0022 §4).
+    return marcar(linea, str(t.n), estado="en_curso", revisar=motivo_de_revisar(t, efecto.nota or FALLO_LA_PRUEBA))
 
 
 def aplazar(linea: Linea, consulta: str, espera: Union[str, List[str]], *,
@@ -1909,7 +1931,8 @@ def pide_al_usuario(t: Tarea, linea: Linea, otras: Optional[Lineas] = None,
                     fecha: Optional[str] = None) -> Optional[str]:
     """Qué le pide al usuario esta entrada ahora, o None. Es el criterio
     único de «Te toca» (el global, el lateral, el tablero y el ⚑ de cada
-    línea, gestor-de-proyectos#56):
+    línea, gestor-de-proyectos#56). La vista de Trabajo y el tablero dejan
+    fuera los borradores, que se aprueban en Idea (ui#88):
 
     - `decision`: una pregunta con dos opciones o más (o, del formato
       anterior, una tarea con opciones a revisar, bloqueada o en borrador);
@@ -2486,7 +2509,7 @@ herramientas `todo_*` dentro de Fulcrum o con `python3 .fulcrum/bin/tareas`
     es una decisión (una recomendada; etiqueta hasta 120 caracteres,
     consecuencia hasta 200); sin ellas, un dato.
   - `tipo: prueba`: `prueba: #4, #5` (lo que valida) y los pasos en `nota:`. Si
-    funciona, quedan `validada`; si falla, vuelven a `pendiente`.
+    funciona, quedan `validada`; si falla, `en_curso` por revisar con lo que pasó.
   - `tipo: accion`: lo que sólo puede hacer él, con `donde:` o qué hacer en `nota:`.
 - El título dice qué cambia para el usuario, en su idioma, sin nombres de
   función ni códigos (eso va en `ref:`). Si es una pregunta («¿…?»,
