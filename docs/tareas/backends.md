@@ -258,6 +258,6 @@ siguiente: 51
   - estado: en_curso
   - complejidad: media
   - porque: El tester presta el PC poco tiempo; hay que llegar con todo preparado y no perder el rato montando pruebas.
-  - nota: Lista en ~/gpu-bench/tester_amd/ (run.sh + suite.py + plan.json + prompt_tester.md). Actualizada 22/12: la batería pone el nodo en 0.217.2; orden Vulkan base/MTP → RustingStrata (131k+MTP1, 32k, 32k+MTP2, 131k) → resto Vulkan → ROCm; tope 120 min; restaura y revoca al salir. Arreglado que solo guardaba 500 caracteres del log del worker. Fase RustingStrata probada contra Mapache; el resto, sin probar en vivo en el tester.
+  - nota: 22/12: recortada a ~1 h (plan.json, tope 52 min contando actualización e instalación): Vulkan base/MTP2 → RustingStrata ×4 → MTP1 y ub2048. ROCm y ajustes finos en plan-extra.json (~75 min, opcional). Arreglado: exigía versión exacta y habría esperado 10 min si el nodo ya estaba en una posterior. Fase RustingStrata probada contra Mapache; en AMD, sin probar.
   - por: fulcrum:8c3c4182-f1c3-476c-afe2-04ffdf084a45
   - actualizada: 2026-12-22

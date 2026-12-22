@@ -13,10 +13,10 @@ Eres el agente de programación de un tester que ayuda a medir el rendimiento de
 ## 1. Antes de la ventana de pruebas
 
 1. Comprueba que oCabra está levantado (`docker compose ps` en la carpeta donde se instaló) y que el nodo sigue federado con el hub (en el panel: Federación).
-2. Comprueba que hay al menos 5 GB libres en el disco donde está oCabra (`df -h`). Durante las pruebas se instalará y se quitará una build de llama.cpp para ROCm, de unos 2,6 GB, y se instalará el backend RustingStrata de oCabra (unos 150 MB, se queda).
-3. No hace falta actualizar nada a mano: el equipo actualiza en remoto oCabra (a la 0.218.1 o posterior) y el backend de llama.cpp. Si el nodo tiene la actualización automática, puede que ya esté en esa versión.
+2. Comprueba que hay al menos 5 GB libres en el disco donde está oCabra (`df -h`). Durante las pruebas se instalará el backend RustingStrata de oCabra (unos 150 MB, se queda). Si otro día se hace la segunda tanda opcional, se instalará y se quitará además una build de llama.cpp para ROCm, de unos 2,6 GB.
+3. No hace falta actualizar nada a mano: el equipo actualiza en remoto oCabra (a la 0.218.2 o posterior) y el backend de llama.cpp. Si el nodo tiene la actualización automática, puede que ya esté en esa versión.
 
-## 2. Durante la ventana (unos 120 minutos)
+## 2. Durante la ventana (aproximadamente 1 hora)
 
 1. Cierra todo lo que use la GPU: juegos, navegadores con aceleración pesada, LM Studio, Ollama… y sobre todo tu RustingStrata suelto: durante la ventana RustingStrata lo arranca oCabra por su cuenta (proceso `rustingstrata` dentro del contenedor de oCabra; es normal verlo).
 2. Comprueba que la GPU está libre: `cat /sys/class/drm/card*/device/mem_info_vram_used` debería dar menos de unos 300 MB.
