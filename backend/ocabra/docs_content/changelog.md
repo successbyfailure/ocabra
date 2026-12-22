@@ -24,7 +24,8 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
   solo aparecen los modelos principales, con nombre de fichero y tamaño; los
   ficheros complementarios se listan aparte (`companion_files` en
   `GET /ocabra/registry/hf/{repo}/variants`) y no se registran como modelo al
-  descargarlos.
+  descargarlos. Un GGUF partido en trozos (`-00001-of-00002`…) se descarga
+  con todas sus partes, aunque estén en otra carpeta del repo.
 - **Las descargas de Hugging Face se reanudan.** Si se corta la red o se
   reinicia el servidor, la descarga sigue desde donde iba en vez de empezar
   de cero (hasta 3 reanudaciones automáticas tras un reinicio). Cancelar una
