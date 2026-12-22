@@ -154,7 +154,16 @@ export function DownloadQueue({ jobs: jobsProp, onCancel: onCancelProp }: Downlo
               <div key={job.jobId} className="rounded-md border border-border bg-background/60 p-2">
                 <div className="mb-1 flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-medium">{job.modelRef}</p>
+                    <p className="truncate text-sm font-medium" title={job.modelRef}>{job.modelRef}</p>
+                    {job.artifact && (
+                      <p
+                        className="truncate text-xs text-muted-foreground"
+                        title={job.artifact}
+                        data-testid="download-artifact"
+                      >
+                        {job.artifact.split("/").pop()}
+                      </p>
+                    )}
                     <div className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
                       <span
                         className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${kindBadgeClass}`}

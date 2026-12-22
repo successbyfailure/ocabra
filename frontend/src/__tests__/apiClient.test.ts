@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { api } from "@/api/client"
+import { toHFModelVariant } from "@/api/registry"
 import { useAuthStore } from "@/stores/authStore"
 
 describe("api client mappings", () => {
@@ -462,5 +463,32 @@ describe("api client mappings", () => {
         backends: ["llamacpp_mks", "ollama"],
       }),
     )
+  })
+  it("sends a variant's companion files with the download and reads them from variants", async () => {
+    // A split GGUF whose second part is a shared n-gram table: the variant
+    // names the table and the download has to ask for it, or only part 1
+    // arrived (tester, 2026-12-21).
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ job_id: "j2", source: "huggingface", model_ref: "org/x", status: "queued" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    )
+    await api.downloads.enqueue("huggingface", "org/x", "X-Q3_K-00001-of-00002.gguf", null, [
+      "ngram/X-ngram-Q8_0.gguf",
+    ])
+    const body = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body))
+    expect(body.artifact).toBe("X-Q3_K-00001-of-00002.gguf")
+    expect(body.companion_files).toEqual(["ngram/X-ngram-Q8_0.gguf"])
+
+    const variant = toHFModelVariant({
+      variant_id: "v",
+      label: "Q3_K (2 partes) + tabla n-gram Q8_0",
+      artifact: "X-Q3_K-00001-of-00002.gguf",
+      files: ["X-Q3_K-00001-of-00002.gguf", "ngram/X-ngram-Q8_0.gguf"],
+      companion_files: ["ngram/X-ngram-Q8_0.gguf"],
+    })
+    expect(variant.files).toEqual(["X-Q3_K-00001-of-00002.gguf", "ngram/X-ngram-Q8_0.gguf"])
+    expect(variant.companionFiles).toEqual(["ngram/X-ngram-Q8_0.gguf"])
   })
 })

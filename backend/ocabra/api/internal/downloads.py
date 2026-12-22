@@ -11,7 +11,6 @@ from typing import Any, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException
-from huggingface_hub import hf_hub_download
 from pydantic import BaseModel
 from starlette.responses import StreamingResponse
 
@@ -27,6 +26,8 @@ from ocabra.core.model_ref import (
 )
 from ocabra.core.registration_defaults import launch_defaults
 from ocabra.redis_client import get_key, lpush, publish, rpop, set_key, subscribe
+from ocabra.registry.gguf_files import companion_kind, is_main_gguf
+from ocabra.registry.hf_fetch import PARTIAL_SUFFIX, partial_bytes, remove_orphan_hub_partials
 from ocabra.registry.huggingface import HuggingFaceRegistry
 from ocabra.registry.ollama_registry import OllamaRegistry
 from ocabra.schemas.registry import DownloadJob
@@ -34,6 +35,16 @@ from ocabra.schemas.registry import DownloadJob
 logger = structlog.get_logger(__name__)
 
 QUEUE_NAME = "queue:download"
+# How the download panel names a GGUF that is not a model (gguf_files.companion_kind).
+_COMPANION_LABELS = {
+    "projector": "un proyector de visión (mmproj)",
+    "draft": "una cabeza de borrador/MTP para decodificación especulativa",
+    "adapter": "un adaptador LoRA",
+    "imatrix": "una matriz de importancia",
+    "table": "una tabla de consulta (n-gram) que usa otro modelo",
+}
+# Automatic resumes of one job after api restarts (see ``_cleanup_stale_jobs``).
+_MAX_AUTO_RESUMES = 3
 DOWNLOAD_PROGRESS_CHANNEL = "download:progress"
 
 
@@ -89,10 +100,14 @@ class DownloadManager:
         self._workers: list[asyncio.Task] = []
         self._cleanup_task: asyncio.Task | None = None
         self._active_cancel_flags: dict[str, asyncio.Event] = {}
+        # job_id -> folder it is writing to (partial-file housekeeping).
+        self._active_targets: dict[str, Path] = {}
+        self._stopping = False
         self._app = None
 
     async def start(self, app=None) -> None:
         self._app = app
+        self._stopping = False
         self._workers = [worker for worker in self._workers if not worker.done()]
         if not self._workers:
             await self._cleanup_stale_jobs()
@@ -104,18 +119,37 @@ class DownloadManager:
             )
 
     async def _cleanup_stale_jobs(self) -> None:
-        """Mark jobs left in 'downloading' state as failed (server was killed mid-download)."""
+        """Deal with jobs left in 'downloading' state (server was killed mid-download).
+
+        Hugging Face and BitNet downloads go back to the queue and continue
+        from their partial files (``registry.hf_fetch``), up to
+        ``_MAX_AUTO_RESUMES`` times; anything else is marked failed.
+        """
         jobs = await self.list_jobs()
         for job in jobs:
-            if job.status == "downloading":
-                failed = job.model_copy(
+            if job.status != "downloading":
+                continue
+            if job.source in {"huggingface", "bitnet"} and job.auto_resumes < _MAX_AUTO_RESUMES:
+                resumed = job.model_copy(
                     update={
-                        "status": "failed",
-                        "error": "interrupted (server restart)",
-                        "completed_at": datetime.now(UTC),
+                        "status": "queued",
+                        "speed_mb_s": None,
+                        "eta_seconds": None,
+                        "auto_resumes": job.auto_resumes + 1,
                     }
                 )
-                await self._save_and_publish(failed)
+                await self._save_and_publish(resumed)
+                await lpush(QUEUE_NAME, {"job_id": job.job_id})
+                logger.info("download_resumed_after_restart", job_id=job.job_id)
+                continue
+            failed = job.model_copy(
+                update={
+                    "status": "failed",
+                    "error": "interrupted (server restart)",
+                    "completed_at": datetime.now(UTC),
+                }
+            )
+            await self._save_and_publish(failed)
 
     async def _cleanup_loop(self) -> None:
         """Periodically sweep terminal jobs whose result has had time to be
@@ -144,6 +178,9 @@ class DownloadManager:
         return deleted
 
     async def stop(self) -> None:
+        # Running transfers stop at their next progress tick and keep their
+        # partial files and "downloading" status, so the next start resumes them.
+        self._stopping = True
         tasks = self._workers + ([self._cleanup_task] if self._cleanup_task else [])
         for task in tasks:
             task.cancel()
@@ -257,11 +294,28 @@ class DownloadManager:
         cancel_flag = asyncio.Event()
         self._active_cancel_flags[job.job_id] = cancel_flag
         loop = asyncio.get_event_loop()
+        # Progress updates are scheduled from the download thread and saved
+        # asynchronously; one still in flight when the job ends used to land
+        # after the terminal status and turn a failed job back into
+        # "downloading". Saves go through one lock and none follow the end.
+        save_lock = asyncio.Lock()
+        finished = [False]
+
+        async def _save_final(final: DownloadJob) -> None:
+            async with save_lock:
+                finished[0] = True
+                await self._save_and_publish(final)
 
         # Preflight free-space check. Bail out before allocating anything if
         # the target dir is already below threshold — prevents the cascade of
         # 80 enqueued re-pulls all failing mid-stream when the first one
-        # fills the disk.
+        # fills the disk. What this same download already has on disk (its
+        # partial files) does not count as used: only the rest needs room,
+        # otherwise a download cut near the threshold could never be resumed.
+        target = self._job_target_dir(job)
+        partial = 0
+        if target is not None:
+            partial = await asyncio.to_thread(self._reclaim_partials, target, job.job_id)
         try:
             free_bytes = await asyncio.to_thread(
                 lambda: shutil.disk_usage(settings.models_dir).free
@@ -269,32 +323,43 @@ class DownloadManager:
         except Exception:
             free_bytes = None
         if free_bytes is not None:
-            free_gb = free_bytes / (1024**3)
+            free_gb = (free_bytes + partial) / (1024**3)
             min_gb = float(settings.download_min_free_gb or 0)
             if free_gb < min_gb:
                 failed = job.model_copy(
                     update={
                         "status": "failed",
                         "error": (
-                            f"insufficient disk space: {free_gb:.1f} GB free in "
-                            f"{settings.models_dir} is below the configured "
-                            f"download_min_free_gb threshold ({min_gb:.0f} GB). "
-                            f"Free space and retry."
+                            f"insufficient disk space: {free_bytes / (1024**3):.1f} GB free in "
+                            f"{settings.models_dir}"
+                            + (
+                                f" (+{partial / (1024**3):.1f} GB already downloaded)"
+                                if partial
+                                else ""
+                            )
+                            + f" is below the configured download_min_free_gb threshold "
+                            f"({min_gb:.0f} GB). Free space and retry."
                         ),
                         "completed_at": datetime.now(UTC),
                     }
                 )
                 await self._save_and_publish(failed)
                 self._active_cancel_flags.pop(job.job_id, None)
+                self._active_targets.pop(job.job_id, None)
                 return
 
         downloading = job.model_copy(update={"status": "downloading"})
         await self._save_and_publish(downloading)
 
+        async def _save_progress(updated: DownloadJob) -> None:
+            async with save_lock:
+                if not finished[0]:
+                    await self._save_and_publish(updated)
+
         try:
 
             def _progress(pct: float, speed_mb_s: float | None) -> None:
-                if cancel_flag.is_set():
+                if cancel_flag.is_set() or self._stopping:
                     raise asyncio.CancelledError
                 # Skip 100% update — _execute_job handles completed status to avoid race
                 if pct >= 100:
@@ -314,11 +379,10 @@ class DownloadManager:
                 )
                 try:
                     asyncio.get_running_loop()
-                    spawn(self._save_and_publish(updated))
+                    spawn(_save_progress(updated))
                 except RuntimeError:
-                    loop.call_soon_threadsafe(loop.create_task, self._save_and_publish(updated))
+                    loop.call_soon_threadsafe(loop.create_task, _save_progress(updated))
 
-            target_dir = Path(settings.models_dir)
             if downloading.source == "huggingface" and downloading.local_dir:
                 await self._hf_registry.download_files(
                     repo_id=downloading.model_ref,
@@ -338,23 +402,13 @@ class DownloadManager:
             elif downloading.source == "bitnet":
                 if not downloading.artifact:
                     raise ValueError("bitnet downloads require a .gguf artifact")
-                stem = Path(downloading.artifact).stem.replace("/", "_")
-                download_dir = (
-                    target_dir
-                    / "huggingface"
-                    / f"{downloading.model_ref.replace('/', '--')}--{stem}"
-                )
-                await asyncio.to_thread(download_dir.mkdir, parents=True, exist_ok=True)
-
-                await asyncio.to_thread(
-                    hf_hub_download,
+                # Same resumable path as the other Hugging Face downloads.
+                await self._hf_registry.download_files(
                     repo_id=downloading.model_ref,
-                    filename=downloading.artifact,
-                    local_dir=str(download_dir),
-                    token=settings.hf_token or None,
-                    cache_dir=settings.hf_cache_dir or None,
+                    target_dir=self._hf_download_dir(downloading),
+                    allow_patterns=[re.sub(r"([*?\[\]])", r"[\1]", downloading.artifact)],
+                    progress_callback=_progress,
                 )
-                _progress(100.0, None)
             else:
                 await self._ollama_registry.pull(
                     model_ref=downloading.model_ref,
@@ -365,7 +419,7 @@ class DownloadManager:
                 cancelled = downloading.model_copy(
                     update={"status": "cancelled", "completed_at": datetime.now(UTC)}
                 )
-                await self._save_and_publish(cancelled)
+                await _save_final(cancelled)
                 return
 
             completed = downloading.model_copy(
@@ -383,15 +437,23 @@ class DownloadManager:
                 warnings = await self._auto_register_model(downloading)
                 if warnings:
                     completed = completed.model_copy(update={"setup_warnings": warnings})
-            await self._save_and_publish(completed)
+            await _save_final(completed)
             if downloading.register:
                 await self._refresh_registry_metadata(downloading)
         except asyncio.CancelledError:
-            cancelled = downloading.model_copy(
-                update={"status": "cancelled", "completed_at": datetime.now(UTC)}
-            )
-            await self._save_and_publish(cancelled)
-            if asyncio.current_task().cancelling():
+            finished[0] = True
+            if cancel_flag.is_set():
+                cancelled = downloading.model_copy(
+                    update={"status": "cancelled", "completed_at": datetime.now(UTC)}
+                )
+                await _save_final(cancelled)
+                if target is not None:
+                    # Cancelled on purpose: its partial files are not wanted.
+                    await asyncio.to_thread(self._remove_partials, target, job.job_id)
+            # Otherwise the api is shutting down: the job stays "downloading"
+            # so the next start resumes it (``_cleanup_stale_jobs``).
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
                 raise
         except Exception as exc:
             failed = downloading.model_copy(
@@ -401,9 +463,39 @@ class DownloadManager:
                     "completed_at": datetime.now(UTC),
                 }
             )
-            await self._save_and_publish(failed)
+            await _save_final(failed)
         finally:
             self._active_cancel_flags.pop(job.job_id, None)
+            self._active_targets.pop(job.job_id, None)
+
+    def _job_target_dir(self, job: DownloadJob) -> Path | None:
+        """Folder a Hugging Face / BitNet job downloads into (``None`` for Ollama)."""
+        if job.source == "huggingface" and job.local_dir:
+            try:
+                return _safe_local_dir(job.local_dir)
+            except ValueError:
+                return None
+        if job.source in {"huggingface", "bitnet"}:
+            return self._hf_download_dir(job)
+        return None
+
+    def _reclaim_partials(self, target: Path, job_id: str) -> int:
+        """Bytes of *target*'s resumable partial files, after deleting the
+        dead temporary files ``huggingface_hub`` leaves behind when the process
+        dies. Skipped while another running job writes to the same folder."""
+        busy = target in {t for j, t in self._active_targets.items() if j != job_id}
+        self._active_targets[job_id] = target
+        if not busy:
+            remove_orphan_hub_partials(target)
+        return partial_bytes(target)
+
+    def _remove_partials(self, target: Path, job_id: str) -> None:
+        others = {t for j, t in self._active_targets.items() if j != job_id}
+        if target in others or not target.is_dir():
+            return
+        for path in target.rglob(f"*{PARTIAL_SUFFIX}"):
+            with contextlib.suppress(OSError):
+                path.unlink()
 
     async def _auto_register_model(self, job: DownloadJob) -> list[str]:
         """Register downloaded model in the model manager if not already configured.
@@ -414,6 +506,20 @@ class DownloadManager:
         warnings: list[str] = []
         if not self._app:
             return warnings
+        if (
+            job.artifact
+            and job.artifact.lower().endswith(".gguf")
+            and not is_main_gguf(job.artifact)
+        ):
+            # A projector, draft/MTP head, adapter, lookup table or a later part
+            # of a split: registered as a model it never loads («CLIP cannot be
+            # used as main model», «illegal split file idx: 1»).
+            kind = companion_kind(job.artifact)
+            what = _COMPANION_LABELS.get(kind or "", "una parte de un GGUF partido")
+            return [
+                f"«{job.artifact}» es {what}, no un modelo: queda descargado pero no se "
+                "registra. Elige la variante del modelo principal."
+            ]
         try:
             mm = self._app.state.model_manager
             backend_model_id = self._job_model_id(job)
@@ -806,8 +912,10 @@ async def enqueue_download(
 
     Args:
         request: ``DownloadCreateRequest`` (``source``, ``model_ref``, ``artifact``,
-            ``register_config``, ``allow_patterns``, ``local_dir``, ``revision``,
-            ``register``).
+            ``companion_files``, ``register_config``, ``allow_patterns``,
+            ``local_dir``, ``revision``, ``register``). ``companion_files`` are
+            extra repo files fetched with ``artifact`` (a variant's
+            ``companion_files``, e.g. the n-gram table a split GGUF needs).
 
     Returns:
         The queued ``DownloadJob``.
@@ -825,6 +933,7 @@ async def enqueue_download(
             local_dir=request.local_dir,
             revision=request.revision,
             register=request.register,
+            companion_files=request.companion_files,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

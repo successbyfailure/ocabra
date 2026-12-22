@@ -264,7 +264,13 @@ export function toHFModelVariant(raw: unknown): HFModelVariant {
     compatibleBackends: toCompatibleBackends(
       data.compatible_backends ?? data.compatibleBackends,
     ),
+    files: toStringList(data.files),
+    companionFiles: toStringList(data.companion_files ?? data.companionFiles),
   };
+}
+
+function toStringList(raw: unknown): string[] {
+  return Array.isArray(raw) ? raw.map(String) : [];
 }
 
 
@@ -333,11 +339,17 @@ export const registryApiModule = {
       modelRef: string,
       artifact?: string | null,
       registerConfig?: DownloadJob["registerConfig"],
+      // Extra repo files fetched with the artifact: a variant's
+      // companionFiles (e.g. the n-gram table a split GGUF needs).
+      companionFiles?: string[] | null,
     ) =>
       request<unknown>("POST", "/ocabra/downloads", {
         source,
         model_ref: modelRef,
         artifact: artifact ?? null,
+        ...(companionFiles && companionFiles.length > 0
+          ? { companion_files: companionFiles }
+          : {}),
         // The wire format is snake_case and `request` does a plain
         // JSON.stringify, so the mapping has to happen here. It did not, and
         // the server — which reads snake_case — silently discarded every

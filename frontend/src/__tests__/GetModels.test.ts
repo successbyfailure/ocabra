@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { getProbePreconfigurationNotice, getRecipeProbeDifferenceNotice } from "@/pages/GetModels"
+import { getProbePreconfigurationNotice, getRecipeProbeDifferenceNotice, hfVariantOptionText } from "@/pages/GetModels"
 import type { HFModelVariant } from "@/types"
 
 describe("getProbePreconfigurationNotice", () => {
@@ -170,5 +170,35 @@ describe("download naming and default backend", () => {
     expect(pickDefaultBackend([entry("llamacpp_mks", true), entry("vllm", true)], { gguf: false, variantBackend: "vllm" })).toBe(
       "vllm",
     )
+  })
+})
+
+describe("hfVariantOptionText", () => {
+  const base: HFModelVariant = {
+    variantId: "a",
+    label: "Q8_0",
+    artifact: "Qwen4-35B-A3B-Q8_0.gguf",
+    sizeGb: 21.7,
+    format: "gguf",
+    quantization: "Q8_0",
+    backendType: "llamacpp_mks",
+    isDefault: false,
+  }
+
+  it("shows the file name so variants with the same label can be told apart", () => {
+    const other = { ...base, variantId: "b", artifact: "other/Qwen4-35B-A3B-alt-Q8_0.gguf" }
+    const a = hfVariantOptionText(base)
+    const b = hfVariantOptionText(other)
+    expect(a).toContain("Qwen4-35B-A3B-Q8_0.gguf")
+    expect(b).toContain("Qwen4-35B-A3B-alt-Q8_0.gguf")
+    expect(a).toContain("21.7 GB")
+    expect(a).not.toBe(b)
+    // The quantization is already the label: not repeated.
+    expect(a.match(/Q8_0 ·/g)?.length).toBe(1)
+  })
+
+  it("leaves variants without a file as they were", () => {
+    const standard = { ...base, label: "standard (safetensors/bin)", artifact: null, quantization: null, backendType: "vllm" as const }
+    expect(hfVariantOptionText(standard)).toBe("standard (safetensors/bin) · 21.7 GB · vllm")
   })
 })

@@ -63,6 +63,16 @@ class _LlamaCppWorker:
 
 #: Per-GPU CUDA context that llama-fit-params leaves out of its projection.
 _CUDA_CONTEXT_MB = 150
+#: Up to this micro-batch llama-fit-params' compute buffer matches what
+#: llama-server allocates; above it, it grows far faster than the real one.
+_UBATCH_EXACT = 512
+#: Share of the projected compute growth above ``_UBATCH_EXACT`` that is real.
+#: Measured on the 3060 (2026-12-22, real VRAM after a 30k prompt, 512 → 2048):
+#: qwen3:8b in VRAM 332/739 MB, qwen3-coder:30b with its experts in RAM
+#: 400/921, Ornith-35B with its experts in RAM 276/1433. Half keeps the worst
+#: of them covered; counting it all made the planner drop to ub 1024 and lose
+#: prefill (Ornith 1299 → 704 t/s, backends#12).
+_UBATCH_GROWTH_SHARE = 0.5
 
 
 def _compose_visible_devices(
@@ -336,6 +346,44 @@ class LlamaCppBackend(BackendInterface):
         except Exception:
             return Path(f"<no encontrado: {ref}>")
 
+    async def _discount_big_ubatch_compute(
+        self,
+        server_bin: Any,
+        model_file: Any,
+        visible: list[int],
+        options: dict[str, Any],
+        fit_args: list[str],
+        projection: llama_fit.FitProjection,
+    ) -> llama_fit.FitProjection:
+        """Count only part of the compute growth above ``_UBATCH_EXACT``.
+
+        Projects the same launch at ``-ub 512`` and keeps that compute plus
+        ``_UBATCH_GROWTH_SHARE`` of what the bigger micro-batch adds. Without
+        the second projection (tool failure) the first one stands.
+        """
+        try:
+            ubatch = int(options.get("ubatch_size") or 0)
+        except (TypeError, ValueError):
+            return projection
+        if ubatch <= _UBATCH_EXACT or "-ub" not in fit_args:
+            return projection
+        small_args = list(fit_args)
+        small_args[small_args.index("-ub") + 1] = str(_UBATCH_EXACT)
+        small = await llama_fit.project(
+            server_bin, str(model_file), visible, small_args, options.get("tensor_split")
+        )
+        if small is None:
+            return projection
+        gpus: dict[int, dict[str, int]] = {}
+        for gpu, parts in projection.gpus.items():
+            parts = dict(parts)
+            big = int(parts.get("compute") or 0)
+            base = int((small.gpus.get(gpu) or {}).get("compute") or 0)
+            if base and big > base:
+                parts["compute"] = base + int((big - base) * _UBATCH_GROWTH_SHARE)
+            gpus[gpu] = parts
+        return llama_fit.FitProjection(gpus=gpus, host=dict(projection.host))
+
     async def project_memory(
         self,
         model_id: str,
@@ -417,6 +465,9 @@ class LlamaCppBackend(BackendInterface):
             )
         if projection is None:
             return None
+        projection = await self._discount_big_ubatch_compute(
+            server_bin, model_file, visible, options, fit_args, projection
+        )
 
         breakdown = {g: dict(parts) for g, parts in projection.gpus.items()}
         host_extras: dict[str, int] = {}

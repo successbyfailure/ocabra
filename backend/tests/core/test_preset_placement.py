@@ -585,11 +585,11 @@ _LAUNCH_GOLDEN = {
         '1',
     ),
     'none_disabled0_assigned_both': (
-        '--server-bin /bin/llama-server --model-id m --model-path <no encontrado: m> --host 127.0.0.1 --port 0 --ctx-size 40960 --batch-size 512 --ubatch-size 128 --gpu-layers 99 --alias m --flash-attn --cache-type-k q8_0 --cache-type-v q8_0 --kv-unified --split-mode none --parallel 4 --cont-batching',
+        '--server-bin /bin/llama-server --model-id m --model-path <no encontrado: m> --host 127.0.0.1 --port 0 --ctx-size 40960 --batch-size 512 --ubatch-size 512 --gpu-layers 99 --alias m --flash-attn --cache-type-k q8_0 --cache-type-v q8_0 --kv-unified --split-mode none --parallel 4 --cont-batching',
         '1',
     ),
     'no_split_mode_single': (
-        '--server-bin /bin/llama-server --model-id m --model-path <no encontrado: m> --host 127.0.0.1 --port 0 --ctx-size 262144 --batch-size 512 --ubatch-size 128 --gpu-layers 99 --alias m --flash-attn --cache-type-k q8_0 --cache-type-v q8_0 --kv-unified --parallel 4 --cont-batching',
+        '--server-bin /bin/llama-server --model-id m --model-path <no encontrado: m> --host 127.0.0.1 --port 0 --ctx-size 262144 --batch-size 512 --ubatch-size 512 --gpu-layers 99 --alias m --flash-attn --cache-type-k q8_0 --cache-type-v q8_0 --kv-unified --parallel 4 --cont-batching',
         '1',
     ),
     'no_split_mode_tensor_split': (
@@ -597,7 +597,7 @@ _LAUNCH_GOLDEN = {
         '0,1',
     ),
     'layer_tensor_split': (
-        '--server-bin /bin/llama-server --model-id m --model-path <no encontrado: m> --host 127.0.0.1 --port 0 --ctx-size 40960 --batch-size 512 --ubatch-size 128 --gpu-layers 99 --alias m --flash-attn --cache-type-k q8_0 --cache-type-v q8_0 --kv-unified --no-cache-idle-slots --main-gpu 1 --tensor-split 1,3 --split-mode layer --parallel 4 --cont-batching',
+        '--server-bin /bin/llama-server --model-id m --model-path <no encontrado: m> --host 127.0.0.1 --port 0 --ctx-size 40960 --batch-size 512 --ubatch-size 512 --gpu-layers 99 --alias m --flash-attn --cache-type-k q8_0 --cache-type-v q8_0 --kv-unified --no-cache-idle-slots --main-gpu 1 --tensor-split 1,3 --split-mode layer --parallel 4 --cont-batching',
         '0,1',
     ),
     'tensor_mode': (
@@ -605,11 +605,11 @@ _LAUNCH_GOLDEN = {
         '0,1',
     ),
     'embedding_none': (
-        '--server-bin /bin/llama-server --model-id m --model-path <no encontrado: m> --host 127.0.0.1 --port 0 --ctx-size 40960 --batch-size 512 --ubatch-size 128 --gpu-layers 99 --alias m --flash-attn --embedding --cache-type-k q8_0 --cache-type-v q8_0 --kv-unified --split-mode none --parallel 4 --cont-batching',
+        '--server-bin /bin/llama-server --model-id m --model-path <no encontrado: m> --host 127.0.0.1 --port 0 --ctx-size 40960 --batch-size 512 --ubatch-size 512 --gpu-layers 99 --alias m --flash-attn --embedding --cache-type-k q8_0 --cache-type-v q8_0 --kv-unified --split-mode none --parallel 4 --cont-batching',
         '1',
     ),
     'cpu_moe': (
-        '--server-bin /bin/llama-server --model-id m --model-path <no encontrado: m> --host 127.0.0.1 --port 0 --ctx-size 32768 --batch-size 512 --ubatch-size 128 --gpu-layers 20 --alias m --split-mode none --n-cpu-moe 8 --parallel 2 --cont-batching',
+        '--server-bin /bin/llama-server --model-id m --model-path <no encontrado: m> --host 127.0.0.1 --port 0 --ctx-size 32768 --batch-size 512 --ubatch-size 512 --gpu-layers 20 --alias m --split-mode none --n-cpu-moe 8 --parallel 2 --cont-batching',
         '1',
     ),
 }

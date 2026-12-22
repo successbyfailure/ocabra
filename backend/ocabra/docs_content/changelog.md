@@ -16,6 +16,30 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.218.0 — 2026-12-22
+
+- **Las variantes GGUF de un repo de Hugging Face ya son las que son.** El
+  desplegable de «Get models» enseñaba como «modelos» las tablas n-gram, los
+  proyectores de visión (`mmproj`) y los borradores MTP/DFlash. Ahora
+  solo aparecen los modelos principales, con nombre de fichero y tamaño; los
+  ficheros complementarios se listan aparte (`companion_files` en
+  `GET /ocabra/registry/hf/{repo}/variants`) y no se registran como modelo al
+  descargarlos. Un GGUF partido en trozos (`-00001-of-00002`…) se descarga
+  con todas sus partes, aunque estén en otra carpeta del repo.
+- **Las descargas de Hugging Face se reanudan.** Si se corta la red o se
+  reinicia el servidor, la descarga sigue desde donde iba en vez de empezar
+  de cero (hasta 3 reanudaciones automáticas tras un reinicio). Cancelar una
+  descarga borra lo descargado a medias, y lo ya bajado cuenta como espacio
+  libre al comprobar el disco.
+- **llama.cpp procesa el prompt más deprisa por defecto.** El micro-lote por
+  defecto pasa de 128 a 512 (`LLAMA_CPP_UBATCH_SIZE`): en una RTX 3060 el
+  prefill sube un 15 % gastando ~50 MB más de VRAM. Los presets que fijan su
+  propio micro-lote no cambian.
+- La memoria estimada de un modelo de llama.cpp con micro-lote grande (1024 o
+  más) ya no se infla: llama-fit-params proyectaba entre 2 y 5 veces más de
+  lo que crecía de verdad el búfer de cálculo, y eso hacía que modelos que
+  cabían se mandaran a otra GPU o expulsaran a otros sin necesidad.
+
 ## 0.217.2 — 2026-12-21
 
 - **`rustingstrata` lee su informe de memoria aunque venga en varias

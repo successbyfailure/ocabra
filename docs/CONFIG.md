@@ -340,7 +340,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `LLAMA_CPP_CTX_SIZE` | `4096` | Backends (tarjeta del backend) | Valores por defecto de los workers; cada modelo los pisa en su extra_config y en sus presets. |
 | `LLAMA_CPP_THREADS` | — | .env (avanzado; casi nunca hace falta) | Valores por defecto de los workers; cada modelo los pisa en su extra_config y en sus presets. |
 | `LLAMA_CPP_BATCH_SIZE` | `512` | .env (avanzado; casi nunca hace falta) | Valores por defecto de los workers; cada modelo los pisa en su extra_config y en sus presets. |
-| `LLAMA_CPP_UBATCH_SIZE` | `128` | .env (avanzado; casi nunca hace falta) | Valores por defecto de los workers; cada modelo los pisa en su extra_config y en sus presets. |
+| `LLAMA_CPP_UBATCH_SIZE` | `512` | .env (avanzado; casi nunca hace falta) | Valores por defecto de los workers; cada modelo los pisa en su extra_config y en sus presets. |
 | `LLAMA_CPP_FLASH_ATTN` | `false` | Backends (tarjeta del backend) | Valores por defecto de los workers; cada modelo los pisa en su extra_config y en sus presets. |
 | `LLAMA_CPP_MLOCK` | `false` | .env (avanzado; casi nunca hace falta) | mlock fija en RAM una copia de pesos que ya están en la GPU; el contenedor no lo permite (RLIMIT_MEMLOCK=8 MB). Solo tiene sentido en CPU. |
 | `LLAMA_CPP_EMBEDDINGS` | `false` | .env (avanzado; casi nunca hace falta) | mlock fija en RAM una copia de pesos que ya están en la GPU; el contenedor no lo permite (RLIMIT_MEMLOCK=8 MB). Solo tiene sentido en CPU. |
