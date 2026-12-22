@@ -510,6 +510,29 @@ def state(**kw) -> None:
 # --- Comprobar, preparar y restaurar ----------------------------------------------
 
 
+def update_plan(have) -> tuple[list[str], list[str]]:
+    """Qué se actualizará o instalará, y avisos si oCabra no puede actualizarse solo."""
+    plan, warn = [], []
+    if at_least(have, WANT_VERSION):
+        plan.append(f"oCabra: ya está en {have}")
+    else:
+        plan.append(f"oCabra: {have} → {WANT_VERSION} (se reinicia solo)")
+        dep = get("/ocabra/system/update").get("deployment") or {}
+        if not dep.get("can_apply"):
+            plan[-1] = f"oCabra: está en {have} y no puede actualizarse solo"
+            warn.append(f"actualiza oCabra a mano a la {WANT_VERSION} (README, «Qué se actualiza»): "
+                        + str(dep.get("reason") or "no dice por qué"))
+    b = llama_build()
+    now = f"{b.get('version')} {b.get('gpuRuntime')}" if b else "sin instalar"
+    if not FLAVOR or (b.get("gpuRuntime") == FLAVOR and str(b.get("version") or "").startswith(LLAMA_VERSION)):
+        plan.append(f"llama.cpp ({BACKEND}): se queda en {now}")
+    else:
+        plan.append(f"llama.cpp ({BACKEND}): {now} → {LLAMA_VERSION} {FLAVOR}")
+    rs = backend_row("rustingstrata").get("install_status")
+    plan.append("RustingStrata: ya instalado" if rs == "installed" else "RustingStrata: se instalará")
+    return plan, warn
+
+
 def check() -> bool:
     """Todo lo que tiene que cumplirse antes de empezar. No cambia nada."""
     bad, warn = [], []
@@ -549,6 +572,12 @@ def check() -> bool:
     free = shutil.disk_usage(HERE).free / 10**9
     if free < 5:
         bad.append(f"solo quedan {free:.1f} GB libres (hacen falta 5)")
+    plan, warn_up = update_plan(h.get("version"))
+    warn += warn_up
+    print("\nQué hará «start» con las versiones:")
+    for line in plan:
+        print("   -", line)
+    print()
     for w in warn:
         print("aviso ", w)
     for b in bad:

@@ -35,6 +35,29 @@ El script ya sabe actualizar oCabra, instalar lo que falta, configurar cada prue
 
    No cambia nada. Arregla lo que marque como `MAL` y repite hasta que diga `TODO LISTO`. Si oCabra no está en el puerto 8484, pon delante `OCABRA_URL=http://127.0.0.1:PUERTO`; si el modelo tiene otro nombre, `MODEL=…` (en `start` también).
 
+### Qué se actualiza
+
+Lo hace `start` antes de la primera prueba. `check` te enseña qué versión hay de cada cosa y qué va a cambiar:
+
+| Qué | Versión necesaria | Cómo |
+|---|---|---|
+| oCabra | 0.218.2 o posterior | Con su propio actualizador; se reinicia una vez |
+| llama.cpp de oCabra (`llamacpp_mks`) | `e1cc7c594`, variante Vulkan | Se descarga e instala desde oCabra |
+| Backend RustingStrata de oCabra | El que trae oCabra | Se instala si falta (es aparte del que use el tester por su cuenta) |
+
+**No actualices** los drivers, Mesa, el kernel, el modelo ni el RustingStrata del tester.
+
+Solo si `check` avisa de que oCabra no puede actualizarse solo, o `run.log` dice que falló, hazlo a mano **con permiso del tester**, en la carpeta donde está instalado oCabra:
+
+1. `git status --short`. Si hay ficheros modificados, para y pregunta: no los descartes.
+2. `git pull --ff-only`
+3. Mira `OCABRA_API_IMAGE` y `OCABRA_FRONTEND_IMAGE` en el `.env` (no enseñes el resto del fichero, tiene claves):
+   - si apuntan a `ghcr.io/successbyfailure/…`, cambia el número del final por `0.218.2` en las dos (y en `OCABRA_HW_MONITOR_IMAGE` si está) y ejecuta `docker compose pull api frontend && docker compose up -d`;
+   - si no están, las imágenes se compilan ahí: `docker compose up -d --build`.
+4. Repite `check`: tiene que decir que oCabra ya está en la 0.218.2 o posterior.
+
+Si no funciona a la primera, copia el error y pregunta. Con oCabra entre la 0.217.2 y la 0.218.1 la batería también sirve; dilo en el informe. Con una anterior no arranca. Si falla la instalación de llama.cpp, la batería sigue con el que haya; indica en el informe cuál era.
+
 ## 2. Lanzar y vigilar (unos 45 min)
 
 ```bash
