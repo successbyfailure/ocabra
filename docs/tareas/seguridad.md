@@ -4,7 +4,7 @@ objetivo: Cerrar lo que queda de la revisión de seguridad del 16/11 y sus resid
 prioridad: P1
 estado: activa
 creada: 2026-12-17
-siguiente: 14
+siguiente: 15
 ---
 
 - [ ] #1 El administrador no se queda con la contraseña por defecto en instalaciones hechas sin setup.sh
@@ -92,6 +92,13 @@ siguiente: 14
   - estado: borrador
   - complejidad: media
   - porque: Con privileged, quien controle hw-monitor controla el host; sólo necesita leer RAPL y escribir límites de potencia.
-  - nota: Candidato y verificación en la ref: security_opt systempaths/apparmor unconfined (+ SYS_ADMIN si NVML lo pide). Escribir un límite sin privileged no se ha probado porque toca las GPU de producción: hace falta una ventana.
+  - nota: Candidato y verificación en la ref: security_opt systempaths/apparmor unconfined (+ SYS_ADMIN si NVML lo pide). Escribir un límite sin privileged no se ha probado porque toca las GPU de producción: la ventana la pide seguridad#14.
+  - ref: docs/REVISION-2026-11-16.md#Baja
+  - actualizada: 2026-12-22
+- [ ] #14 Avisar de una ventana sin tráfico para probar hw-monitor sin modo privileged en las GPU de producción
+  - tipo: accion
+  - porque: Comprobar que hw-monitor sigue pudiendo fijar límites de potencia sin privileged toca las GPU de producción; sólo tú sabes cuándo se puede.
+  - nota: Sólo hace falta si apruebas seguridad#13. Basta con decir cuándo; la prueba la hace el agente.
+  - donde: Chat con el agente
   - ref: docs/REVISION-2026-11-16.md#Baja
   - actualizada: 2026-12-22
