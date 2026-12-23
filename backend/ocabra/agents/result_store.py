@@ -37,6 +37,9 @@ SEARCH_MAX_MATCHES = 20
 SEARCH_CONTEXT_BYTES = 120
 # Room left in a cut tool message for the notice that follows the head.
 NOTICE_RESERVE_BYTES = 512
+# Room kept in a read_tool_result reply for its header line (identifier,
+# offsets and sizes: well under this).
+READ_HEADER_RESERVE_BYTES = 200
 
 
 def utf8_boundary(data: bytes, pos: int) -> int:
@@ -200,6 +203,7 @@ def truncation_notice(
 __all__ = [
     "NOTICE_RESERVE_BYTES",
     "READ_DEFAULT_BYTES",
+    "READ_HEADER_RESERVE_BYTES",
     "READ_MAX_BYTES",
     "READ_TOOL_NAME",
     "ToolResultStore",

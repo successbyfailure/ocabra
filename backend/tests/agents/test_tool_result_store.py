@@ -419,3 +419,103 @@ async def test_read_output_is_bounded():
         _agent(bindings=_binding("web")), [{"role": "user", "content": "x"}], {}, _user(), worker
     )
     assert len(_last_tool_text(worker.bodies[2]).encode()) <= 4096
+
+
+# ── Lecturas por tramos: lo devuelto es exactamente lo que dice la cabecera ──
+
+
+_MULTI = ("aé€𝄞 " * 60_000)[:330_000]  # 1, 2, 3 y 4 bytes por carácter
+
+
+def _stored(
+    text: str, result_max_bytes: int | None = None
+) -> tuple[AgentExecutor, ToolResultStore, str]:
+    executor = AgentExecutor(FakeRegistry(), result_max_bytes=result_max_bytes)
+    store = ToolResultStore(max_bytes=10**7)
+    rid, _ = store.put(text.encode())
+    return executor, store, rid
+
+
+def _tool(executor: AgentExecutor, store: ToolResultStore, args: dict[str, Any]) -> str:
+    from ocabra.agents.executor import ToolTarget
+
+    target = ToolTarget(
+        kind="result_read",
+        public_name="read_tool_result",
+        alias="agent",
+        tool_name="read_tool_result",
+    )
+    msg, _ = executor._read_stored_result(  # noqa: SLF001
+        tool_call_id="c",
+        target=target,
+        args=args,
+        store=store,
+        vision_capable=False,
+        hop_index=0,
+        t_start=0.0,
+    )
+    return msg["content"]
+
+
+_READ_HEADER = re.compile(
+    r"^\[(res_[0-9a-f]+): bytes (\d+)-(\d+) of (\d+)(?:; next_offset=(\d+)|; end of the kept result)\]\n"
+)
+
+
+@pytest.mark.parametrize("max_bytes", [65536, 512])
+def test_following_next_offset_rebuilds_the_result_byte_for_byte(max_bytes):
+    executor, store, rid = _stored(_MULTI)
+    data = _MULTI.encode()
+    assert len(data) > 600_000
+    pieces: list[bytes] = []
+    offset: int | None = 0
+    while offset is not None:
+        out = _tool(executor, store, {"result_id": rid, "offset": offset, "max_bytes": max_bytes})
+        header = _READ_HEADER.match(out)
+        assert header, out[:200]
+        start, end = int(header.group(2)), int(header.group(3))
+        text = out[header.end() :].encode()
+        # La cabecera describe exactamente lo devuelto.
+        assert start == offset
+        assert end - start == len(text)
+        assert data[start:end] == text
+        assert len(out.encode()) <= 65536
+        pieces.append(text)
+        nxt = header.group(5)
+        offset = int(nxt) if nxt is not None else None
+        if offset is not None:
+            assert offset == end
+    assert b"".join(pieces) == data
+
+
+def test_search_never_skips_matches_cut_by_the_output_limit():
+    # Mil coincidencias con contexto largo: no caben en una respuesta.
+    text = "".join(f"{'é' * 300} AGUJA-{i:04d} " for i in range(1000))
+    # Con un tope de salida pequeño, unas pocas coincidencias ya lo llenan.
+    executor, store, rid = _stored(text, result_max_bytes=2048)
+    data = text.encode()
+    expected = [i for i in range(len(data)) if data.startswith(b"AGUJA-", i)]
+    found: list[int] = []
+    offset: int | None = 0
+    while offset is not None:
+        out = _tool(executor, store, {"result_id": rid, "query": "AGUJA-", "offset": offset})
+        assert len(out.encode()) <= 2048
+        header = re.match(r"^\[res_[0-9a-f]+: (\d+) matches(?:, more from offset (\d+))?;", out)
+        assert header, out[:200]
+        offsets = [int(m) for m in re.findall(r"^offset (\d+):", out, flags=re.M)]
+        assert len(offsets) == int(header.group(1))
+        found.extend(offsets)
+        offset = int(header.group(2)) if header.group(2) else None
+    assert found == expected
+
+
+def test_search_moves_on_when_one_match_does_not_fit():
+    needle = "ñ" * 300  # 600 bytes: más que el espacio de una respuesta con tope 1024
+    text = f"x{needle}y{needle}z"
+    executor, store, rid = _stored(text, result_max_bytes=1024)
+    out = _tool(executor, store, {"result_id": rid, "query": needle})
+    assert out.startswith(f"[{rid}: 1 matches, more from offset 602;")
+    assert "offset 1: (too long to show" in out
+    out = _tool(executor, store, {"result_id": rid, "query": needle, "offset": 602})
+    assert out.startswith(f"[{rid}: 1 matches;")
+    assert len(out.encode()) <= 1024

@@ -42,6 +42,7 @@ from ocabra.agents.resolver import AgentSpec
 from ocabra.agents.result_store import (
     NOTICE_RESERVE_BYTES,
     READ_DEFAULT_BYTES,
+    READ_HEADER_RESERVE_BYTES,
     READ_MAX_BYTES,
     READ_TOOL_NAME,
     ToolResultStore,
@@ -1152,13 +1153,17 @@ class AgentExecutor:
             return reply(schema_err, is_error=True, summary="schema_error")
         result_id = str(args["result_id"])
         offset = int(args.get("offset") or 0)
+        # The header goes in front of the text and the whole reply must fit in
+        # ``limit``: the text gets what the header leaves, so nothing read is
+        # cut afterwards and the offsets describe exactly what is returned.
+        budget = max(1, limit - READ_HEADER_RESERVE_BYTES)
         if store is None or not store.has_results:
             found = None
         elif args.get("query"):
             found = store.search(result_id, str(args["query"]), offset=offset)
         else:
             want = int(args.get("max_bytes") or READ_DEFAULT_BYTES)
-            found = store.read(result_id, offset, min(want, limit))
+            found = store.read(result_id, offset, min(want, budget))
         if found is None:
             return reply(
                 f"tool_result_not_found: no cut result '{result_id}' in this run.",
@@ -1166,20 +1171,32 @@ class AgentExecutor:
                 summary="tool_result_not_found",
             )
         if "matches" in found:
+            # Only whole lines that fit; ``more from`` points at the first
+            # match left out, so following it never skips one.
+            lines: list[str] = []
+            used = 0
             more_from = found["more_from_offset"]
+            for match in found["matches"]:
+                line = f"offset {match['offset']}: {match['context']}"
+                size = len(line.encode("utf-8")) + 1
+                if used + size > budget:
+                    if lines:
+                        more_from = match["offset"]
+                        break
+                    # A single match too long to show: give its offset alone
+                    # so the search still moves forward.
+                    line = f"offset {match['offset']}: (too long to show; read from here)"
+                    size = len(line.encode("utf-8")) + 1
+                lines.append(line)
+                used += size
             more = f", more from offset {more_from}" if more_from is not None else ""
             header = (
-                f"[{result_id}: {len(found['matches'])} matches{more}; "
+                f"[{result_id}: {len(lines)} matches{more}; "
                 f"kept {found['retained_bytes']} of {found['total_bytes']} bytes]"
             )
-            lines = [f"offset {m['offset']}: {m['context']}" for m in found["matches"]]
             body = "\n".join(lines) if lines else "(no matches)"
         else:
-            end = (
-                found["next_offset"]
-                if found["next_offset"] is not None
-                else found["retained_bytes"]
-            )
+            end = found["offset"] + len(found["text"].encode("utf-8"))
             more = (
                 f"; next_offset={found['next_offset']}"
                 if found["next_offset"] is not None
@@ -1187,8 +1204,7 @@ class AgentExecutor:
             )
             header = f"[{result_id}: bytes {found['offset']}-{end} of {found['total_bytes']}{more}]"
             body = found["text"]
-        text, _ = utf8_head(f"{header}\n{body}", limit)
-        return reply(text, is_error=False, summary=header)
+        return reply(f"{header}\n{body}", is_error=False, summary=header)
 
     async def _invoke_tool(
         self,
