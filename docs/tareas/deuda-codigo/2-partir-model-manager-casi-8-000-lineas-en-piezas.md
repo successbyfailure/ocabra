@@ -393,6 +393,14 @@ Para todos los pasos:
 - En vivo: `/ocabra/models` idéntico; editar y guardar un modelo de prueba
   desde el panel (no uno de producción).
 
+- **Hecho en 29c9dfa4.** Desviaciones:
+  - `warm_template_capabilities` se queda en la fachada: usa la caché `_TEMPLATE_CAPS_BY_FILE` del módulo, que 4 tests parchean en `model_manager`.
+  - Hook nuevo `delete_keys_with_prefix` (lo usa `delete_model`): E/S de Redis, parcheada en `model_manager` por `test_redis_state_cleanup`.
+  - `_load_locks` sigue en la fachada hasta el paso 4; el catálogo recibe el mismo dict (nadie lo reasigna).
+  - La fachada llama a privados del catálogo (`self.catalog._load_configs_from_db`…); solo se renombra lo que se lee fuera de `model_manager` (`canonical_id`).
+  - `set_registry_metadata` → `update_config` e `is_default_deployment` → `default_backend_of` quedan dentro del catálogo: sustituir `mm.update_config` ya no intercepta esa llamada (hoy ningún test lo hace).
+  - `api/internal/stats.py` no estaba formateado con ruff: solo cambian las dos líneas de `canonical_id`.
+
 ### Paso 2 — `RequestTracker` · ~590 líneas · riesgo bajo-medio
 
 - G2 entero, con `_busy_watchdog` y su tarea. El `threading.Lock` se va con
@@ -413,6 +421,11 @@ Para todos los pasos:
 - En vivo: el panel de peticiones (`live_feed`) y las cifras de
   `/ocabra/status`; una ráfaga por encima del tope sigue dando 429 con
   `Retry-After`.
+
+- **Hecho**: contrato en 5a9ec4c9 (`tests/core/test_request_tracking_contract.py`), traslado en el commit siguiente. Desviaciones:
+  - La carga, la descarga y el fondo siguen escribiendo `_fresh_until`, `_served_since_load` y `_background_only` por los alias, no por `on_loaded` / `take_served` / `mark_background_only`: así la fachada no cambia; los métodos se crean cuando se muevan la carga o el ejecutor.
+  - `ENCODER_REQUEST_KINDS` va con `effective_inflight_cap` a `request_tracker.py`; `model_manager` lo reexporta.
+  - `test_background_requests.py::test_begin_request_keeps_the_background_class_of_the_key` construye ahora un `RequestTracker` sin `__init__` (antes un `ModelManager`): `begin_request` llama a `try_begin_request` dentro del tracker.
 
 ### Paso 3 — `OllamaInventory` · ~450 líneas · riesgo bajo
 

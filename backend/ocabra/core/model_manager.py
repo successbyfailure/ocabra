@@ -3,12 +3,10 @@ import inspect
 import math
 import os
 import time
-import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from threading import Lock
 from typing import Any, ClassVar
 from urllib.parse import urlparse
 
@@ -47,7 +45,6 @@ from ocabra.core.model_manager_helpers import (
     resolve_llama_cpp_allowed_gpus,
     resolve_llama_cpp_gpu_layers,
     resolve_llama_cpp_split_policy,
-    resolve_worker_slots,
     strip_worker_suffix,
 )
 from ocabra.core.model_ref import (
@@ -62,6 +59,10 @@ from ocabra.core.model_state import (  # noqa: F401 - ModelStatus & co. se reexp
     ModelState,
     ModelStatus,
     _request_attribution,
+)
+from ocabra.core.request_tracker import (  # noqa: F401 - ENCODER_REQUEST_KINDS se reexporta
+    ENCODER_REQUEST_KINDS,
+    RequestTracker,
 )
 from ocabra.core.vram_arbiter import (
     LoadGateTimeoutError,
@@ -94,18 +95,6 @@ _WHISPER_RESERVATION_TTL_S = 120.0
 def _whisper_reservation_key(model_id: str) -> str:
     """GPU lock key of a whisper request's growth reservation."""
     return f"reserve:whisper:{model_id}"
-
-
-# Request kinds served by single-pass encoder models (see
-# ``ocabra.stats.collector._classify_request_kind``). They have no per-slot KV
-# cache to exhaust, so the low-concurrency slot scaling in
-# ``effective_inflight_cap`` must never apply to them. This is keyed off the
-# *endpoint* rather than the model's capabilities because the endpoint is known
-# with certainty at admission time, while ``ModelState.capabilities`` is only
-# populated after a local load (see that method's docstring).
-ENCODER_REQUEST_KINDS = frozenset(
-    {"embedding", "ollama_embedding", "rerank", "pooling", "score", "classify"}
-)
 
 
 async def _measure_process_ram_mb(pid: int) -> int:
@@ -253,6 +242,11 @@ class ModelManager:
         "_canonical_runtime_model_id": "catalog.canonical_id",
         "_notify_event_listeners": "catalog._notify_event_listeners",
         "_run_event_listener": "catalog._run_event_listener",
+        # Paso 2: RequestTracker.
+        "_in_flight_count": "requests._in_flight_count",
+        "_on_worker_count": "requests._on_worker_count",
+        "_busy_watchdog": "requests._busy_watchdog",
+        "_check_busy_timeouts": "requests._check_busy_timeouts",
     }
 
     _worker_pool = _wired("worker_pool")
@@ -267,6 +261,19 @@ class ModelManager:
     _persisted_model_ids = _owned("catalog", "_persisted_model_ids")
     _default_backends = _owned("catalog", "_default_backends")
     _event_listeners = _owned("catalog", "_event_listeners")
+
+    _in_flight = _owned("requests", "_in_flight")
+    _in_flight_lock = _owned("requests", "_in_flight_lock")
+    _active_requests = _owned("requests", "_active_requests")
+    _eviction_claims = _owned("requests", "_eviction_claims")
+    _claim_waiters = _owned("requests", "_claim_waiters")
+    _went_idle_at = _owned("requests", "_went_idle_at")
+    _fresh_until = _owned("requests", "_fresh_until")
+    _served_since_load = _owned("requests", "_served_since_load")
+    _background_only = _owned("requests", "_background_only")
+    _maintenance_models = _owned("requests", "_maintenance_models")
+    _timeout_counts = _owned("requests", "_timeout_counts")
+    _busy_watchdog_task = _owned("requests", "_busy_watchdog_task")
 
     def __setattr__(self, name: str, value: Any) -> None:
         piece = self._MOVED.get(name)
@@ -306,6 +313,9 @@ class ModelManager:
         # Los locks por modelo aún son de la fachada: el catálogo recibe el
         # mismo dict (nadie lo reasigna; pasa al árbitro en el paso 4).
         self.catalog = ModelCatalog(self._wiring, self._hooks, self._load_locks)
+        # Peticiones en vuelo, reclamos de expulsión, gracias y mantenimiento
+        # (``self._in_flight``… son alias; su ``threading.Lock`` va con ellos).
+        self.requests = RequestTracker(self.catalog, self._wiring, self._hooks)
         # Global gate around GPU admission and ``backend.load()`` to serialise
         # cross-backend starts. Ollama's ``llama-server`` GPU discovery has a
         # hardcoded
@@ -348,37 +358,9 @@ class ModelManager:
         # Modelos con un vigilante de recarga de PIN en marcha, para no
         # arrancar dos (un unload puede notificarse por dos vias).
         self._pin_reload_watchers: set[str] = set()
-        # In-flight request tracking
-        self._in_flight: dict[str, int] = {}
-        self._in_flight_lock = Lock()
-        # Models a background load brought in and that no other class of
-        # request has used since: a later background load may unload them
-        # when idle (``_make_room_for_background``). Anything else touching
-        # them (an interactive request, a batch, an interactive load) takes
-        # them out for good.
-        self._background_only: set[str] = set()
-        # Models an eviction has claimed (see ``claim_for_eviction``): taken
-        # under ``_in_flight_lock`` only when nothing is in flight, so requests
-        # admitted afterwards wait for the unload instead of reaching a worker
-        # that is about to be killed.
-        self._eviction_claims: set[str] = set()
-        # Requests admitted on a claimed model that wait in ``ensure_loaded``
-        # for the unload (``begin_claim_wait``): in flight but not on the
-        # worker. A context change made under the claim must not wait for
-        # them, or both wait for each other until the drain timeout (30 s per
-        # cycle in the gemma4/ornith ping-pong of 2026-11-19).
-        self._claim_waiters: dict[str, int] = {}
-        # model_id -> time.monotonic() when its last request ended; the
-        # follow-up grace (``_followup_grace``) counts from there.
-        self._went_idle_at: dict[str, float] = {}
-        # A model just loaded, until its first request arrives or
-        # ``eviction_fresh_load_grace_s`` pass: not claimable for eviction.
-        self._fresh_until: dict[str, float] = {}
         # Model churn statistics (core/model_churn.py): requests served since
         # the model loaded, and the model an eviction made room for.
-        self._served_since_load: dict[str, int] = {}
         self._evicted_for: dict[str, str] = {}
-        self._active_requests: dict[str, ActiveRequest] = {}  # request_id -> ActiveRequest
         # model_id -> blocking service_id, for requests parked in
         # _wait_for_service_gpu_and_retry_load (see _deps.py). Surfaced via
         # /ocabra/status so the frontend badge can show "esperando a que
@@ -394,8 +376,6 @@ class ModelManager:
         # cold-load / prompt-eval / GPU-eviction-wait during gemma4<->qwen3.8
         # contention investigations that day.
         self._eviction_wait_for: dict[str, str] = {}
-        self._timeout_counts: dict[str, int] = {}  # model_id -> timeout count
-        self._busy_watchdog_task: asyncio.Task | None = None
         self._pin_autoload_task: asyncio.Task | None = None
         # Resolves a PIN model to the worker its requests actually use (the
         # default runtime preset's ``model::hash``), preparing that derived
@@ -410,11 +390,6 @@ class ModelManager:
         self._expected_load_cache_ttl_s: float = 300.0
         # model_id -> (resolved_at, num_ctx cap) for Ollama use-case clamping
         self._ollama_ctx_cap_cache: dict[str, tuple[float, int | None]] = {}
-        # Canonical model_ids (no ``::<hash>`` suffix) currently under
-        # maintenance — see set_maintenance(). In-memory only: a maintenance
-        # window is a short-lived operational state, not configuration worth
-        # persisting across a restart.
-        self._maintenance_models: set[str] = set()
         # Last llama-fit projection per model, for _calibrate_after_load.
         self._last_projection: dict[str, dict] = {}
         # Shrunk llama.cpp workers with an idle regrow check in flight.
@@ -599,99 +574,20 @@ class ModelManager:
         return await acquire_lock_unless(lock, abort_if, timeout_s)
 
     def begin_request(self, model_id: str, *, source: str = "api", user=None) -> str:
-        """Mark one request as in-flight. Returns request_id.
-
-        ``user`` (a ``UserContext``) attributes the request, so the dashboard's
-        live requests show who is behind it. The handlers that call this
-        directly (audio, images, video, realtime, agent runs) are the ones the
-        stats middleware does not admit itself, and without it their rows
-        showed up as "anónimo".
-        """
-        # La clase de la clave viaja también por aquí: transcripciones
-        # multipart, imágenes, vídeo… no pasan por la admisión del middleware, y
-        # sin esto una petición «de fondo» contaba como interactiva y frenaba a
-        # las demás de fondo (07/12: el filtro STT de un trabajo de palabras de
-        # activación paraba sus propios clones de la misma GPU).
-        request_class = getattr(user, "request_class", None) if user is not None else None
-        request_id = self.try_begin_request(
-            model_id,
-            max_inflight=0,
-            source=source,
-            request_class=request_class if request_class == "background" else "interactive",
-            **_request_attribution(user),
-        )
-        assert request_id is not None  # max_inflight<=0 never rejects
-        return request_id
+        """Ver :meth:`RequestTracker.begin_request`."""
+        return self.requests.begin_request(model_id, source=source, user=user)
 
     def annotate_request(self, request_id: str, user) -> None:
-        """Attribute an admitted request to ``user`` if it has no owner yet.
-
-        Admission only identifies API keys; a browser-session upload reaches
-        the handler with its ``UserContext`` but was admitted anonymously, so
-        the dashboard showed it as "anónimo" (REF-08 follow-up).
-        """
-        fields = _request_attribution(user)
-        if not request_id or not fields:
-            return
-        with self._in_flight_lock:
-            active = self._active_requests.get(request_id)
-            if active is None or active.user_id or active.username:
-                return
-            for name, value in fields.items():
-                setattr(active, name, value)
+        """Ver :meth:`RequestTracker.annotate_request`."""
+        return self.requests.annotate_request(request_id, user)
 
     def rebind_request(self, request_id: str, old_model_id: str, new_model_id: str) -> None:
-        """Move an admitted request from its public key to the resolved runtime."""
-
-        if not request_id or old_model_id == new_model_id:
-            return
-        with self._in_flight_lock:
-            active = self._active_requests.get(request_id)
-            if active is None or active.model_id != old_model_id:
-                return
-            old_count = self._in_flight.get(old_model_id, 0)
-            if old_count <= 1:
-                self._in_flight.pop(old_model_id, None)
-            else:
-                self._in_flight[old_model_id] = old_count - 1
-            self._in_flight[new_model_id] = self._in_flight.get(new_model_id, 0) + 1
-            self._fresh_until.pop(new_model_id, None)
-            if new_model_id in self._served_since_load:
-                self._served_since_load[new_model_id] += 1
-            active.model_id = new_model_id
+        """Ver :meth:`RequestTracker.rebind_request`."""
+        return self.requests.rebind_request(request_id, old_model_id, new_model_id)
 
     def cancel_request(self, request_id: str) -> dict | None:
-        """Cancel an in-flight request by its id.
-
-        Returns a dict with the cancelled request's metadata (for audit
-        logs) or ``None`` if the id is unknown. The actual cancellation is
-        best-effort: it schedules ``task.cancel()`` on the handler, which
-        propagates ``CancelledError`` through the request's own
-        ``async with`` scopes. If the task hasn't captured a handler
-        (in-process callers), we still clear the in-flight slot so the
-        counter doesn't leak.
-        """
-        with self._in_flight_lock:
-            active = self._active_requests.get(request_id)
-            if active is None:
-                return None
-            task = active.task
-            audit = {
-                "request_id": request_id,
-                "model_id": active.model_id,
-                "profile_id": active.profile_id,
-                "user_id": active.user_id,
-                "username": active.username,
-                "api_key_name": active.api_key_name,
-                "started_at": active.started_at,
-                "had_task": task is not None,
-            }
-        if task is not None:
-            try:
-                task.cancel()
-            except Exception:  # noqa: BLE001 — never raise from cancel
-                pass
-        return audit
+        """Ver :meth:`RequestTracker.cancel_request`."""
+        return self.requests.cancel_request(request_id)
 
     def effective_inflight_cap(
         self,
@@ -701,86 +597,18 @@ class ModelManager:
         request_kind: str | None = None,
         remote_bound: bool = False,
     ) -> int:
-        """Scale ``max_inflight`` down for models with few concurrency slots.
-
-        ``max_inflight`` is a flat ceiling shared by every model regardless of
-        how many requests its worker can actually run at once. A single-slot
-        worker (most Ollama models) would otherwise accept requests up to
-        that flat number, each just adding to a serial queue with no
-        rejection — a burst promises everyone several minutes of silent
-        waiting instead of a prompt 429. Looks up the same
-        ``_runtime.parallelism`` value ``/stats/recent`` uses for queue
-        position; models without that metadata are treated as 1 slot.
-
-        That 1-slot fallback assumes a generative model with a handful of
-        KV-cache slots, which doesn't hold for single-pass encoder models
-        (embeddings/pooling/rerank/classification/score) — they have no
-        per-slot KV cache to exhaust and Ollama/vLLM genuinely serve many of
-        these concurrently. Reproduced live 2026-10-29: an anonymous caller
-        fired ~15 parallel embedding requests at qwen3-embedding:8b (no
-        ``_runtime`` metadata recorded, model was unloaded) and ~91 got
-        rejected with 429 against a cap of only 4. For these, skip the
-        per-slot scaling entirely and use the flat ``max_inflight`` ceiling.
-
-        ``capabilities`` alone turned out not to be a dependable signal: it is
-        only populated by a local load (or restored from the Redis cache of a
-        past one), so a model that only ever executes on a federation peer
-        keeps an all-false default and silently fell back to the 4-concurrent
-        generative cap. ``request_kind`` (the endpoint, see
-        ``ENCODER_REQUEST_KINDS``) is therefore checked first; the capability
-        test stays as the fallback for callers that have no request kind to
-        offer, such as the Batches runner.
-        """
-        if max_inflight <= 0:
-            return max_inflight
-        # Primary signal: the endpoint being called. Always available, and
-        # correct even for a model that has never been loaded in this process
-        # — notably one served by a federation peer, whose local ModelState
-        # stays CONFIGURED with all-false capabilities forever. Without this,
-        # the remote-only reranker was admitted at 1 slot x max_queued_per_slot
-        # = 4 concurrent and rejected the rest with 429 (found 2026-11-06).
-        if remote_bound:
-            # Headed for a federation peer (see
-            # ``stats.collector._request_bound_for_peer``). The slot scaling
-            # below models a *local* worker's KV cache, which this request
-            # will never touch, and the peer applies its own admission
-            # control. Without this, a generative model that only runs on a
-            # peer inherits the 1-slot assumption and is throttled to 4
-            # concurrent requests however much headroom the peer has.
-            return max_inflight
-        if request_kind is not None and request_kind in ENCODER_REQUEST_KINDS:
-            return max_inflight
-        canonical = self.catalog.canonical_id(model_id)
-        state = self._states.get(canonical) or self._states.get(model_id)
-        if state is not None and state.capabilities is not None:
-            caps = state.capabilities
-            if caps.embeddings or caps.pooling or caps.rerank or caps.classification or caps.score:
-                return max_inflight
-        # Shared with the fair-share gate (see resolve_worker_slots). This used
-        # to read only ``_runtime.parallelism`` and otherwise assume 1 slot,
-        # while the gate already fell back to the configured llama.cpp
-        # ``parallel_slots``. Since only the runtime-preset coordinator writes
-        # ``_runtime.parallelism``, every llama.cpp model without a preset
-        # ladder got a 4-slot gate and an admission cap of 4 — the 5th
-        # concurrent request was rejected with 429 while three slots sat idle.
-        slots = (resolve_worker_slots(state) or 1) if state is not None else 1
-        per_slot_cap = max(1, int(settings.max_queued_per_slot))
-        return min(max_inflight, slots * per_slot_cap)
+        """Ver :meth:`RequestTracker.effective_inflight_cap`."""
+        return self.requests.effective_inflight_cap(
+            model_id, max_inflight, request_kind=request_kind, remote_bound=remote_bound
+        )
 
     def set_maintenance(self, model_id: str, enabled: bool) -> None:
-        """Pause/resume admission of *new* requests for a model, keyed by its
-        canonical id (no ``::<hash>`` suffix) so it covers every derived
-        worker key. Requests already in flight are untouched — this only
-        gates ``try_begin_request``, called before a request is admitted.
-        """
-        canonical = self.catalog.canonical_id(model_id)
-        if enabled:
-            self._maintenance_models.add(canonical)
-        else:
-            self._maintenance_models.discard(canonical)
+        """Ver :meth:`RequestTracker.set_maintenance`."""
+        return self.requests.set_maintenance(model_id, enabled)
 
     def is_in_maintenance(self, model_id: str) -> bool:
-        return self.catalog.canonical_id(model_id) in self._maintenance_models
+        """Ver :meth:`RequestTracker.is_in_maintenance`."""
+        return self.requests.is_in_maintenance(model_id)
 
     def try_begin_request(
         self,
@@ -800,104 +628,39 @@ class ModelManager:
         federation_info: dict | None = None,
         request_class: str = "interactive",
     ) -> str | None:
-        """Admission control: mark one request in-flight, or return None when the
-        model already has ``max_inflight`` requests running (so the caller can
-        reject with 429 instead of letting a flood pile up on one worker).
-        ``max_inflight <= 0`` disables the cap. The effective cap is scaled
-        down for low-concurrency workers — see ``effective_inflight_cap``.
-
-        Attribution metadata is optional: the stats middleware populates it so
-        the ``/stats/recent`` endpoint can render the caller next to the in
-        -flight row, instead of showing "anónimo" while the request is still
-        running.
-        """
-        effective_max = self.effective_inflight_cap(
-            model_id, max_inflight, request_kind=request_kind, remote_bound=remote_bound
+        """Ver :meth:`RequestTracker.try_begin_request`."""
+        return self.requests.try_begin_request(
+            model_id,
+            max_inflight,
+            source=source,
+            user_id=user_id,
+            username=username,
+            api_key_name=api_key_name,
+            profile_id=profile_id,
+            input_tokens_estimate=input_tokens_estimate,
+            request_kind=request_kind,
+            remote_bound=remote_bound,
+            streaming=streaming,
+            max_output_tokens=max_output_tokens,
+            federation_info=federation_info,
+            request_class=request_class,
         )
-        with self._in_flight_lock:
-            current = self._in_flight.get(model_id, 0)
-            if effective_max > 0 and current >= effective_max:
-                return None
-            if request_class != "background":
-                self._background_only.discard(model_id)
-                self._background_only.discard(self.catalog.canonical_id(model_id))
-            request_id = str(uuid.uuid4())
-            self._in_flight[model_id] = current + 1
-            self._fresh_until.pop(model_id, None)
-            if model_id in self._served_since_load:
-                self._served_since_load[model_id] += 1
-            # Capture the asyncio task owning this request so a later
-            # ``cancel_request`` can abort it. Safe when called from a
-            # synchronous admission path (returns None).
-            try:
-                owning_task = asyncio.current_task()
-            except RuntimeError:
-                owning_task = None
-            now = time.time()
-            from ocabra.core import privacy
-
-            zero = privacy.zero_data()  # who asked is not kept (user_id stays for fairness)
-            self._active_requests[request_id] = ActiveRequest(
-                request_id=request_id,
-                model_id=model_id,
-                started_at=now,
-                source=source,
-                user_id=user_id,
-                username=None if zero else username,
-                api_key_name=None if zero else api_key_name,
-                profile_id=profile_id,
-                task=owning_task,
-                input_tokens_estimate=input_tokens_estimate,
-                last_activity_at=now,
-                request_kind=request_kind,
-                streaming=streaming,
-                max_output_tokens=max_output_tokens,
-                federation_info=federation_info,
-                request_class=request_class,
-            )
-        # Bloque 20 — track start on the estimator so
-        # ``in_flight_remaining`` returns useful numbers for the dynamic
-        # drain grace in pressure_eviction. Only the FIRST concurrent
-        # request per model triggers a fresh timer; nested requests reuse
-        # it since the estimator's ``mark_start`` overwrites.
-        if current == 0:
-            self.mark_request_start(model_id)
-        return request_id
 
     def inflight_count(self, model_id: str) -> int:
-        with self._in_flight_lock:
-            return self._in_flight.get(model_id, 0)
+        """Ver :meth:`RequestTracker.inflight_count`."""
+        return self.requests.inflight_count(model_id)
 
     def update_request_progress(
         self, request_id: str, *, output_tokens_estimate: int | None
     ) -> None:
-        """Called from the streaming tee (stats/collector.py:tee_and_record)
-        as response chunks arrive, throttled to a few times per second. A
-        no-op if the request already finished (cancelled/evicted) between
-        the throttle check and this call — there's nothing left to update.
-        """
-        with self._in_flight_lock:
-            req = self._active_requests.get(request_id)
-            if req is None:
-                return
-            now = time.time()
-            req.output_tokens_estimate = output_tokens_estimate
-            req.last_activity_at = now
-            if req.first_token_at is None and output_tokens_estimate:
-                req.first_token_at = now
+        """Ver :meth:`RequestTracker.update_request_progress`."""
+        return self.requests.update_request_progress(
+            request_id, output_tokens_estimate=output_tokens_estimate
+        )
 
     def mark_request_first_token(self, request_id: str) -> None:
-        """Fija el instante del primer token si aun no lo estaba.
-
-        Lo llama el tee de streaming en cuanto ve el primer token, sin esperar
-        al muestreo de ~2 Hz de ``update_request_progress``: con un prompt
-        corto la fase de prefill puede durar menos que ese intervalo.
-        """
-        with self._in_flight_lock:
-            req = self._active_requests.get(request_id)
-            if req is not None and req.first_token_at is None:
-                req.first_token_at = time.time()
-                req.last_activity_at = req.first_token_at
+        """Ver :meth:`RequestTracker.mark_request_first_token`."""
+        return self.requests.mark_request_first_token(request_id)
 
     def update_prompt_progress(
         self,
@@ -908,25 +671,10 @@ class ModelManager:
         processed: int | None,
         elapsed_ms: int | None,
     ) -> None:
-        """Progreso de prefill emitido por el backend (llama.cpp).
-
-        No-op si la peticion ya termino. Cuenta como actividad: durante un
-        prefill largo no llega ningun token, y sin esto la peticion pareceria
-        colgada. Con ``total=None`` solo registra que se ha pedido progreso
-        (lo llama WorkerPool al abrir el stream).
-        """
-        with self._in_flight_lock:
-            req = self._active_requests.get(request_id)
-            if req is None:
-                return
-            req.prompt_progress_tracked = True
-            if total is None:
-                return
-            req.prompt_tokens_total = total
-            req.prompt_tokens_cached = cached
-            req.prompt_tokens_processed = processed
-            req.prompt_progress_ms = elapsed_ms
-            req.last_activity_at = time.time()
+        """Ver :meth:`RequestTracker.update_prompt_progress`."""
+        return self.requests.update_prompt_progress(
+            request_id, total=total, cached=cached, processed=processed, elapsed_ms=elapsed_ms
+        )
 
     def load_started_at(self, model_id: str) -> float | None:
         """Cuándo empezó la carga en curso de ``model_id`` (o None)."""
@@ -1013,41 +761,20 @@ class ModelManager:
                 )
 
     def active_requests_snapshot(self) -> list[ActiveRequest]:
-        """Copy of currently in-flight requests — for surfacing "processing,
-        not yet in request_stats" rows next to completed ones (see
-        /ocabra/stats/recent). request_stats only gets a row once a request
-        finishes, so without this a request that's been running for minutes
-        is invisible everywhere except the raw /ocabra/models/activity count.
-        """
-        with self._in_flight_lock:
-            return list(self._active_requests.values())
+        """Ver :meth:`RequestTracker.active_requests_snapshot`."""
+        return self.requests.active_requests_snapshot()
 
     def inflight_snapshot(self) -> dict[str, int]:
-        """Copy of the in-flight counters keyed by whatever id begin_request saw
-        (raw request model / worker key). Callers reconcile against model states."""
-        with self._in_flight_lock:
-            return {k: v for k, v in self._in_flight.items() if v > 0}
+        """Ver :meth:`RequestTracker.inflight_snapshot`."""
+        return self.requests.inflight_snapshot()
 
     def active_request_ages(self) -> dict[str, float]:
-        """Age (seconds) of the oldest in-flight request per model key — feeds a
-        'stuck request' indicator (compared against busy_timeout_seconds)."""
-        now = time.time()
-        ages: dict[str, float] = {}
-        with self._in_flight_lock:
-            for req in self._active_requests.values():
-                age = now - req.started_at
-                if age > ages.get(req.model_id, -1.0):
-                    ages[req.model_id] = age
-        return ages
+        """Ver :meth:`RequestTracker.active_request_ages`."""
+        return self.requests.active_request_ages()
 
     def activity_sources(self) -> dict[str, dict[str, int]]:
-        """Count active requests per model and origin."""
-        sources: dict[str, dict[str, int]] = {}
-        with self._in_flight_lock:
-            for request in self._active_requests.values():
-                by_source = sources.setdefault(request.model_id, {})
-                by_source[request.source] = by_source.get(request.source, 0) + 1
-        return sources
+        """Ver :meth:`RequestTracker.activity_sources`."""
+        return self.requests.activity_sources()
 
     async def resolve_ollama_num_ctx_cap(self, model_id: str) -> int | None:
         """num_ctx cap for an Ollama model.
@@ -1104,71 +831,20 @@ class ModelManager:
         return cap
 
     def end_request(self, model_id: str, request_id: str | None = None) -> None:
-        """Mark one in-flight request as complete.
-
-        Legacy compat: request_id=None just decrements count.
-        Also updates last_request_at in-memory for LRU accuracy.
-        """
-        with self._in_flight_lock:
-            if request_id:
-                if request_id not in self._active_requests:
-                    # Already released (or never begun): a second release of
-                    # the same request must not take another slot's count.
-                    return
-                del self._active_requests[request_id]
-            count = self._in_flight.get(model_id, 0)
-            if count <= 1:
-                self._in_flight.pop(model_id, None)
-                went_idle = True
-            else:
-                self._in_flight[model_id] = count - 1
-                went_idle = False
-        # Update last_request_at in memory for LRU eviction ordering
-        state = self._states.get(model_id)
-        if state:
-            state.last_request_at = datetime.now(UTC)
-        # Bloque 20 — release the estimator's in-flight timer only when
-        # the model truly went idle. Overlapping requests share one timer
-        # (the estimator can't tell them apart yet).
-        if went_idle:
-            self._went_idle_at[model_id] = time.monotonic()
-            self.mark_request_end(model_id)
-
-    def _in_flight_count(self, model_id: str) -> int:
-        with self._in_flight_lock:
-            return int(self._in_flight.get(model_id, 0))
+        """Ver :meth:`RequestTracker.end_request`."""
+        return self.requests.end_request(model_id, request_id)
 
     def is_busy(self, model_id: str) -> bool:
-        """Return True if there are in-flight requests for this model."""
-        with self._in_flight_lock:
-            return self._in_flight.get(model_id, 0) > 0
+        """Ver :meth:`RequestTracker.is_busy`."""
+        return self.requests.is_busy(model_id)
 
     def claim_for_eviction(self, model_id: str) -> bool:
-        """Claim an idle model for eviction, atomically with admission.
-
-        Between "the drain saw it idle" and ``unload()`` marking it UNLOADING
-        there are awaits (a shrink attempt, a VRAM snapshot): a request
-        admitted in that window used to go to the worker and die with it a
-        second later — 502 "incomplete chunked read" on nemotron and gemma4,
-        2026-11-16. Fails (``False``) if a request is in flight; once claimed,
-        ``ensure_loaded`` makes new requests wait as it does for UNLOADING.
-        Always pair with :meth:`release_eviction_claim`.
-        """
-        with self._in_flight_lock:
-            if self._in_flight.get(model_id, 0) > 0 or self.is_fresh(model_id):
-                return False
-            self._eviction_claims.add(model_id)
-            return True
+        """Ver :meth:`RequestTracker.claim_for_eviction`."""
+        return self.requests.claim_for_eviction(model_id)
 
     def is_fresh(self, model_id: str) -> bool:
-        """Loaded a moment ago and no request has reached it yet."""
-        until = self._fresh_until.get(model_id)
-        if until is None:
-            return False
-        if time.monotonic() >= until:
-            self._fresh_until.pop(model_id, None)
-            return False
-        return True
+        """Ver :meth:`RequestTracker.is_fresh`."""
+        return self.requests.is_fresh(model_id)
 
     async def _wait_fresh(self, requesting_model_id: str, candidate_id: str) -> None:
         """Before evicting a model that just loaded, give the requests that
@@ -1191,59 +867,24 @@ class ModelManager:
             self._eviction_wait_for.pop(requesting_model_id, None)
 
     def release_eviction_claim(self, model_id: str) -> None:
-        with self._in_flight_lock:
-            self._eviction_claims.discard(model_id)
+        """Ver :meth:`RequestTracker.release_eviction_claim`."""
+        return self.requests.release_eviction_claim(model_id)
 
     def begin_claim_wait(self, model_id: str) -> None:
-        """A request admitted on ``model_id`` waits for its eviction claim."""
-        with self._in_flight_lock:
-            self._claim_waiters[model_id] = self._claim_waiters.get(model_id, 0) + 1
+        """Ver :meth:`RequestTracker.begin_claim_wait`."""
+        return self.requests.begin_claim_wait(model_id)
 
     def end_claim_wait(self, model_id: str) -> None:
-        with self._in_flight_lock:
-            left = self._claim_waiters.get(model_id, 0) - 1
-            if left > 0:
-                self._claim_waiters[model_id] = left
-            else:
-                self._claim_waiters.pop(model_id, None)
-
-    def _on_worker_count(self, model_id: str) -> int:
-        """Requests in flight that are really on the worker: those waiting
-        for an eviction claim are not (they wait for the unload)."""
-        with self._in_flight_lock:
-            return max(
-                0,
-                int(self._in_flight.get(model_id, 0)) - int(self._claim_waiters.get(model_id, 0)),
-            )
+        """Ver :meth:`RequestTracker.end_claim_wait`."""
+        return self.requests.end_claim_wait(model_id)
 
     def is_eviction_claimed(self, model_id: str) -> bool:
-        with self._in_flight_lock:
-            return model_id in self._eviction_claims
+        """Ver :meth:`RequestTracker.is_eviction_claimed`."""
+        return self.requests.is_eviction_claimed(model_id)
 
-    def any_busy_worker_except(
-        self,
-        target_id: str,
-        *,
-        also_exclude: tuple[str, ...] = (),
-    ) -> bool:
-        """Return True if any *other* loaded worker is currently serving.
-
-        Used by the router to decide whether choosing an unloaded target would
-        likely disrupt something in flight. Conservative heuristic: if any
-        neighbour is busy, we assume loading here might need to evict it.
-        Cheap: only reads the in-flight counter dict.
-
-        ``also_exclude`` lets the caller mask additional ids that count as
-        "self" for the purpose of this check — the router uses it to mask
-        its own ``base_model_id``, which the stats middleware credits with
-        the very request being resolved. Without the mask the router would
-        skip its first target every time (see 2026-09-15 debug note).
-        """
-        with self._in_flight_lock:
-            for mid, count in self._in_flight.items():
-                if count > 0 and mid != target_id and mid not in also_exclude:
-                    return True
-        return False
+    def any_busy_worker_except(self, target_id: str, *, also_exclude: tuple[str, ...] = ()) -> bool:
+        """Ver :meth:`RequestTracker.any_busy_worker_except`."""
+        return self.requests.any_busy_worker_except(target_id, also_exclude=also_exclude)
 
     def get_ollama_state_by_name(self, ollama_name: str):
         """Return the model state whose Ollama backend name matches, or None.
@@ -1321,120 +962,6 @@ class ModelManager:
                 used_pids.add(best_pid)
                 result[name] = sorted(pid_gpus[best_pid].keys())
         return result
-
-    async def _busy_watchdog(self) -> None:
-        """Loop every 10s checking for requests that exceed busy_timeout_seconds."""
-        logger.info("busy_watchdog_started")
-        while True:
-            try:
-                await asyncio.sleep(10)
-                await self._check_busy_timeouts()
-            except asyncio.CancelledError:
-                break
-            except Exception as exc:
-                logger.warning("busy_watchdog_error", error=str(exc))
-
-    async def _check_busy_timeouts(self) -> None:
-        """One pass of the busy watchdog (see :meth:`_busy_watchdog`)."""
-        inference_timeout_s = max(
-            30,
-            int(settings.inference_request_timeout_seconds),
-        )
-        timeout_s = max(
-            30,
-            int(settings.busy_timeout_seconds),
-            inference_timeout_s + 30,
-        )
-        now = time.time()
-        with self._in_flight_lock:
-            snapshot = list(self._active_requests.values())
-        for req in snapshot:
-            elapsed = now - req.started_at
-            # Stale time since the last streamed chunk, not total
-            # duration — see ActiveRequest.last_activity_at's
-            # docstring. A long batch job streaming tokens the
-            # entire time isn't "stuck"; it only counts as timed
-            # out once chunks stop arriving for timeout_s. For
-            # non-streaming requests last_activity_at never moves
-            # past started_at (nothing to tee), so this is
-            # identical to the old elapsed-based check for them.
-            stale_s = now - (req.last_activity_at or req.started_at)
-            if stale_s <= timeout_s:
-                continue
-            logger.error(
-                "request_busy_timeout",
-                request_id=req.request_id,
-                model_id=req.model_id,
-                elapsed_s=f"{elapsed:.0f}",
-                stale_s=f"{stale_s:.0f}",
-                timeout_s=timeout_s,
-            )
-            with self._in_flight_lock:
-                self._active_requests.pop(req.request_id, None)
-                count = self._in_flight.get(req.model_id, 0)
-                if count <= 1:
-                    self._in_flight.pop(req.model_id, None)
-                else:
-                    self._in_flight[req.model_id] = count - 1
-            self._timeout_counts[req.model_id] = self._timeout_counts.get(req.model_id, 0) + 1
-            with self._in_flight_lock:
-                others_alive = any(
-                    other.model_id == req.model_id
-                    and now - (other.last_activity_at or other.started_at) <= timeout_s
-                    for other in self._active_requests.values()
-                )
-            if others_alive:
-                # Other requests on this worker are still making progress, so
-                # the worker is not wedged: this entry most likely leaked (an
-                # end_request that never ran). Dropping it is enough; stopping
-                # the worker would kill the requests it is serving.
-                logger.warning(
-                    "request_busy_timeout_worker_alive",
-                    request_id=req.request_id,
-                    model_id=req.model_id,
-                )
-                continue
-            action = settings.busy_timeout_action
-            # Both actions stop the worker. ``mark_error`` used to only flip
-            # the status to ERROR with the process still alive: nothing
-            # evicts or unloads an ERROR model (eviction only considers
-            # LOADED ones), so its VRAM stayed taken until someone unloaded
-            # it by hand, and the next request's load started a second
-            # worker next to the wedged one. Now the worker is unloaded
-            # (freeing its VRAM and lock) and, for ``mark_error``, the
-            # model is left in ERROR *without* a process, the same state a
-            # failed load leaves: visible on the dashboard, and the next
-            # request loads it again.
-            try:
-                await self.unload(req.model_id, reason="busy_timeout")
-            except Exception as exc:
-                logger.warning(
-                    "busy_timeout_unload_failed",
-                    model_id=req.model_id,
-                    error=str(exc),
-                )
-            if action == "restart_worker":
-                continue
-            state = self._states.get(req.model_id)
-            if state is None or state.status not in (ModelStatus.UNLOADED, ModelStatus.ERROR):
-                # Not unloaded by us (already reloading, or never loaded):
-                # leave whatever state it is in now.
-                continue
-            state.status = ModelStatus.ERROR
-            state.error_message = (
-                f"Request {req.request_id} stuck: no activity "
-                f"for {stale_s:.0f}s (running {elapsed:.0f}s total); worker stopped"
-            )
-            await self._publish_event(req.model_id, "busy_timeout")
-            try:
-                await publish_system_alert(
-                    "warning",
-                    f"Model '{req.model_id}' marked ERROR and its worker stopped: "
-                    f"request stuck, no activity for {stale_s:.0f}s "
-                    f"(running {elapsed:.0f}s total)",
-                )
-            except Exception:
-                pass
 
     # ------------------------------------------------------------------
     # 11.1 — LRU eviction + VRAM watchdog
@@ -1522,24 +1049,12 @@ class ModelManager:
         self._batch_priority = coordinator
 
     def mark_request_start(self, worker_key: str) -> None:
-        """Bridge for the worker_pool: notify the estimator when a request
-        starts on ``worker_key`` so ``in_flight_remaining`` returns useful
-        numbers. Delegated here so the pool doesn't need a direct estimator
-        handle."""
-        estimator = getattr(self, "_duration_estimator", None)
-        if estimator is not None:
-            try:
-                estimator.mark_start(worker_key)
-            except Exception:  # noqa: BLE001 — never break the pool
-                pass
+        """Ver :meth:`RequestTracker.mark_request_start`."""
+        return self.requests.mark_request_start(worker_key)
 
     def mark_request_end(self, worker_key: str) -> None:
-        estimator = getattr(self, "_duration_estimator", None)
-        if estimator is not None:
-            try:
-                estimator.mark_end(worker_key)
-            except Exception:  # noqa: BLE001
-                pass
+        """Ver :meth:`RequestTracker.mark_request_end`."""
+        return self.requests.mark_request_end(worker_key)
 
     def _get_eviction_candidates(self, gpu_index: int) -> list[str]:
         """The VRAM watchdog's list for one GPU: the cascade's order
@@ -2167,7 +1682,7 @@ class ModelManager:
         # leaked past the 930s effective busy_timeout with zero log output.
         # _create_background_task's done-callback at least surfaces the death.
         self._busy_watchdog_task = self._create_background_task(
-            self._busy_watchdog(), task_name="busy-watchdog"
+            self.requests._busy_watchdog(), task_name="busy-watchdog"
         )
         self._vram_watchdog_task = self._create_background_task(
             self._vram_watchdog(), task_name="vram-watchdog"
@@ -5023,7 +4538,7 @@ class ModelManager:
             return 0
         if (
             not self._can_change_context_live(model_id)
-            or self._on_worker_count(model_id) > tolerate_in_flight
+            or self.requests._on_worker_count(model_id) > tolerate_in_flight
         ):
             return 0
         known = self._shrink_capacity.get((model_id, gpu_index))
@@ -5393,7 +4908,7 @@ class ModelManager:
         state = self._states.get(model_id)
         if state is None or self._gpu_manager is None or not state.current_gpu:
             return
-        concurrent = self._in_flight_count(model_id)  # this request included
+        concurrent = self.requests._in_flight_count(model_id)  # this request included
         extra = max(0, concurrent - 2) * int(settings.whisper_extra_per_request_mb)
         diarizer_missing = False
         if diarize:
@@ -5532,7 +5047,7 @@ class ModelManager:
                     "grown"
                     if grown
                     else "requests_ended"
-                    if self._in_flight_count(model_id) == 0
+                    if self.requests._in_flight_count(model_id) == 0
                     else "not_loaded"
                     if state is None or state.status != ModelStatus.LOADED
                     else "expired"
@@ -5805,13 +5320,15 @@ class ModelManager:
             # here, outside the arbiter, instead of holding it through the
             # drain: 2026-12-12 15:30 an image to gemma4 failed after 30 s
             # while a 63k-token request finished 30 s later.
-            if self._on_worker_count(model_id) > 1 and await self._vision_needs_room(state, path):
+            if self.requests._on_worker_count(model_id) > 1 and await self._vision_needs_room(
+                state, path
+            ):
                 logger.info(
                     "vision_room_waiting_for_idle",
                     model_id=model_id,
-                    in_flight=self._on_worker_count(model_id),
+                    in_flight=self.requests._on_worker_count(model_id),
                 )
-                while self._on_worker_count(model_id) > 1 and loop.time() < deadline:  # noqa: ASYNC110 - the in-flight count has no event to wait on
+                while self.requests._on_worker_count(model_id) > 1 and loop.time() < deadline:  # noqa: ASYNC110 - the in-flight count has no event to wait on
                     await asyncio.sleep(0.5)
             try:
                 async with self._arbiter_for_request(model_id, "vision_room") as held:
@@ -5829,7 +5346,7 @@ class ModelManager:
                 return
             except VisionNoRoomError:
                 # Busy again (a request arrived meanwhile): wait more, bounded.
-                if loop.time() >= deadline or self._on_worker_count(model_id) <= 1:
+                if loop.time() >= deadline or self.requests._on_worker_count(model_id) <= 1:
                     raise
 
     async def _vision_needs_room(self, state: ModelState, path: str) -> bool:
@@ -6348,7 +5865,7 @@ class ModelManager:
             # that wants the arbiter (vision, whisper) gives up instead of
             # waiting for this drain, which waits for it.
             with self._arbiter.waiting_on(model_id):
-                while self._on_worker_count(model_id) > tolerate_in_flight:
+                while self.requests._on_worker_count(model_id) > tolerate_in_flight:
                     if loop.time() >= deadline:
                         raise RuntimeError(
                             f"'{model_id}' stayed busy; live context change not attempted"

@@ -152,7 +152,7 @@ def test_at_capacity_gives_429_with_retry_after_by_cap(record_stat, slots, cap, 
     app = _app()
     mm = app.state.model_manager
     _add_loaded_model(mm, "llama/chat", in_flight=cap)
-    with patch("ocabra.core.model_manager.resolve_worker_slots", return_value=slots):
+    with patch("ocabra.core.request_tracker.resolve_worker_slots", return_value=slots):
 
         @app.post("/v1/chat/completions")
         async def _unreachable():

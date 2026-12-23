@@ -153,3 +153,28 @@ async def test_hooks_resolve_their_target_when_called():
     ) as alert:
         assert await mm._hooks.alert("title") == 1
     alert.assert_awaited_once_with("title")
+
+
+def test_request_state_is_aliased_on_the_facade():
+    mm = ModelManager(WorkerPool())
+    names = (
+        "_in_flight",
+        "_in_flight_lock",
+        "_active_requests",
+        "_eviction_claims",
+        "_claim_waiters",
+        "_went_idle_at",
+        "_fresh_until",
+        "_served_since_load",
+        "_background_only",
+        "_maintenance_models",
+        "_timeout_counts",
+        "_busy_watchdog_task",
+    )
+    for name in names:
+        assert getattr(mm, name) is getattr(mm.requests, name), name
+        assert name not in vars(mm), name
+    # El tracker lee los estados del catálogo en cada uso, no una copia.
+    assert mm.requests._catalog is mm.catalog
+    mm._states = {}
+    assert mm.requests._catalog._states is mm._states

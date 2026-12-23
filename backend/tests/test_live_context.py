@@ -1070,7 +1070,7 @@ async def test_requests_waiting_for_the_claim_do_not_block_a_context_change(monk
         assert await mm._try_shrink_for_space(state.model_id, 1, 2500) == 3000
     finally:
         mm.end_claim_wait(state.model_id)
-    assert mm._on_worker_count(state.model_id) == 1
+    assert mm.requests._on_worker_count(state.model_id) == 1
 
 
 @pytest.mark.asyncio

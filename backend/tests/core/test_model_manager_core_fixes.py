@@ -119,7 +119,7 @@ async def test_busy_timeout_mark_error_stops_the_worker(monkeypatch):
     state = _loaded(mm, "m", vram_mb=8000)
     _stale_request(mm, "m")
 
-    await mm._check_busy_timeouts()
+    await mm.requests._check_busy_timeouts()
 
     backend.unload.assert_awaited_once()
     gpu_manager.unlock_vram.assert_awaited_once_with(0, "m")
@@ -140,7 +140,7 @@ async def test_busy_timeout_leaves_a_worker_that_is_still_serving(monkeypatch):
     stale = _stale_request(mm, "m")
     fresh = mm.begin_request("m")
 
-    await mm._check_busy_timeouts()
+    await mm.requests._check_busy_timeouts()
 
     assert stale not in mm._active_requests
     assert fresh in mm._active_requests
@@ -483,7 +483,7 @@ def test_releasing_the_same_request_twice_does_not_take_another_slot():
     mm.begin_request("m")
     mm.end_request("m", first)
     mm.end_request("m", first)
-    assert mm._in_flight_count("m") == 1
+    assert mm.requests._in_flight_count("m") == 1
 
 
 def test_annotate_request_attributes_an_anonymously_admitted_upload():

@@ -166,10 +166,10 @@ def test_request_path_contract(mm):
     mm.begin_claim_wait(M)
     assert mm._claim_waiters == {M: 1}
     assert mm.inflight_count(M) == 1
-    assert mm._on_worker_count(M) == 0
+    assert mm.requests._on_worker_count(M) == 0
     mm.end_claim_wait(M)
     assert mm._claim_waiters == {}
-    assert mm._on_worker_count(M) == 1
+    assert mm.requests._on_worker_count(M) == 1
     mm.end_request(M, r3)
 
     # 10. Soltar el reclamo deja todo como al final del paso 8.

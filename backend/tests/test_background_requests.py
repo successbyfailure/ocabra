@@ -480,9 +480,10 @@ def test_begin_request_keeps_the_background_class_of_the_key():
     interactiva y frenaba a las demás de fondo (07/12)."""
     from types import SimpleNamespace
 
-    from ocabra.core.model_manager import ModelManager
+    from ocabra.core.request_tracker import RequestTracker
 
-    mm = ModelManager.__new__(ModelManager)
+    # begin_request llama a try_begin_request dentro de RequestTracker.
+    mm = RequestTracker.__new__(RequestTracker)
     seen = {}
 
     def fake_try(model_id, max_inflight, **kwargs):
