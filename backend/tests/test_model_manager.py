@@ -1824,7 +1824,13 @@ class _FormulaReportingBackend(_PortRequiredBackend):
 
 
 async def _load_with_projection(
-    *, formula_mb: int, projected_mb: int, held_mb: int | None, total_mb: int
+    *,
+    formula_mb: int,
+    projected_mb: int,
+    held_mb: int | None,
+    total_mb: int,
+    runtime: dict | None = None,
+    observed_mb: int | None = None,
 ):
     from ocabra.core.model_manager import ModelState
 
@@ -1842,9 +1848,15 @@ async def _load_with_projection(
         return_value={1234: held_mb} if held_mb is not None else {}
     )
     gpu_manager.lock_vram = AsyncMock()
+    gpu_manager.admission_ceiling_mb = MagicMock(return_value=total_mb)
     mm = ModelManager(wp, gpu_manager=gpu_manager)
     model_id = "llamacpp_mks/qwen4-35b-a3b-gsq-rco-q3_k_xl::e4659ff12835"
     with (
+        patch(
+            "ocabra.core.model_manager.observed_vram.lookup",
+            new=AsyncMock(return_value={0: observed_mb} if observed_mb else None),
+        ),
+        patch("ocabra.core.model_manager.observed_vram.record", new=AsyncMock()),
         patch("ocabra.core.model_manager.publish", new=AsyncMock()),
         patch("ocabra.core.model_manager.set_key", new=AsyncMock()),
         patch.object(mm, "_record_model_load_stat", new=AsyncMock()),
@@ -1869,7 +1881,7 @@ async def _load_with_projection(
                     "ubatch_size": 2048,
                     "speculative": {"spec_type": "draft-mtp", "draft_n": 2},
                 },
-                "_runtime": {"gpu_indices": [0]},
+                "_runtime": {"gpu_indices": [0], **(runtime or {})},
             },
         )
         mm._load_locks[model_id] = asyncio.Lock()
@@ -1925,6 +1937,62 @@ async def test_llama_cpp_load_without_projection_keeps_the_formula() -> None:
     )
     assert state.vram_used_mb == _AMD_FORMULA_MB
     gpu_manager.lock_vram.assert_any_await(0, _AMD_FORMULA_MB, model_id)
+
+
+# Hub, 0.218.3, 2026-12-23: llamacpp_mks/gemma4:26b, preset «normal»
+# (262144 tokens, 4 slots, draft-mtp) on the RTX 3090. Projection 24690, the
+# preset's validated capacity 22398 (what admission used), worker formula
+# 23600, held by the PID 21570.
+_GEMMA_PROJECTED_MB = 24_690
+_GEMMA_VALIDATED_MB = 22_398
+_GEMMA_FORMULA_MB = 23_600
+_GEMMA_HELD_MB = 21_570
+
+
+@pytest.mark.asyncio
+async def test_llama_cpp_validated_capacity_load_does_not_record_the_formula() -> None:
+    """backends#63: with a validated capacity below the projection, the
+    projection did not rule and the formula (2 GB above the real use) was
+    recorded."""
+    state, gpu_manager, admit, model_id = await _load_with_projection(
+        formula_mb=_GEMMA_FORMULA_MB,
+        projected_mb=_GEMMA_PROJECTED_MB,
+        held_mb=_GEMMA_HELD_MB,
+        total_mb=24_576,
+        runtime={"capacity_vram_mb": _GEMMA_VALIDATED_MB, "capacity_validated": True},
+    )
+    assert admit.await_args.kwargs["vram_needed"] == _GEMMA_VALIDATED_MB
+    assert state.vram_used_mb == _GEMMA_VALIDATED_MB
+    gpu_manager.lock_vram.assert_any_await(0, _GEMMA_VALIDATED_MB, model_id)
+
+
+@pytest.mark.asyncio
+async def test_llama_cpp_validated_capacity_load_never_records_less_than_held() -> None:
+    """A validated figure below what the process holds yields to the reading."""
+    state, _gpu_manager, _admit, _model_id = await _load_with_projection(
+        formula_mb=_GEMMA_FORMULA_MB,
+        projected_mb=_GEMMA_PROJECTED_MB,
+        held_mb=22_900,
+        total_mb=24_576,
+        runtime={"capacity_vram_mb": _GEMMA_VALIDATED_MB, "capacity_validated": True},
+    )
+    assert state.vram_used_mb == 22_900
+
+
+@pytest.mark.asyncio
+async def test_llama_cpp_observed_raise_rules_over_the_formula() -> None:
+    """Without projection, a reading of this configuration that raised the
+    admission figure rules too; the formula is not recorded on top."""
+    state, _gpu_manager, admit, _model_id = await _load_with_projection(
+        formula_mb=_GEMMA_FORMULA_MB,
+        projected_mb=0,
+        held_mb=_GEMMA_HELD_MB,
+        total_mb=24_576,
+        observed_mb=22_000,
+    )
+    needed = admit.await_args.kwargs["vram_needed"]
+    assert needed == 22_000 + model_manager_module.observed_vram.OBSERVED_VRAM_MARGIN_MB
+    assert state.vram_used_mb == needed
 
 
 @pytest.mark.asyncio

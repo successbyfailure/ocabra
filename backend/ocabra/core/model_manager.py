@@ -427,6 +427,9 @@ class _LoadPlacement:
     # Automatic multi-GPU split (preset ``placement.auto``) that admission may
     # adapt to the free VRAM: {"order": [...], "ratios": [...]}.
     split_rebalance: dict | None = None
+    # ``vram_needed`` was raised to what this exact configuration was measured
+    # to hold (``observed_vram``), so it is a reading, not the formula.
+    raised_to_observed: bool = False
 
 
 #: Headroom on top of the vision projector's cost when making room for it:
@@ -3017,6 +3020,7 @@ class ModelManager:
         # rewrites extra_config, and recorded with the same
         # fingerprint once the worker is up.
         observed_fingerprint: str | None = None
+        raised_to_observed = False
         # A preset validated by hand keeps its measured figure:
         # those sit at the edge of the card on purpose (qwen3.8
         # "normal": 24,000 of 24,159), and margin on top would
@@ -3052,6 +3056,7 @@ class ModelManager:
                         required_gpu_vram_mb=raised_per_gpu,
                         ceilings_mb=ceilings,
                     )
+                raised_to_observed = raised_total > vram_needed
                 vram_needed, required_gpu_vram_mb = (
                     raised_total,
                     raised_per_gpu,
@@ -3064,6 +3069,7 @@ class ModelManager:
             base_allow_split=base_allow_split,
             observed_fingerprint=observed_fingerprint,
             split_rebalance=split_rebalance if required_gpu_vram_mb else None,
+            raised_to_observed=raised_to_observed,
         )
 
     async def _resolve_use_case_extra(
@@ -3192,11 +3198,17 @@ class ModelManager:
         required_gpu_vram_mb: dict[int, int] | None,
         observed_fingerprint: str | None,
         gpu_managed: bool,
+        sized_by_measurement: bool = False,
     ) -> tuple[list[int], int]:
         """Record capabilities, residency and the VRAM lock for a worker that
         just started, and publish it to the pool. Returns the actual GPU
         placement and the effective VRAM figure. Behaviour-preserving seam of
-        :meth:`_load_model` (REF-05)."""
+        :meth:`_load_model` (REF-05).
+
+        ``sized_by_measurement``: admission sized this load with a reading of
+        this same configuration (a hand-validated preset capacity or the
+        observed-VRAM raise), which then rules over the worker's formula like
+        a projection does (backends#63)."""
         model_id = state.model_id
         capabilities = await backend.get_capabilities(state.backend_model_id)
         capabilities = self._apply_capability_fallbacks(state, capabilities)
@@ -3222,15 +3234,17 @@ class ModelManager:
                     expected_mb=int(vram_needed or 0) or None,
                 )
         # Whether admission sized this load with llama.cpp's own projection
-        # (llama-fit-params) of this exact configuration. Read before the
-        # calibration task below takes the projection away.
+        # (llama-fit-params) of this exact configuration, or with a reading of
+        # it. Read before the calibration task below takes the projection away.
+        # A validated preset capacity sits below the projection on purpose
+        # (gemma4:26b on the 3090: 22398 validated, 24690 projected, 21570
+        # held), and the formula (23600) won there until backends#63.
         projected_mb = int(
             (self._last_projection.get(model_id) or {}).get("estimated_vram_mb") or 0
         )
-        projection_rules = (
-            is_llama_cpp_family(state.backend_type)
-            and projected_mb > 0
-            and int(vram_needed or 0) >= projected_mb
+        projection_rules = is_llama_cpp_family(state.backend_type) and (
+            (projected_mb > 0 and int(vram_needed or 0) >= projected_mb)
+            or (sized_by_measurement and int(vram_needed or 0) > 0)
         )
         if model_id in self._last_projection and actual_gpu_indices:
             spawn(
@@ -3629,6 +3643,9 @@ class ModelManager:
                                 required_gpu_vram_mb=required_gpu_vram_mb,
                                 observed_fingerprint=observed_fingerprint,
                                 gpu_managed=gpu_managed,
+                                sized_by_measurement=(
+                                    manually_validated_vram or placement.raised_to_observed
+                                ),
                             )
                         finally:
                             self._load_in_progress.discard(model_id)
