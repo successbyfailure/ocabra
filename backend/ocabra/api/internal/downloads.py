@@ -553,10 +553,15 @@ class DownloadManager:
             # path: the backends can't derive it from the ``repo::artifact``
             # model_id (the '::' separator and dots in version names defeat the
             # directory/stem heuristics), so without this the model registers
-            # fine but fails to load with "GGUF model not found".
+            # fine but fails to load with "GGUF model not found". RustingStrata
+            # reads the same GGUF and refuses to load without an absolute
+            # ``rustingstrata.model_path`` (a «Get models» recommendation
+            # downloads straight for it, backends#48).
             if job.artifact and (
                 job.source == "bitnet"
-                or (is_llama_cpp_family(backend_type) or backend_type == "bitnet")
+                or (
+                    is_llama_cpp_family(backend_type) or backend_type in {"bitnet", "rustingstrata"}
+                )
             ):
                 stem = Path(job.artifact).stem.replace("/", "_")
                 model_path = (
@@ -570,7 +575,11 @@ class DownloadManager:
                 # ``bitnet``. Writing it at the top level worked for llama.cpp only
                 # because its option lookup falls back to the root.
                 section = (
-                    LLAMA_CPP_CONFIG_SECTION if is_llama_cpp_family(backend_type) else "bitnet"
+                    LLAMA_CPP_CONFIG_SECTION
+                    if is_llama_cpp_family(backend_type)
+                    else "rustingstrata"
+                    if backend_type == "rustingstrata"
+                    else "bitnet"
                 )
                 section_cfg = extra_config.get(section)
                 section_cfg = dict(section_cfg) if isinstance(section_cfg, dict) else {}

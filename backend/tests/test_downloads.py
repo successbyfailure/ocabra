@@ -207,6 +207,26 @@ async def test_auto_register_gguf_pins_path_in_llama_cpp_section_keeping_user_ke
 
 
 @pytest.mark.asyncio
+async def test_auto_register_gguf_for_rustingstrata_pins_path_in_its_section() -> None:
+    """A «Get models» recommendation downloads a GGUF straight for RustingStrata
+    (backends#48): without ``rustingstrata.model_path`` the model registered
+    but never loaded («requires extra_config.rustingstrata.model_path»)."""
+    manager = DownloadManager()
+    model_manager = SimpleNamespace(get_state=AsyncMock(return_value=None), add_model=AsyncMock())
+    manager._app = SimpleNamespace(state=SimpleNamespace(model_manager=model_manager))
+
+    job = _gguf_job({"default_backend": "rustingstrata", "model_key": "qwen3-8b-q4_k_m"})
+    await manager._auto_register_model(job)
+
+    call = model_manager.add_model.await_args.kwargs
+    assert call["model_id"] == "rustingstrata/qwen3-8b-q4_k_m"
+    assert call["extra_config"]["rustingstrata"]["model_path"].endswith(
+        "/unsloth--Qwen3-8B-GGUF--Qwen3-8B-Q4_K_M/Qwen3-8B-Q4_K_M.gguf"
+    )
+    assert "llama_cpp" not in call["extra_config"]
+
+
+@pytest.mark.asyncio
 async def test_registry_metadata_refresh_targets_the_backend_the_user_picked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
