@@ -15,11 +15,13 @@ The fixed part is estimated from the GGUF the first time and learnt exactly
 from the engine's own report ("GPU memory: N MB for weights and state").
 
 Without a budget set by hand (``vram_budget_mb``), the model manager sizes one
-at load time from the VRAM really available on the chosen GPU (buffer and
-foreign processes such as a desktop out, oCabra's own models counted as
-releasable) and passes it as ``_auto_vram_budget_mb``; admission asks for that
-figure. Before, the declared need was a fixed 6144 MB, which a 6 GB card with
-a desktop (Mapache: 909 MB in use, 4723 free) could never admit (backends#51).
+at load time (``ModelManager._rustingstrata_auto_budget``): what is free now,
+evicting oCabra's models only to reach the old 6144 MB (or the model's
+minimum), never to fill the card, and no more than the model can use (buffer
+and foreign processes such as a desktop always out). It passes it as
+``_auto_vram_budget_mb``; admission asks for that figure. Before, the declared
+need was a fixed 6144 MB, which a 6 GB card with a desktop (Mapache: 909 MB
+in use, 4723 free) could never admit (backends#51).
 
 GPU runtime: CUDA on NVIDIA (kernels built by NVRTC, which the installer
 bundles), Vulkan on AMD with the Mesa RADV a llama.cpp Vulkan package already
@@ -69,7 +71,10 @@ _GPU_FIXED = re.compile(r"GPU memory: (?P<mb>\d+) MB for weights and state")
 _GPU_EXPERTS = re.compile(r"experts on the GPU in (?P<mb>\d+) MB")
 #: VRAM declared when the model sets no budget and none was sized for it yet
 #: (no GPU manager; the load path always sizes one, see ``AUTO_BUDGET_KEY``).
+#: Also how far a load without a budget evicts other models to grow: past
+#: this it takes only what is already free (backends#51).
 _FALLBACK_ESTIMATE_MB = 6144
+FALLBACK_ESTIMATE_MB = _FALLBACK_ESTIMATE_MB
 #: Budget the model manager sized from the free VRAM (not set by the user).
 AUTO_BUDGET_KEY = "_auto_vram_budget_mb"
 _KV_TYPES = {
@@ -226,13 +231,22 @@ class RustingStrataBackend(BackendInterface):
             _int_or_none(RustingStrataBackend._options(extra_config).get("vram_budget_mb")) or None
         )
 
-    async def minimum_vram_mb(self, extra_config: dict | None) -> int:
-        """Least VRAM this configuration can run in: its fixed part (dense
-        weights, state, K/V, buffers, driver context) plus the smallest
-        expert pool."""
+    async def vram_bounds_mb(self, extra_config: dict | None) -> tuple[int, int | None]:
+        """``(least, most)`` VRAM this configuration can use. Least: its fixed
+        part (dense weights, state, K/V, buffers, driver context) plus the
+        smallest expert pool. Most: the fixed part plus every expert, or None
+        when the GGUF does not say how much the experts weigh."""
         options = self._options(extra_config)
-        fixed, _ = await asyncio.to_thread(self._fixed_mb, options, self._state_dir(options))
-        return fixed + _MIN_EXPERT_MB
+
+        def _read() -> tuple[int, int]:
+            from ocabra.core.host_memory import gguf_dense_and_expert_mb
+
+            fixed, _ = self._fixed_mb(options, self._state_dir(options))
+            _dense, experts = gguf_dense_and_expert_mb(options.get("model_path"))
+            return fixed, experts
+
+        fixed, experts = await asyncio.to_thread(_read)
+        return fixed + _MIN_EXPERT_MB, (fixed + experts if experts > 0 else None)
 
     def _expert_budget_mb(self, options: dict[str, Any], state_dir: Path) -> int | None:
         """``STRATA_EXPERT_MB`` for the model's VRAM budget (the user's, else

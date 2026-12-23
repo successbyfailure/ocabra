@@ -170,6 +170,7 @@ async def gpu_budgets(
     *,
     margin_mb: int = PLAN_MARGIN_MB,
     release: bool = True,
+    threshold: bool = True,
 ) -> list[GpuBudget]:
     """What each selected GPU can give one model, if every oCabra model left.
 
@@ -185,12 +186,13 @@ async def gpu_budgets(
     ``margin_mb``: left free on top (``PLAN_MARGIN_MB`` for a plan applied
     later; 0 for a figure taken at load time, inside the load gate).
     ``release=False``: only what is free now, for a load that may not evict.
+    ``threshold=False``: the buffer only, i.e. the figure admission compares.
     """
     gm = getattr(model_manager, "_gpu_manager", None)
     if gm is None:
         return []
     states = list(getattr(model_manager, "_states", {}).values())
-    threshold = float(settings.vram_eviction_threshold or 0.96)
+    eviction_threshold = float(settings.vram_eviction_threshold or 0.96)
     buffer = int(settings.vram_buffer_mb or 0)
     out: list[GpuBudget] = []
     for gpu in await gm.get_all_states():
@@ -224,7 +226,8 @@ async def gpu_budgets(
                 room = int(await gm.get_free_vram_if_released(index, released))
         # The buffer is already out of ``room``; the threshold only bites when
         # it reserves more than the buffer.
-        room -= max(0, (total - buffer) - int(total * threshold))
+        if threshold:
+            room -= max(0, (total - buffer) - int(total * eviction_threshold))
         room -= max(0, int(margin_mb))
         out.append(
             GpuBudget(

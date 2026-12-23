@@ -370,6 +370,44 @@ async def _measure_process_ram_mb(pid: int) -> int:
     return await asyncio.to_thread(_read)
 
 
+@dataclass(frozen=True)
+class RustingStrataBudget:
+    gpu: int
+    budget_mb: int
+    free_mb: int
+    releasable_mb: int
+    minimum_mb: int
+
+
+def rustingstrata_budget(
+    gpu: int, *, free: int, releasable: int, minimum: int, most: int | None
+) -> RustingStrataBudget:
+    """Budget of a RustingStrata model without one set by hand, on one GPU.
+
+    ``free``: what is free now; ``releasable``: what evicting oCabra's models
+    would leave (both with the buffer and foreign processes out). It takes
+    what is already free and evicts only to reach the 6144 MB it declared
+    before (or its ``minimum``, when that is bigger and fits), never to fill
+    the card: asking for everything releasable emptied a 24 GB GPU for any
+    such model (review of backends#51). ``most`` (fixed part plus every
+    expert) caps it when known: more than that the engine cannot use.
+    """
+    from ocabra.backends.rustingstrata_backend import FALLBACK_ESTIMATE_MB
+
+    budget = max(free, min(FALLBACK_ESTIMATE_MB, releasable))
+    if budget < minimum <= releasable:
+        budget = minimum
+    if most is not None:
+        budget = min(budget, max(most, minimum))
+    return RustingStrataBudget(
+        gpu=gpu,
+        budget_mb=max(0, budget),
+        free_mb=free,
+        releasable_mb=releasable,
+        minimum_mb=minimum,
+    )
+
+
 @dataclass
 class _LoadPlacement:
     """Placement resolved inside the load gate, before admission (REF-05).
@@ -2758,7 +2796,7 @@ class ModelManager:
                 state, backend, preferred_gpu=state.preferred_gpu, release=not is_background()
             )
             if auto is not None:
-                vram_needed = auto[1]
+                vram_needed = auto.budget_mb
         elif state.backend_type == "vllm":
             # vLLM's own get_vram_estimate_mb is weights-only. Long-context
             # loads then pass the eviction filter (weights fit) but crash
@@ -2784,16 +2822,14 @@ class ModelManager:
         *,
         preferred_gpu: int | None,
         release: bool,
-    ) -> tuple[int, int] | None:
-        """``(gpu, MB)``: the VRAM a RustingStrata model without a budget set by
-        hand can take, on the GPU that gives most (``preferred_gpu`` only, when
-        set). The engine fills the card, so it gets what the card really has:
-        the buffer and foreign processes (a desktop) out, oCabra's own models
-        counted as releasable (``release=False``: only what is free now, for a
-        load that may not evict). ``None`` when the user set a budget or there
-        is no GPU to size from (backends#51: a fixed 6144 MB could never be
-        admitted on a 6 GB card with a desktop)."""
-        if self._gpu_manager is None or not hasattr(backend, "user_budget_mb"):
+    ) -> "RustingStrataBudget | None":
+        """The VRAM budget of a RustingStrata model without one set by hand
+        (see :func:`rustingstrata_budget` for the rule), on ``preferred_gpu``
+        when set, else on the GPU that needs no eviction for it (the one that
+        gives most otherwise). ``release=False``: a load that may not evict
+        gets only what is free now. ``None`` when the user set a budget or
+        there is no GPU to size from."""
+        if self._gpu_manager is None or not hasattr(backend, "vram_bounds_mb"):
             return None
         if backend.user_budget_mb(state.extra_config):
             return None
@@ -2808,11 +2844,36 @@ class ModelManager:
             indices = [i for i in indices if i == int(preferred_gpu)]
         if not indices:
             return None
-        budgets = await gpu_budgets(self, indices, margin_mb=0, release=release)
-        if not budgets:
+        # Both with the buffer and foreign processes (a desktop) out, and
+        # without the eviction threshold: the figures admission compares.
+        free = {
+            b.index: b.budget_mb
+            for b in await gpu_budgets(self, indices, margin_mb=0, release=False, threshold=False)
+        }
+        releasable = (
+            {
+                b.index: b.budget_mb
+                for b in await gpu_budgets(self, indices, margin_mb=0, threshold=False)
+            }
+            if release
+            else free
+        )
+        if not free:
             return None
-        best = budgets[0]  # biggest first
-        return best.index, best.budget_mb
+        minimum, most = await backend.vram_bounds_mb(state.extra_config)
+        options = [
+            rustingstrata_budget(
+                gpu,
+                free=free[gpu],
+                releasable=max(free[gpu], releasable.get(gpu, free[gpu])),
+                minimum=minimum,
+                most=most,
+            )
+            for gpu in indices
+            if gpu in free
+        ]
+        # No eviction first; then the biggest budget; then the lowest index.
+        return max(options, key=lambda o: (o.budget_mb <= o.free_mb, o.budget_mb, -o.gpu))
 
     async def _resolve_load_placement(
         self,
@@ -3448,16 +3509,16 @@ class ModelManager:
                                     release=allow_pressure_eviction,
                                 )
                                 if auto is not None:
-                                    load_gpu, rs_budget_mb = auto
-                                    minimum = await backend.minimum_vram_mb(state.extra_config)
-                                    if rs_budget_mb < minimum:
+                                    load_gpu, rs_budget_mb = auto.gpu, auto.budget_mb
+                                    if rs_budget_mb < auto.minimum_mb:
                                         from ocabra.core.scheduler import InsufficientVRAMError
 
                                         raise InsufficientVRAMError(
-                                            f"RustingStrata needs at least {minimum} MB of VRAM "
-                                            f"for this configuration (dense weights, K/V and "
-                                            f"buffers plus the smallest expert pool), and GPU "
-                                            f"{load_gpu} can give it {rs_budget_mb} MB"
+                                            "RustingStrata needs at least "
+                                            f"{auto.minimum_mb} MB of VRAM for this "
+                                            "configuration (dense weights, K/V and buffers "
+                                            "plus the smallest expert pool), and GPU "
+                                            f"{auto.gpu} can give it {auto.releasable_mb} MB"
                                             + (
                                                 " even unloading oCabra's models"
                                                 if allow_pressure_eviction
