@@ -122,23 +122,56 @@ describe("ModelAccessNotice", () => {
     expect(screen.queryByRole("button")).toBeNull()
   })
 
-  it("shows the notice without the button to whoever cannot manage groups", () => {
+  // Without reading every group the notice cannot claim who sees the model:
+  // its key may already be granted (another deployment, a reinstall).
+  function expectUnverified() {
+    expect(screen.getByText("Puede que las claves de usuario no lo vean")).toBeTruthy()
+    expect(screen.queryByText("Solo lo ven los administradores")).toBeNull()
+    expect(screen.queryByRole("button")).toBeNull()
+  }
+
+  it("does not claim who sees it to whoever cannot manage groups, and has no button", () => {
     loginAs("model_manager")
     renderNotice()
 
-    expect(screen.getByText("Solo lo ven los administradores")).toBeTruthy()
-    expect(screen.queryByRole("button")).toBeNull()
+    expectUnverified()
+    expect(screen.getByText(/Un\s+administrador puede comprobarlo en Grupos/)).toBeTruthy()
     expect(groups.list).not.toHaveBeenCalled()
   })
 
-  it("falls back to the plain notice when the groups cannot be read", async () => {
+  it("does not claim who sees it when the group list cannot be read", async () => {
     loginAs("system_admin")
     groups.list.mockRejectedValue(new Error("403"))
     renderNotice()
 
-    await waitFor(() => expect(groups.list).toHaveBeenCalled())
-    expect(await screen.findByText(/hasta que un\s+administrador lo añade/)).toBeTruthy()
-    expect(screen.queryByRole("button")).toBeNull()
+    expect(await screen.findByText("Puede que las claves de usuario no lo vean")).toBeTruthy()
+    expectUnverified()
+  })
+
+  it("treats a group whose models cannot be read as unknown, not as lacking the model", async () => {
+    loginAs("system_admin")
+    groups.list.mockResolvedValue([group("d", "default", { isDefault: true }), group("t", "team")])
+    groups.listModels.mockImplementation(async (id: string) => {
+      if (id === "t") throw new Error("500")
+      return []
+    })
+    renderNotice()
+
+    expect(await screen.findByText("Puede que las claves de usuario no lo vean")).toBeTruthy()
+    expectUnverified()
+  })
+
+  it("still names a group that sees it when another group cannot be read", async () => {
+    loginAs("system_admin")
+    groups.list.mockResolvedValue([group("d", "default", { isDefault: true }), group("t", "team")])
+    groups.listModels.mockImplementation(async (id: string) => {
+      if (id === "t") throw new Error("500")
+      return ["gemma4:e4b"]
+    })
+    renderNotice()
+
+    expect(await screen.findByText("Quién puede usarlo")).toBeTruthy()
+    expect(screen.getByText("default").tagName).toBe("STRONG")
   })
 })
 

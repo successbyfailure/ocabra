@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { Link } from "react-router"
-import { ShieldAlert, ShieldCheck } from "lucide-react"
+import { ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
 import { SectionCard } from "@/components/common/SectionCard"
@@ -36,13 +36,17 @@ interface ModelAccessNoticeProps {
  * Aviso tras el alta: un modelo nuevo no lo ve ninguna clave de rol `user`
  * hasta que está en uno de sus grupos. Dice qué grupos lo ven, o que solo los
  * administradores, y deja añadirlo a un grupo con un clic. Nunca concede
- * nada por su cuenta. Quien no gestiona grupos (los endpoints de grupos son de
- * system_admin) ve el aviso sin el botón.
+ * nada por su cuenta. Solo afirma lo que ha comprobado: quien no gestiona
+ * grupos (los endpoints de grupos son de system_admin), o si no se han podido
+ * leer todos los grupos y ninguno de los leídos lo ve, recibe un aviso neutro,
+ * sin botón: la clave del modelo puede estar ya en un grupo (otro despliegue
+ * del mismo modelo, una reinstalación).
  */
 export function ModelAccessNotice({ modelKey, aliases = [] }: ModelAccessNoticeProps) {
   const isAdmin = useIsAdmin()
   const [groups, setGroups] = useState<Group[] | null>(null)
   const [membership, setMembership] = useState<Record<string, Set<string>>>({})
+  // Lectura incompleta: no se pudo leer la lista de grupos, o la de alguno.
   const [failed, setFailed] = useState(false)
   const [target, setTarget] = useState("")
   const [adding, setAdding] = useState(false)
@@ -52,8 +56,12 @@ export function ModelAccessNotice({ modelKey, aliases = [] }: ModelAccessNoticeP
     if (!isAdmin) return
     try {
       const gs = await api.groups.list()
-      const lists = await Promise.all(gs.map((g) => api.groups.listModels(g.id).catch(() => [] as string[])))
-      setMembership(Object.fromEntries(gs.map((g, i) => [g.id, new Set(lists[i])])))
+      // A failed read is not «this group lacks it»: keep it apart (null).
+      const lists = await Promise.all(gs.map((g) => api.groups.listModels(g.id).catch(() => null)))
+      setMembership(
+        Object.fromEntries(gs.flatMap((g, i) => (lists[i] ? [[g.id, new Set(lists[i])]] : []))),
+      )
+      setFailed(lists.some((list) => list === null))
       setGroups(gs)
       const preferred = gs.find((g) => g.isDefault && !g.grantsAllModels) ?? gs.find((g) => !g.grantsAllModels)
       setTarget(preferred?.id ?? "")
@@ -72,22 +80,22 @@ export function ModelAccessNotice({ modelKey, aliases = [] }: ModelAccessNoticeP
     </Link>
   )
 
-  if (!isAdmin || failed) {
-    return (
-      <SectionCard
-        icon={ShieldAlert}
-        tone="amber"
-        testId="model-access-notice"
-        title="Solo lo ven los administradores"
-        description={
-          <>
-            Un modelo recién dado de alta no sale en /v1/models para las claves de rol user hasta que un
-            administrador lo añade a uno de sus grupos.
-          </>
-        }
-      />
-    )
-  }
+  const unverified = (
+    <SectionCard
+      icon={ShieldQuestion}
+      tone="amber"
+      testId="model-access-notice"
+      title="Puede que las claves de usuario no lo vean"
+      description={
+        <>
+          Un modelo no sale en /v1/models para las claves de rol user hasta que está en uno de sus grupos. Un
+          administrador puede comprobarlo en {isAdmin ? groupsLink : "Grupos"}.
+        </>
+      }
+    />
+  )
+
+  if (!isAdmin || (failed && groups === null)) return unverified
 
   if (groups === null) {
     return (
@@ -102,6 +110,8 @@ export function ModelAccessNotice({ modelKey, aliases = [] }: ModelAccessNoticeP
   }
 
   const seen = groupsThatSee(groups, membership, [modelKey, ...aliases])
+  // Some group could not be read and none of the others sees it: unknown.
+  if (seen.length === 0 && failed) return unverified
   if (seen.length > 0) {
     return (
       <SectionCard
