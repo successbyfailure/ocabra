@@ -376,3 +376,492 @@ async def test_overview_stats_aggregated_in_sql() -> None:
         assert payload["estimatedCostUsd"] == pytest.approx(expected)
     finally:
         await _clear_model(mid)
+
+
+# --- Agregados por usuario / grupo / key y vistas por peticion -------------
+# Cada test siembra unas pocas filas con un model_id propio, usuarios y grupos
+# con nombre unico, y una ventana que no pisa a los demas; lo borra al final.
+
+
+async def _make_user(prefix: str):
+    import uuid
+
+    from ocabra.db.auth import User
+
+    user = User(
+        username=f"{prefix}-{uuid.uuid4().hex[:8]}",
+        hashed_password="x",
+    )
+    async with AsyncSessionLocal() as session:
+        session.add(user)
+        await session.commit()
+        return user.id, user.username
+
+
+async def _make_group(prefix: str):
+    import uuid
+
+    from ocabra.db.auth import Group
+
+    group = Group(name=f"{prefix}-{uuid.uuid4().hex[:8]}")
+    async with AsyncSessionLocal() as session:
+        session.add(group)
+        await session.commit()
+        return group.id, group.name
+
+
+async def _clear_users_groups(user_ids=(), group_ids=()) -> None:
+    from ocabra.db.auth import Group, User
+
+    async with AsyncSessionLocal() as session:
+        if user_ids:
+            await session.execute(sa.delete(User).where(User.id.in_(list(user_ids))))
+        if group_ids:
+            await session.execute(sa.delete(Group).where(Group.id.in_(list(group_ids))))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+@requires_db
+async def test_stats_by_api_key_with_and_without_user() -> None:
+    """Regresion: ``min(user_id)`` no existe en Postgres para uuid, asi que
+    /ocabra/stats/by-api-key daba 500 siempre desde REF-12."""
+    import uuid
+
+    mid = "llama_cpp/testbykey"
+    sfx = uuid.uuid4().hex[:8]
+    key_a, key_b = f"key-a-{sfx}", f"key-b-{sfx}"
+    t0 = datetime(2026, 5, 5, 10, 0, tzinfo=UTC)
+    uid, username = await _make_user("bykey")
+    try:
+        await _seed_requests(
+            [
+                dict(
+                    model_id=mid, api_key_name=key_a, user_id=uid, started_at=t0,
+                    status_code=200, duration_ms=100, input_tokens=10, output_tokens=20,
+                ),
+                dict(
+                    model_id=mid, api_key_name=key_a, user_id=uid, started_at=t0,
+                    status_code=500, duration_ms=300, input_tokens=5, output_tokens=0,
+                ),
+                # Fila de la misma key sin usuario: no debe tapar al usuario.
+                dict(
+                    model_id=mid, api_key_name=key_a, user_id=None, started_at=t0,
+                    status_code=200, duration_ms=200,
+                ),
+                dict(
+                    model_id=mid, api_key_name=key_b, user_id=None, started_at=t0,
+                    status_code=200, duration_ms=50, input_tokens=1, output_tokens=2,
+                ),
+            ]
+        )
+        payload = await aggregator.get_stats_by_api_key(
+            t0 - timedelta(hours=1), t0 + timedelta(hours=1)
+        )
+        by_key = {row["apiKeyName"]: row for row in payload["byApiKey"]}
+
+        a = by_key[key_a]
+        assert a["userId"] == str(uid)
+        assert a["username"] == username
+        assert a["totalRequests"] == 3
+        assert a["totalErrors"] == 1
+        assert a["avgDurationMs"] == 200
+        assert a["totalInputTokens"] == 15
+        assert a["totalOutputTokens"] == 20
+
+        b = by_key[key_b]
+        assert b["userId"] is None
+        assert b["username"] is None
+        assert b["totalRequests"] == 1
+        assert b["totalErrors"] == 0
+        assert b["totalInputTokens"] == 1
+        assert b["totalOutputTokens"] == 2
+    finally:
+        await _clear_model(mid)
+        await _clear_users_groups([uid])
+
+
+@pytest.mark.asyncio
+@requires_db
+async def test_stats_by_user_totals_and_usernames() -> None:
+    mid = "llama_cpp/testbyuser"
+    t0 = datetime(2026, 5, 6, 10, 0, tzinfo=UTC)
+    u1, name1 = await _make_user("byuser1")
+    u2, name2 = await _make_user("byuser2")
+    try:
+        await _seed_requests(
+            [
+                dict(model_id=mid, user_id=u1, started_at=t0, status_code=200,
+                     duration_ms=100, input_tokens=10, output_tokens=1),
+                dict(model_id=mid, user_id=u1, started_at=t0, status_code=200,
+                     duration_ms=300, input_tokens=20, output_tokens=2, error="boom"),
+                dict(model_id=mid, user_id=u2, started_at=t0, status_code=200,
+                     duration_ms=50, input_tokens=7, output_tokens=3),
+            ]
+        )
+        payload = await aggregator.get_stats_by_user(
+            t0 - timedelta(hours=1), t0 + timedelta(hours=1)
+        )
+        by_uid = {row["userId"]: row for row in payload["byUser"]}
+        assert by_uid[str(u1)]["username"] == name1
+        assert by_uid[str(u1)]["totalRequests"] == 2
+        assert by_uid[str(u1)]["totalErrors"] == 1
+        assert by_uid[str(u1)]["avgDurationMs"] == 200
+        assert by_uid[str(u1)]["totalInputTokens"] == 30
+        assert by_uid[str(u1)]["totalOutputTokens"] == 3
+        assert by_uid[str(u2)]["username"] == name2
+        assert by_uid[str(u2)]["totalRequests"] == 1
+        assert by_uid[str(u2)]["totalErrors"] == 0
+    finally:
+        await _clear_model(mid)
+        await _clear_users_groups([u1, u2])
+
+
+@pytest.mark.asyncio
+@requires_db
+async def test_stats_by_group_totals_and_names() -> None:
+    mid = "llama_cpp/testbygroup"
+    t0 = datetime(2026, 5, 7, 10, 0, tzinfo=UTC)
+    gid, gname = await _make_group("bygroup")
+    try:
+        await _seed_requests(
+            [
+                dict(model_id=mid, group_id=gid, started_at=t0, status_code=200,
+                     duration_ms=100, input_tokens=4, output_tokens=6),
+                dict(model_id=mid, group_id=gid, started_at=t0, status_code=503,
+                     duration_ms=100, input_tokens=0, output_tokens=0),
+            ]
+        )
+        payload = await aggregator.get_stats_by_group(
+            t0 - timedelta(hours=1), t0 + timedelta(hours=1)
+        )
+        by_gid = {row["groupId"]: row for row in payload["byGroup"]}
+        row = by_gid[str(gid)]
+        assert row["groupName"] == gname
+        assert row["totalRequests"] == 2
+        assert row["totalErrors"] == 1
+        assert row["avgDurationMs"] == 100
+        assert row["totalInputTokens"] == 4
+        assert row["totalOutputTokens"] == 6
+    finally:
+        await _clear_model(mid)
+        await _clear_users_groups(group_ids=[gid])
+
+
+@pytest.mark.asyncio
+@requires_db
+async def test_batch_vs_interactive_split_and_daily_series() -> None:
+    # Ventana propia (2031) porque esta funcion no filtra por modelo.
+    mid = "llama_cpp/testbatchsplit"
+    t0 = datetime(2031, 3, 3, 10, 0, tzinfo=UTC)
+    try:
+        await _seed_requests(
+            [
+                dict(model_id=mid, is_batch=True, started_at=t0, status_code=200,
+                     duration_ms=100, input_tokens=10, output_tokens=10),
+                dict(model_id=mid, is_batch=True, started_at=t0, status_code=500,
+                     duration_ms=300, input_tokens=5, output_tokens=0),
+                dict(model_id=mid, is_batch=False, started_at=t0, status_code=200,
+                     duration_ms=40, input_tokens=1, output_tokens=2),
+            ]
+        )
+        payload = await aggregator.get_batch_vs_interactive_stats(
+            t0 - timedelta(hours=1), t0 + timedelta(hours=1)
+        )
+        assert payload["batch"]["totalRequests"] == 2
+        assert payload["batch"]["totalErrors"] == 1
+        assert payload["batch"]["avgDurationMs"] == 200
+        assert payload["batch"]["totalTokens"] == 25
+        assert payload["interactive"]["totalRequests"] == 1
+        assert payload["interactive"]["totalTokens"] == 3
+        assert payload["dailySeries"] == [
+            {"date": "2031-03-03", "batch": 2, "interactive": 1}
+        ]
+    finally:
+        await _clear_model(mid)
+
+
+@pytest.mark.asyncio
+@requires_db
+async def test_recent_requests_resolves_user_and_group() -> None:
+    # Filas en 2099 para que sean las mas recientes de la base de test.
+    mid = "llama_cpp/testrecent"
+    t0 = datetime(2099, 1, 1, 10, 0, tzinfo=UTC)
+    uid, username = await _make_user("recent")
+    gid, gname = await _make_group("recent")
+    try:
+        await _seed_requests(
+            [
+                dict(model_id=mid, user_id=uid, group_id=gid, api_key_name="k-recent",
+                     started_at=t0 + timedelta(minutes=1), status_code=200,
+                     duration_ms=10, input_tokens=3, output_tokens=4),
+                dict(model_id=mid, started_at=t0, status_code=500, duration_ms=20,
+                     error="boom"),
+            ]
+        )
+        payload = await aggregator.get_recent_requests(limit=2)
+        reqs = payload["requests"]
+        assert [r["modelId"] for r in reqs] == [mid, mid]
+        newest, older = reqs
+        assert newest["userId"] == str(uid)
+        assert newest["username"] == username
+        assert newest["groupId"] == str(gid)
+        assert newest["groupName"] == gname
+        assert newest["apiKeyName"] == "k-recent"
+        assert newest["inputTokens"] == 3
+        assert older["userId"] is None
+        assert older["username"] is None
+        assert older["error"] == "boom"
+    finally:
+        await _clear_model(mid)
+        await _clear_users_groups([uid], [gid])
+
+
+@pytest.mark.asyncio
+@requires_db
+async def test_recent_requests_for_user_only_theirs_newest_first() -> None:
+    mid = "llama_cpp/testrecentuser"
+    t0 = datetime(2026, 5, 8, 10, 0, tzinfo=UTC)
+    uid, _ = await _make_user("recentuser")
+    other, _ = await _make_user("recentother")
+    try:
+        await _seed_requests(
+            [
+                dict(model_id=mid, user_id=uid, started_at=t0, status_code=200,
+                     duration_ms=1),
+                dict(model_id=mid, user_id=uid, started_at=t0 + timedelta(minutes=1),
+                     status_code=200, duration_ms=2),
+                dict(model_id=mid, user_id=uid, started_at=t0 + timedelta(minutes=2),
+                     status_code=200, duration_ms=3),
+                dict(model_id=mid, user_id=other, started_at=t0 + timedelta(minutes=3),
+                     status_code=200, duration_ms=4),
+            ]
+        )
+        payload = await aggregator.get_recent_requests_for_user(str(uid), limit=2)
+        assert [r["durationMs"] for r in payload["requests"]] == [3, 2]
+    finally:
+        await _clear_model(mid)
+        await _clear_users_groups([uid, other])
+
+
+@pytest.mark.asyncio
+@requires_db
+async def test_my_stats_totals_and_model_filter() -> None:
+    mid = "llama_cpp/testmystats"
+    mid2 = "vllm/testmystats-other"
+    t0 = datetime(2026, 5, 9, 10, 0, tzinfo=UTC)
+    uid, _ = await _make_user("mystats")
+    try:
+        await _seed_requests(
+            [
+                dict(model_id=mid, backend_type="llama_cpp", request_kind="chat",
+                     user_id=uid, started_at=t0, status_code=200, duration_ms=100,
+                     input_tokens=10, output_tokens=20),
+                dict(model_id=mid, backend_type="llama_cpp", request_kind="chat",
+                     user_id=uid, started_at=t0, status_code=500, duration_ms=300),
+                dict(model_id=mid2, backend_type="vllm", request_kind="embeddings",
+                     user_id=uid, started_at=t0, status_code=200, duration_ms=200,
+                     input_tokens=5),
+            ]
+        )
+        window = (t0 - timedelta(hours=1), t0 + timedelta(hours=1))
+        payload = await aggregator.get_my_stats(str(uid), *window)
+        assert payload["totalRequests"] == 3
+        assert payload["totalErrors"] == 1
+        assert payload["avgDurationMs"] == 200
+        assert payload["tokenizedRequests"] == 2
+        assert payload["totalInputTokens"] == 15
+        assert payload["totalOutputTokens"] == 20
+        assert [b["backendType"] for b in payload["byBackend"]] == ["llama_cpp", "vllm"]
+        assert [k["requestKind"] for k in payload["byRequestKind"]] == ["chat", "embeddings"]
+
+        only = await aggregator.get_my_stats(str(uid), *window, model_id=mid)
+        assert only["totalRequests"] == 2
+        assert only["totalInputTokens"] == 10
+
+        bad = await aggregator.get_my_stats("not-a-uuid", *window)
+        assert bad["totalRequests"] == 0
+    finally:
+        await _clear_model(mid)
+        await _clear_model(mid2)
+        await _clear_users_groups([uid])
+
+
+@pytest.mark.asyncio
+@requires_db
+async def test_my_group_stats_totals_and_name() -> None:
+    mid = "llama_cpp/testmygroup"
+    t0 = datetime(2026, 5, 10, 10, 0, tzinfo=UTC)
+    gid, gname = await _make_group("mygroup")
+    try:
+        await _seed_requests(
+            [
+                dict(model_id=mid, group_id=gid, started_at=t0, status_code=200,
+                     duration_ms=100, input_tokens=8, output_tokens=2),
+                dict(model_id=mid, group_id=gid, started_at=t0, status_code=429,
+                     duration_ms=0),
+            ]
+        )
+        window = (t0 - timedelta(hours=1), t0 + timedelta(hours=1))
+        payload = await aggregator.get_my_group_stats([str(gid)], *window)
+        assert payload["groupId"] == str(gid)
+        assert payload["groupName"] == gname
+        stats = payload["stats"]
+        assert stats["totalRequests"] == 2
+        assert stats["totalErrors"] == 1
+        assert stats["tokenizedRequests"] == 1
+        assert stats["avgDurationMs"] == 50
+        assert stats["totalInputTokens"] == 8
+        assert stats["totalOutputTokens"] == 2
+
+        empty = await aggregator.get_my_group_stats([], *window)
+        assert empty["groupId"] is None
+        assert empty["stats"]["totalRequests"] == 0
+    finally:
+        await _clear_model(mid)
+        await _clear_users_groups(group_ids=[gid])
+
+
+@pytest.mark.asyncio
+@requires_db
+async def test_token_stats_totals_by_backend_gpu_and_series() -> None:
+    mid = "llama_cpp/testtokens"
+    t0 = datetime(2026, 5, 11, 10, 0, tzinfo=UTC)
+    try:
+        await _seed_requests(
+            [
+                dict(model_id=mid, backend_type="llama_cpp", gpu_index=0,
+                     started_at=t0, status_code=200, input_tokens=10, output_tokens=1),
+                dict(model_id=mid, backend_type="llama_cpp", gpu_index=1,
+                     started_at=t0 + timedelta(minutes=1), status_code=200,
+                     input_tokens=20, output_tokens=2),
+                dict(model_id=mid, backend_type=None, gpu_index=None,
+                     started_at=t0 + timedelta(minutes=1), status_code=200,
+                     input_tokens=5, output_tokens=0),
+            ]
+        )
+        payload = await aggregator.get_token_stats(
+            t0 - timedelta(hours=1), t0 + timedelta(hours=1), mid
+        )
+        assert payload["totalInputTokens"] == 35
+        assert payload["totalOutputTokens"] == 3
+        assert payload["byBackend"] == [
+            {"backendType": "llama_cpp", "inputTokens": 30, "outputTokens": 3},
+            {"backendType": "unknown", "inputTokens": 5, "outputTokens": 0},
+        ]
+        assert [g["gpuIndex"] for g in payload["byGpu"]] == [0, 1, None]
+        assert [(s["inputTokens"], s["outputTokens"]) for s in payload["series"]] == [
+            (10, 1),
+            (25, 2),
+        ]
+
+        no_series = await aggregator.get_token_stats(
+            t0 - timedelta(hours=1), t0 + timedelta(hours=1), mid, include_series=False
+        )
+        assert no_series["series"] == []
+        assert no_series["totalInputTokens"] == 35
+    finally:
+        await _clear_model(mid)
+
+
+@pytest.mark.asyncio
+@requires_db
+async def test_user_detail_by_uuid_and_username() -> None:
+    mid = "llama_cpp/testuserdetail"
+    mid2 = "llama_cpp/testuserdetail-b"
+    t0 = datetime(2026, 5, 12, 10, 0, tzinfo=UTC)
+    uid, username = await _make_user("detail")
+    try:
+        await _seed_requests(
+            [
+                dict(model_id=mid, request_kind="chat", user_id=uid, started_at=t0,
+                     status_code=200, input_tokens=10, output_tokens=5),
+                dict(model_id=mid, request_kind="chat", user_id=uid, started_at=t0,
+                     status_code=500, input_tokens=0, output_tokens=0),
+                dict(model_id=mid2, request_kind=None, user_id=uid,
+                     started_at=t0 + timedelta(minutes=1), status_code=200,
+                     input_tokens=1, output_tokens=1),
+            ]
+        )
+        window = (t0 - timedelta(hours=1), t0 + timedelta(hours=1))
+        for ident in (str(uid), username):
+            payload = await aggregator.get_user_detail(ident, *window)
+            assert payload["userId"] == str(uid)
+            assert payload["username"] == username
+            assert payload["totalRequests"] == 3
+            assert payload["totalErrors"] == 1
+            assert payload["totalInputTokens"] == 11
+            assert payload["totalOutputTokens"] == 6
+            assert [(m["modelId"], m["requests"]) for m in payload["topModels"]] == [
+                (mid, 2),
+                (mid2, 1),
+            ]
+            assert payload["byRequestKind"] == [
+                {"requestKind": "chat", "count": 2},
+                {"requestKind": "other", "count": 1},
+            ]
+            assert len(payload["tokenSeries"]) == 2
+
+        missing = await aggregator.get_user_detail("no-such-user-xyz", *window)
+        assert missing["totalRequests"] == 0
+    finally:
+        await _clear_model(mid)
+        await _clear_model(mid2)
+        await _clear_users_groups([uid])
+
+
+@pytest.mark.asyncio
+@requires_db
+async def test_federation_stats_counts_both_directions() -> None:
+    # Ventana propia (2032): la funcion no filtra por modelo.
+    mid = "llama_cpp/testfederation"
+    t0 = datetime(2032, 6, 6, 10, 0, tzinfo=UTC)
+    try:
+        await _seed_requests(
+            [
+                dict(model_id=mid, started_at=t0, status_code=200, duration_ms=10),
+                dict(model_id=mid, started_at=t0, status_code=200, duration_ms=10,
+                     federation_route="fallback_local"),
+                dict(model_id=mid, started_at=t0, status_code=200, duration_ms=100,
+                     remote_node_id="peer-1", remote_node_name="peer-x",
+                     federation_route="least_loaded", input_tokens=3, output_tokens=4),
+                dict(model_id=mid, started_at=t0, status_code=502, duration_ms=300,
+                     remote_node_id="peer-1", remote_node_name="peer-x",
+                     federation_route="least_loaded"),
+                dict(model_id=mid, started_at=t0, status_code=200, duration_ms=50,
+                     federation_inbound_from="hub-y"),
+            ]
+        )
+        payload = await aggregator.get_federation_stats(
+            t0 - timedelta(hours=1), t0 + timedelta(hours=1)
+        )
+        assert payload["localCount"] == 3
+        assert payload["remoteCount"] == 2
+        assert payload["inboundCount"] == 1
+        assert payload["fallbackCount"] == 1
+
+        (out,) = payload["outbound"]
+        assert out["node"] == "peer-x"
+        assert out["nodeId"] == "peer-1"
+        assert out["count"] == 2
+        assert out["errors"] == 1
+        assert out["inputTokens"] == 3
+        assert out["outputTokens"] == 4
+        assert out["avgDurationMs"] == 200
+        assert out["topModels"] == [{"model": mid, "count": 2}]
+        assert out["costUsd"] is None
+
+        (inb,) = payload["inbound"]
+        assert inb["node"] == "hub-y"
+        assert inb["count"] == 1
+
+        assert {r["route"]: r["count"] for r in payload["routes"]} == {
+            "least_loaded": 2,
+            "fallback_local": 1,
+        }
+        assert payload["fallbacksByModel"] == [{"model": mid, "count": 1}]
+        assert payload["byNode"] == [
+            {"nodeId": "peer-1", "nodeName": "peer-x", "count": 2, "avgDurationMs": 200}
+        ]
+    finally:
+        await _clear_model(mid)

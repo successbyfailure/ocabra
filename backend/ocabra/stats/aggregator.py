@@ -1710,6 +1710,8 @@ async def get_stats_by_api_key(
     async with AsyncSessionLocal() as session:
         # One representative user per key (a key belongs to a single user); the
         # old code took the first row's non-null user_id, MIN is deterministic.
+        # Postgres has no min(uuid): take it over the text form and cast back,
+        # so the column still comes out as uuid.UUID for the User lookup.
         agg_rows = (
             await session.execute(
                 sa.select(
@@ -1720,7 +1722,12 @@ async def get_stats_by_api_key(
                     sa.func.coalesce(sa.func.sum(_pos(RequestStat.input_tokens)), 0),
                     sa.func.coalesce(sa.func.sum(_pos(RequestStat.output_tokens)), 0),
                     sa.func.sum(RequestStat.energy_wh),
-                    sa.func.min(RequestStat.user_id).filter(RequestStat.user_id.isnot(None)),
+                    sa.cast(
+                        sa.func.min(sa.cast(RequestStat.user_id, sa.Text)).filter(
+                            RequestStat.user_id.isnot(None)
+                        ),
+                        sa.Uuid,
+                    ),
                 )
                 .where(*window)
                 .group_by(RequestStat.api_key_name)
