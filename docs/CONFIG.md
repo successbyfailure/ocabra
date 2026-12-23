@@ -2,7 +2,7 @@
 
 <!-- Generado por backend/scripts/gen_config_docs.py desde docs/config-reference.env y backend/ocabra/config_catalog.py. No lo edites a mano. -->
 
-oCabra lee 456 variables, pero una instalación solo necesita las de la
+oCabra lee 457 variables, pero una instalación solo necesita las de la
 primera lista, y `setup.sh` las escribe. Hay tres sitios donde se ajusta algo:
 
 1. **`.env`, obligatorias**: secretos y datos del host. Las genera `setup.sh`.
@@ -539,6 +539,7 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `MCP_RESULT_MAX_BYTES` | `262144` | .env (avanzado; casi nunca hace falta) |  |
 | `AGENT_SUBAGENT_TIMEOUT_SECONDS` | `600` | .env (avanzado; casi nunca hace falta) |  |
 | `AGENT_SUBAGENT_RESULT_MAX_BYTES` | `32768` | .env (avanzado; casi nunca hace falta) |  |
+| `MCP_RESULT_STORE_MAX_BYTES` | `8388608` | .env (avanzado; casi nunca hace falta) | Por ejecución de agente, bytes de resultados de herramienta cortados que se guardan en memoria para que el modelo lea el resto con read_tool_result. Se liberan al acabar la ejecución y nunca van a disco. 0 = no se guarda nada. |
 | `AGENT_ASYNC_MAX_TASKS` | `64` | .env (avanzado; casi nunca hace falta) | Máximo global de subagentes lanzados sin bloquear al padre. |
 | `AGENT_ASYNC_MAX_TASKS_PER_USER` | `8` | .env (avanzado; casi nunca hace falta) | Máximo de subagentes no bloqueantes activos para un mismo usuario. |
 | `AGENT_ASYNC_RESULT_TTL_SECONDS` | `900` | .env (avanzado; casi nunca hace falta) | Segundos que un resultado terminado sigue disponible en el buzón en memoria. |

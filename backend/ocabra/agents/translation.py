@@ -225,6 +225,11 @@ def truncate_summary(text: str, max_bytes: int) -> str:
 
 def summarise_result(result: MCPToolResult, *, max_bytes: int) -> str:
     """Produce a short text summary of an MCP result for stats persistence."""
+    return truncate_summary(result_text(result), max_bytes)
+
+
+def result_text(result: MCPToolResult) -> str:
+    """The whole text of an MCP result, as :func:`summarise_result` renders it."""
     chunks: list[str] = []
     for block in result.content or []:
         if not isinstance(block, dict):
@@ -239,5 +244,4 @@ def summarise_result(result: MCPToolResult, *, max_bytes: int) -> str:
             chunks.append(f"[resource {resource.get('uri') or ''}]")
         else:
             chunks.append(json.dumps(block, ensure_ascii=False))
-    summary = "\n".join(c for c in chunks if c)
-    return truncate_summary(summary, max_bytes)
+    return "\n".join(c for c in chunks if c)

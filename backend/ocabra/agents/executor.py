@@ -39,6 +39,16 @@ from fastapi import HTTPException
 from ocabra.agents.mcp_client import MCPTool, MCPToolResult
 from ocabra.agents.mcp_registry import MCPRegistry
 from ocabra.agents.resolver import AgentSpec
+from ocabra.agents.result_store import (
+    NOTICE_RESERVE_BYTES,
+    READ_DEFAULT_BYTES,
+    READ_MAX_BYTES,
+    READ_TOOL_NAME,
+    ToolResultStore,
+    read_tool_schema,
+    truncation_notice,
+    utf8_head,
+)
 from ocabra.agents.subagent_tasks import SubagentTaskManager, get_subagent_task_manager
 from ocabra.agents.trace import (
     AgentRunTrace,
@@ -54,6 +64,7 @@ from ocabra.agents.translation import (
     mcp_tool_to_openai,
     parse_openai_tool_call,
     redact_args,
+    result_text,
     sanitize_openai_function_name,
     summarise_result,
 )
@@ -128,6 +139,7 @@ class ToolTarget:
         "subagent_check",
         "subagent_collect",
         "subagent_cancel",
+        "result_read",
     ]
     public_name: str
     alias: str
@@ -579,6 +591,12 @@ class _LoopSetup:
     # Muestreo que trae la petición (sin los defaults del agente): lo heredan
     # los subagentes.
     request_sampling: dict[str, Any] = field(default_factory=dict)
+    # Resultados de herramienta cortados de esta ejecución (agentes-voz#3):
+    # solo en memoria, se vacía al acabar ``run``/``run_stream``.
+    result_store: ToolResultStore | None = None
+    # Nombre libre para ``read_tool_result``; la herramienta solo se ofrece
+    # cuando ``result_store`` tiene algo.
+    read_tool_name: str = READ_TOOL_NAME
     # Funciones del cliente: nombre con prefijo ``caller_`` → nombre original.
     caller_names: dict[str, str] = field(default_factory=dict)
     usage: dict[str, int] = field(default_factory=dict)
@@ -823,6 +841,7 @@ class AgentExecutor:
         subagent_timeout_seconds: float | None = None,
         subagent_result_max_bytes: int | None = None,
         subagent_task_manager: SubagentTaskManager | None = None,
+        result_store_max_bytes: int | None = None,
     ) -> None:
         self._registry = registry
         self._subagent_runner = subagent_runner
@@ -834,6 +853,11 @@ class AgentExecutor:
         )
         self._result_max_bytes = (
             result_max_bytes if result_max_bytes is not None else settings.mcp_result_max_bytes
+        )
+        self._result_store_max_bytes = (
+            result_store_max_bytes
+            if result_store_max_bytes is not None
+            else settings.mcp_result_store_max_bytes
         )
         self._redact_fields = tuple(redact_fields)
         self._subagent_timeout_s = float(
@@ -1058,6 +1082,113 @@ class AgentExecutor:
         )
         return message, record
 
+    def _bounded_tool_text(
+        self, text: str, store: ToolResultStore | None, *, read_tool_name: str
+    ) -> str:
+        """*text* if it fits in ``mcp_result_max_bytes``; else its head plus a notice.
+
+        The whole text goes to the run's :class:`ToolResultStore` (memory
+        only) so ``read_tool_result`` can read the rest. Without a store
+        (direct ``_invoke_tool`` callers) the rest is dropped, as before.
+        """
+        data = text.encode("utf-8", errors="ignore")
+        if len(data) <= self._result_max_bytes:
+            return text
+        head_budget = max(1, self._result_max_bytes - NOTICE_RESERVE_BYTES)
+        head, head_bytes = utf8_head(text, head_budget)
+        result_id: str | None = None
+        retained = 0
+        if store is not None:
+            result_id, retained = store.put(data, skip=head_bytes)
+        return head + truncation_notice(
+            tool_name=read_tool_name,
+            result_id=result_id,
+            head_bytes=head_bytes,
+            total_bytes=len(data),
+            retained=retained,
+        )
+
+    def _read_stored_result(
+        self,
+        *,
+        tool_call_id: str,
+        target: ToolTarget,
+        args: dict[str, Any],
+        store: ToolResultStore | None,
+        vision_capable: bool,
+        hop_index: int,
+        t_start: float,
+    ) -> tuple[dict[str, Any], ToolCallRecord]:
+        """``read_tool_result``: a byte range of a cut result, or where a text appears.
+
+        The record keeps offsets and sizes only — never the text, nor the
+        searched string — so nothing of the result reaches stats or traces.
+        """
+        limit = max(1, min(READ_MAX_BYTES, self._result_max_bytes - NOTICE_RESERVE_BYTES))
+        redacted = {
+            k: ("[redacted]" if k == "query" else v)
+            for k, v in args.items()
+            if k in ("result_id", "offset", "max_bytes", "query")
+        }
+
+        def reply(text: str, *, is_error: bool, summary: str) -> tuple[dict, ToolCallRecord]:
+            message, record = self._subagent_tool_result(
+                tool_call_id=tool_call_id,
+                payload=text,
+                is_error=is_error,
+                vision_capable=vision_capable,
+                tool_name=target.tool_name,
+                args_redacted=redacted,
+                duration_ms=int((time.monotonic() - t_start) * 1000),
+                hop_index=hop_index,
+                error=summary if is_error else None,
+            )
+            record.result_summary = summary
+            return message, record
+
+        schema = read_tool_schema(target.public_name)["function"]["parameters"]
+        if schema_err := _validate_args(schema, args):
+            return reply(schema_err, is_error=True, summary="schema_error")
+        result_id = str(args["result_id"])
+        offset = int(args.get("offset") or 0)
+        if store is None or not store.has_results:
+            found = None
+        elif args.get("query"):
+            found = store.search(result_id, str(args["query"]), offset=offset)
+        else:
+            want = int(args.get("max_bytes") or READ_DEFAULT_BYTES)
+            found = store.read(result_id, offset, min(want, limit))
+        if found is None:
+            return reply(
+                f"tool_result_not_found: no cut result '{result_id}' in this run.",
+                is_error=True,
+                summary="tool_result_not_found",
+            )
+        if "matches" in found:
+            more_from = found["more_from_offset"]
+            more = f", more from offset {more_from}" if more_from is not None else ""
+            header = (
+                f"[{result_id}: {len(found['matches'])} matches{more}; "
+                f"kept {found['retained_bytes']} of {found['total_bytes']} bytes]"
+            )
+            lines = [f"offset {m['offset']}: {m['context']}" for m in found["matches"]]
+            body = "\n".join(lines) if lines else "(no matches)"
+        else:
+            end = (
+                found["next_offset"]
+                if found["next_offset"] is not None
+                else found["retained_bytes"]
+            )
+            more = (
+                f"; next_offset={found['next_offset']}"
+                if found["next_offset"] is not None
+                else "; end of the kept result"
+            )
+            header = f"[{result_id}: bytes {found['offset']}-{end} of {found['total_bytes']}{more}]"
+            body = found["text"]
+        text, _ = utf8_head(f"{header}\n{body}", limit)
+        return reply(text, is_error=False, summary=header)
+
     async def _invoke_tool(
         self,
         *,
@@ -1075,6 +1206,7 @@ class AgentExecutor:
         tree_budget: AgentTreeBudget | None = None,
         subagent_event_sink: Callable[[dict[str, Any]], None] | None = None,
         parent_sampling: dict[str, Any] | None = None,
+        result_store: ToolResultStore | None = None,
     ) -> tuple[dict[str, Any], ToolCallRecord]:
         """Execute one tool_call and return ``(message, record)``.
 
@@ -1241,8 +1373,13 @@ class AgentExecutor:
                         tool_call_id, result, vision_capable=vision_capable
                     )
                     if isinstance(msg.get("content"), str):
-                        msg["content"] = (
-                            summary if len(summary) <= self._result_max_bytes else summary
+                        msg["content"] = self._bounded_tool_text(
+                            result_text(result),
+                            result_store,
+                            read_tool_name=next(
+                                (n for n, t in lookup.items() if t.kind == "result_read"),
+                                READ_TOOL_NAME,
+                            ),
                         )
                     rec = ToolCallRecord(
                         alias=alias,
@@ -1263,6 +1400,16 @@ class AgentExecutor:
                     args = dict(args_raw)
                 else:
                     args = {}
+                if target.kind == "result_read":
+                    return self._read_stored_result(
+                        tool_call_id=tool_call_id,
+                        target=target,
+                        args=args,
+                        store=result_store,
+                        vision_capable=vision_capable,
+                        hop_index=hop_index,
+                        t_start=t_start,
+                    )
                 redacted = redact_args(args, list(self._redact_fields))
                 if target.kind in ("subagent_check", "subagent_cancel", "subagent_collect"):
                     schema = _subagent_task_control_schema(
@@ -1582,6 +1729,17 @@ class AgentExecutor:
         agent_chain = (*(agent_chain_prefix or ()), agent.id)
         agent_tools, lookup = await self._load_tools(agent, per_request_allowed_tools)
         all_tools = self._merge_caller_tools(agent_tools, caller_tools)
+        read_tool_name = _allocate_tool_name(
+            READ_TOOL_NAME,
+            "internal:read_tool_result",
+            {(t.get("function") or {}).get("name") for t in all_tools if isinstance(t, dict)},
+        )
+        lookup[read_tool_name] = ToolTarget(
+            kind="result_read",
+            public_name=read_tool_name,
+            alias="agent",
+            tool_name=READ_TOOL_NAME,
+        )
         caller_names: dict[str, str] = {}
         for raw in caller_tools or []:
             fn = raw.get("function") if isinstance(raw, dict) else None
@@ -1636,6 +1794,8 @@ class AgentExecutor:
             tree_budget=tree_budget or AgentTreeBudget.from_settings(),
             caller_names=caller_names,
             request_sampling=_sampling_options(request_options),
+            result_store=ToolResultStore(max_bytes=self._result_store_max_bytes),
+            read_tool_name=read_tool_name,
         )
 
     def _build_hop_body(
@@ -1650,6 +1810,8 @@ class AgentExecutor:
         }
         if setup.all_tools:
             body["tools"] = setup.all_tools
+            if setup.result_store is not None and setup.result_store.has_results:
+                body["tools"] = [*setup.all_tools, read_tool_schema(setup.read_tool_name)]
             body["tool_choice"] = setup.tool_choice
         return body
 
@@ -1759,6 +1921,7 @@ class AgentExecutor:
                 per_request_allowed_tools=per_request_allowed_tools,
                 parent_reasoning=_reasoning_options(setup.merged_options),
                 parent_sampling=dict(setup.request_sampling),
+                result_store=setup.result_store,
                 tree_budget=setup.tree_budget,
                 subagent_event_sink=subagent_event_sink,
             )
@@ -1837,126 +2000,134 @@ class AgentExecutor:
             agent_chain_prefix=_agent_chain,
             tree_budget=_tree_budget,
         )
-        loop_messages = setup.loop_messages
-        records: list[ToolCallRecord] = []
-        last_response: dict[str, Any] | None = None
+        # The cut tool results live only while this run lasts (also on
+        # error, cancellation or a client that goes away).
+        try:
+            loop_messages = setup.loop_messages
+            records: list[ToolCallRecord] = []
+            last_response: dict[str, Any] | None = None
 
-        # Hold the worker busy for the entire loop (LLM hops + tool execution)
-        # so the idle eviction watchdog cannot desalojate the model between
-        # hops. See ProfileWorkerInvoker.acquire_run_lease.
-        async with _run_lease(worker) as lease:
-            for hop in range(agent.max_tool_hops + 1):
-                if reason := setup.tree_budget.claim_hop():
-                    return self._budget_result(
-                        setup,
-                        last_response,
-                        hops_used=hop,
-                        records=records,
-                        reason=reason,
+            # Hold the worker busy for the entire loop (LLM hops + tool execution)
+            # so the idle eviction watchdog cannot desalojate the model between
+            # hops. See ProfileWorkerInvoker.acquire_run_lease.
+            async with _run_lease(worker) as lease:
+                for hop in range(agent.max_tool_hops + 1):
+                    if reason := setup.tree_budget.claim_hop():
+                        return self._budget_result(
+                            setup,
+                            last_response,
+                            hops_used=hop,
+                            records=records,
+                            reason=reason,
+                        )
+                    body = self._build_hop_body(setup, loop_messages)
+                    t_hop_start = time.monotonic()
+                    started = datetime.now(UTC)
+                    try:
+                        response = await worker.forward(body)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.exception("agent_executor_worker_error", error=str(exc))
+                        raise
+                    outcome = await self._record_hop(
+                        setup, response, started=started, t_hop_start=t_hop_start
                     )
-                body = self._build_hop_body(setup, loop_messages)
-                t_hop_start = time.monotonic()
-                started = datetime.now(UTC)
-                try:
-                    response = await worker.forward(body)
-                except Exception as exc:  # noqa: BLE001
-                    logger.exception("agent_executor_worker_error", error=str(exc))
-                    raise
-                outcome = await self._record_hop(
-                    setup, response, started=started, t_hop_start=t_hop_start
-                )
-                if _progress_sink is not None:
-                    _progress_sink(
-                        {
-                            "phase": "hop_completed",
-                            "agent": agent.slug,
-                            "hop": hop,
-                            "budget": setup.tree_budget.snapshot(),
+                    if _progress_sink is not None:
+                        _progress_sink(
+                            {
+                                "phase": "hop_completed",
+                                "agent": agent.slug,
+                                "hop": hop,
+                                "budget": setup.tree_budget.snapshot(),
+                            }
+                        )
+                    last_response = response
+
+                    # Always append the assistant turn so subsequent hops see it.
+                    loop_messages = [*loop_messages, outcome.assistant_msg]
+
+                    terminal = self._classify_terminal(setup, outcome, hop)
+                    if terminal == "caller":
+                        message = {
+                            **outcome.assistant_msg,
+                            "tool_calls": self._caller_calls(setup, outcome),
                         }
-                    )
-                last_response = response
+                        return AgentExecutorResult(
+                            openai_response=self._final_response(
+                                setup, response, message=message, finish="tool_calls"
+                            ),
+                            hops_used=hop,
+                            tool_calls=records,
+                        )
+                    if terminal != "execute":
+                        # no_tools, hop_limit and approval all stop here with the
+                        # current response and collected records.
+                        return AgentExecutorResult(
+                            openai_response=self._final_response(
+                                setup,
+                                response,
+                                finish="tool_hop_limit" if terminal == "hop_limit" else None,
+                            ),
+                            hops_used=hop,
+                            tool_calls=records,
+                        )
 
-                # Always append the assistant turn so subsequent hops see it.
-                loop_messages = [*loop_messages, outcome.assistant_msg]
-
-                terminal = self._classify_terminal(setup, outcome, hop)
-                if terminal == "caller":
-                    message = {
-                        **outcome.assistant_msg,
-                        "tool_calls": self._caller_calls(setup, outcome),
-                    }
-                    return AgentExecutorResult(
-                        openai_response=self._final_response(
-                            setup, response, message=message, finish="tool_calls"
-                        ),
-                        hops_used=hop,
-                        tool_calls=records,
+                    reason = setup.tree_budget.check() or setup.tree_budget.claim_tool_calls(
+                        len(outcome.tool_calls)
                     )
-                if terminal != "execute":
-                    # no_tools, hop_limit and approval all stop here with the
-                    # current response and collected records.
-                    return AgentExecutorResult(
-                        openai_response=self._final_response(
+                    if reason:
+                        return self._budget_result(
                             setup,
                             response,
-                            finish="tool_hop_limit" if terminal == "hop_limit" else None,
-                        ),
-                        hops_used=hop,
-                        tool_calls=records,
-                    )
+                            hops_used=hop,
+                            records=records,
+                            reason=reason,
+                        )
 
-                reason = setup.tree_budget.check() or setup.tree_budget.claim_tool_calls(
-                    len(outcome.tool_calls)
-                )
-                if reason:
-                    return self._budget_result(
+                    # Execute tool_calls in parallel (auto mode).
+                    tasks = self._build_tool_tasks(
                         setup,
-                        response,
-                        hops_used=hop,
-                        records=records,
-                        reason=reason,
+                        outcome,
+                        hop,
+                        worker=worker,
+                        per_request_headers=per_request_headers,
+                        user_ctx=user_ctx,
+                        per_request_allowed_tools=per_request_allowed_tools,
+                        tool_timeout_seconds=agent.tool_timeout_seconds,
                     )
-
-                # Execute tool_calls in parallel (auto mode).
-                tasks = self._build_tool_tasks(
-                    setup,
-                    outcome,
-                    hop,
-                    worker=worker,
-                    per_request_headers=per_request_headers,
-                    user_ctx=user_ctx,
-                    per_request_allowed_tools=per_request_allowed_tools,
-                    tool_timeout_seconds=agent.tool_timeout_seconds,
-                )
-                delegates = self._delegates(setup, outcome)
-                if delegates:
-                    await lease.release()
-                try:
-                    results = await asyncio.gather(*tasks, return_exceptions=False)
-                finally:
+                    delegates = self._delegates(setup, outcome)
                     if delegates:
-                        await lease.acquire()
-                for tool_msg, record in results:
-                    loop_messages.append(tool_msg)
-                    records.append(record)
-                await write_tools(setup.trace, _tool_stats(setup.agent_id, [r for _, r in results]))
-                if _progress_sink is not None:
-                    _progress_sink(
-                        {
-                            "phase": "tools_completed",
-                            "agent": agent.slug,
-                            "hop": hop,
-                            "count": len(results),
-                            "budget": setup.tree_budget.snapshot(),
-                        }
+                        await lease.release()
+                    try:
+                        results = await asyncio.gather(*tasks, return_exceptions=False)
+                    finally:
+                        if delegates:
+                            await lease.acquire()
+                    for tool_msg, record in results:
+                        loop_messages.append(tool_msg)
+                        records.append(record)
+                    await write_tools(
+                        setup.trace, _tool_stats(setup.agent_id, [r for _, r in results])
                     )
+                    if _progress_sink is not None:
+                        _progress_sink(
+                            {
+                                "phase": "tools_completed",
+                                "agent": agent.slug,
+                                "hop": hop,
+                                "count": len(results),
+                                "budget": setup.tree_budget.snapshot(),
+                            }
+                        )
 
-        # Should not reach here — the loop returns inside the body.
-        return AgentExecutorResult(
-            openai_response=last_response or {},
-            hops_used=agent.max_tool_hops,
-            tool_calls=records,
-        )
+            # Should not reach here — the loop returns inside the body.
+            return AgentExecutorResult(
+                openai_response=last_response or {},
+                hops_used=agent.max_tool_hops,
+                tool_calls=records,
+            )
+        finally:
+            if setup.result_store is not None:
+                setup.result_store.clear()
 
     # ── Public API: streaming ────────────────────────────────
 
@@ -2008,244 +2179,267 @@ class AgentExecutor:
             agent_chain_prefix=_agent_chain,
             tree_budget=_tree_budget,
         )
-        loop_messages = setup.loop_messages
-        request_id = f"chatcmpl-agent-{uuid.uuid4().hex[:24]}"
-        created_ts = int(time.time())
+        # The cut tool results live only while this run lasts (also on
+        # error, cancellation or a client that goes away).
+        try:
+            loop_messages = setup.loop_messages
+            request_id = f"chatcmpl-agent-{uuid.uuid4().hex[:24]}"
+            created_ts = int(time.time())
 
-        def chunk(delta: dict[str, Any], finish: str | None = None, **extra: Any) -> bytes:
-            payload = {
-                "id": request_id,
-                "object": "chat.completion.chunk",
-                "created": created_ts,
-                "model": setup.public_model,
-                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
-                **extra,
-            }
-            return _sse_chunk(payload)
+            def chunk(delta: dict[str, Any], finish: str | None = None, **extra: Any) -> bytes:
+                payload = {
+                    "id": request_id,
+                    "object": "chat.completion.chunk",
+                    "created": created_ts,
+                    "model": setup.public_model,
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+                    **extra,
+                }
+                return _sse_chunk(payload)
 
-        def finish_chunk(reason: str) -> bytes:
-            return chunk({}, reason, usage=dict(setup.usage) or None)
+            def finish_chunk(reason: str) -> bytes:
+                return chunk({}, reason, usage=dict(setup.usage) or None)
 
-        subagent_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+            subagent_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
 
-        def subagent_event_sink(event: dict[str, Any]) -> None:
-            subagent_events.put_nowait(dict(event))
+            def subagent_event_sink(event: dict[str, Any]) -> None:
+                subagent_events.put_nowait(dict(event))
 
-        def drain_subagent_events() -> list[bytes]:
-            frames: list[bytes] = []
-            while not subagent_events.empty():
-                payload = subagent_events.get_nowait()
-                event_name = str(payload.pop("event", "ocabra.subagent_status"))
-                frames.append(_sse_event(event_name, payload))
-            return frames
+            def drain_subagent_events() -> list[bytes]:
+                frames: list[bytes] = []
+                while not subagent_events.empty():
+                    payload = subagent_events.get_nowait()
+                    event_name = str(payload.pop("event", "ocabra.subagent_status"))
+                    frames.append(_sse_event(event_name, payload))
+                return frames
 
-        role_sent = False
-        # Hold the worker busy for the whole streaming run (LLM hops + tool
-        # execution + keepalives) so the idle eviction watchdog cannot
-        # desalojate the model between hops. See
-        # ProfileWorkerInvoker.acquire_run_lease.
-        async with _run_lease(worker) as lease:
-            for hop in range(agent.max_tool_hops + 1):
-                if reason := setup.tree_budget.claim_hop():
-                    if emit_ocabra_events or progress_events:
-                        yield _sse_event(
-                            "ocabra.agent_budget_exhausted",
-                            {"reason": reason, "budget": setup.tree_budget.snapshot()},
+            role_sent = False
+            # Hold the worker busy for the whole streaming run (LLM hops + tool
+            # execution + keepalives) so the idle eviction watchdog cannot
+            # desalojate the model between hops. See
+            # ProfileWorkerInvoker.acquire_run_lease.
+            async with _run_lease(worker) as lease:
+                for hop in range(agent.max_tool_hops + 1):
+                    if reason := setup.tree_budget.claim_hop():
+                        if emit_ocabra_events or progress_events:
+                            yield _sse_event(
+                                "ocabra.agent_budget_exhausted",
+                                {"reason": reason, "budget": setup.tree_budget.snapshot()},
+                            )
+                        yield finish_chunk("agent_tree_budget")
+                        yield b"data: [DONE]\n\n"
+                        return
+                    body = self._build_hop_body(setup, loop_messages, stream=True)
+                    t_hop_start = time.monotonic()
+                    started = datetime.now(UTC)
+                    streamed = ChatStreamAccumulator()
+                    try:
+                        async for raw in worker.forward_stream(body):
+                            if emit_ocabra_events or progress_events:
+                                for frame in drain_subagent_events():
+                                    yield frame
+                            for delta in streamed.feed(raw):
+                                if not role_sent:
+                                    delta = {"role": "assistant", **delta}
+                                    role_sent = True
+                                yield chunk(delta)
+                    except AgentHopError as exc:
+                        yield _sse_chunk(
+                            {
+                                "error": {
+                                    "message": str(exc),
+                                    "type": "server_error",
+                                    "code": exc.code,
+                                }
+                            }
                         )
-                    yield finish_chunk("agent_tree_budget")
-                    yield b"data: [DONE]\n\n"
-                    return
-                body = self._build_hop_body(setup, loop_messages, stream=True)
-                t_hop_start = time.monotonic()
-                started = datetime.now(UTC)
-                streamed = ChatStreamAccumulator()
-                try:
-                    async for raw in worker.forward_stream(body):
+                        yield b"data: [DONE]\n\n"
+                        return
+                    except HTTPException as exc:
+                        detail = exc.detail
+                        if isinstance(detail, dict) and isinstance(detail.get("error"), dict):
+                            error = detail["error"]
+                        else:
+                            error = {"message": str(detail), "type": "server_error"}
+                        yield _sse_chunk({"error": error})
+                        yield b"data: [DONE]\n\n"
+                        return
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("agent_executor_stream_error", error=str(exc))
+                        yield _sse_chunk(
+                            {
+                                "error": {
+                                    "message": f"agent hop failed: {exc}",
+                                    "type": "server_error",
+                                }
+                            }
+                        )
+                        yield b"data: [DONE]\n\n"
+                        return
+                    outcome = await self._record_hop(
+                        setup, streamed.response(), started=started, t_hop_start=t_hop_start
+                    )
+                    tool_calls = outcome.tool_calls
+                    loop_messages = [*loop_messages, outcome.assistant_msg]
+
+                    terminal = self._classify_terminal(setup, outcome, hop)
+                    if terminal == "no_tools":
                         if emit_ocabra_events or progress_events:
                             for frame in drain_subagent_events():
                                 yield frame
-                        for delta in streamed.feed(raw):
-                            if not role_sent:
-                                delta = {"role": "assistant", **delta}
-                                role_sent = True
-                            yield chunk(delta)
-                except AgentHopError as exc:
-                    yield _sse_chunk(
-                        {"error": {"message": str(exc), "type": "server_error", "code": exc.code}}
-                    )
-                    yield b"data: [DONE]\n\n"
-                    return
-                except HTTPException as exc:
-                    detail = exc.detail
-                    if isinstance(detail, dict) and isinstance(detail.get("error"), dict):
-                        error = detail["error"]
-                    else:
-                        error = {"message": str(detail), "type": "server_error"}
-                    yield _sse_chunk({"error": error})
-                    yield b"data: [DONE]\n\n"
-                    return
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("agent_executor_stream_error", error=str(exc))
-                    yield _sse_chunk(
-                        {"error": {"message": f"agent hop failed: {exc}", "type": "server_error"}}
-                    )
-                    yield b"data: [DONE]\n\n"
-                    return
-                outcome = await self._record_hop(
-                    setup, streamed.response(), started=started, t_hop_start=t_hop_start
-                )
-                tool_calls = outcome.tool_calls
-                loop_messages = [*loop_messages, outcome.assistant_msg]
+                        yield finish_chunk(outcome.finish_reason or "stop")
+                        yield b"data: [DONE]\n\n"
+                        return
 
-                terminal = self._classify_terminal(setup, outcome, hop)
-                if terminal == "no_tools":
+                    if terminal == "caller":
+                        calls = self._caller_calls(setup, outcome)
+                        delta = {"tool_calls": [{**tc, "index": i} for i, tc in enumerate(calls)]}
+                        if not role_sent:
+                            delta = {"role": "assistant", **delta}
+                        yield chunk(delta)
+                        yield finish_chunk("tool_calls")
+                        yield b"data: [DONE]\n\n"
+                        return
+
+                    if terminal == "hop_limit":
+                        yield finish_chunk("tool_hop_limit")
+                        yield b"data: [DONE]\n\n"
+                        return
+
+                    if terminal == "approval":
+                        # The client approves and sends the tool results back: it
+                        # needs the calls, so they go out even to plain clients.
+                        delta = {
+                            "tool_calls": [{**tc, "index": i} for i, tc in enumerate(tool_calls)]
+                        }
+                        if not role_sent:
+                            delta = {"role": "assistant", **delta}
+                        yield chunk(delta)
+                        yield finish_chunk("tool_calls")
+                        yield b"data: [DONE]\n\n"
+                        return
+
+                    reason = setup.tree_budget.check() or setup.tree_budget.claim_tool_calls(
+                        len(outcome.tool_calls)
+                    )
+                    if reason:
+                        if emit_ocabra_events or progress_events:
+                            yield _sse_event(
+                                "ocabra.agent_budget_exhausted",
+                                {"reason": reason, "budget": setup.tree_budget.snapshot()},
+                            )
+                        yield finish_chunk("agent_tree_budget")
+                        yield b"data: [DONE]\n\n"
+                        return
+
+                    if emit_ocabra_events:
+                        # The Playground renders the calls inline and shows "in
+                        # progress" cards before the (possibly long) execution ends.
+                        yield chunk(
+                            {"tool_calls": [{**tc, "index": i} for i, tc in enumerate(tool_calls)]}
+                        )
+                    if emit_ocabra_events or progress_events:
+                        # ``progress_events``: only these frames, without the
+                        # tool_calls replay above (Realtime would take those for
+                        # the session's own functions). It plays its waiting
+                        # sounds while the tools run.
+                        for tc in tool_calls:
+                            fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
+                            yield _sse_event(
+                                "ocabra.tool_started",
+                                {
+                                    "hop": hop,
+                                    "tool_call_id": tc.get("id") if isinstance(tc, dict) else None,
+                                    "name": fn.get("name") if isinstance(fn, dict) else None,
+                                },
+                            )
+
+                    tasks = self._build_tool_tasks(
+                        setup,
+                        outcome,
+                        hop,
+                        worker=worker,
+                        per_request_headers=per_request_headers,
+                        user_ctx=user_ctx,
+                        per_request_allowed_tools=per_request_allowed_tools,
+                        tool_timeout_seconds=agent.tool_timeout_seconds,
+                        subagent_event_sink=(
+                            subagent_event_sink if emit_ocabra_events or progress_events else None
+                        ),
+                    )
+                    # Subagent calls and slow MCP tools can keep gather() blocked for
+                    # tens of seconds while the SSE stream emits nothing, which makes
+                    # proxies and browsers drop the connection. Emit an SSE comment
+                    # every _KEEPALIVE_INTERVAL_S seconds while the gather runs.
+                    delegates = self._delegates(setup, outcome)
+                    if delegates:
+                        await lease.release()
+                    gather_task = asyncio.ensure_future(
+                        asyncio.gather(*tasks, return_exceptions=False)
+                    )
+                    try:
+                        while not gather_task.done():
+                            try:
+                                await asyncio.wait_for(
+                                    asyncio.shield(gather_task),
+                                    timeout=_KEEPALIVE_INTERVAL_S,
+                                )
+                            except TimeoutError:
+                                yield b": keepalive\n\n"
+                            if emit_ocabra_events or progress_events:
+                                for frame in drain_subagent_events():
+                                    yield frame
+                    finally:
+                        # The shield keeps the tools alive across keepalive ticks,
+                        # but also after the client went away (BUG-39): cancel them
+                        # and give their cleanup (MCP sessions, subagents) a moment.
+                        if not gather_task.done():
+                            await _cancel_and_drain(gather_task)
+                        if delegates:
+                            await lease.acquire()
+                    results = gather_task.result()
+                    for tool_msg, record in results:
+                        loop_messages.append(tool_msg)
+                        if not (emit_ocabra_events or progress_events):
+                            continue
+                        yield _sse_event(
+                            "ocabra.tool_result",
+                            {
+                                "hop": hop,
+                                "tool_call_id": tool_msg.get("tool_call_id") or "",
+                                "alias": record.alias,
+                                "tool_name": record.tool_name,
+                                "status": record.status,
+                                "duration_ms": record.duration_ms,
+                                "error": record.error,
+                                "result_summary": record.result_summary,
+                                "child_tool_calls": [
+                                    {
+                                        "alias": c.alias,
+                                        "tool_name": c.tool_name,
+                                        "status": c.status,
+                                        "duration_ms": c.duration_ms,
+                                        "error": c.error,
+                                        "result_summary": c.result_summary,
+                                        "hop_index": c.hop_index,
+                                    }
+                                    for c in record.child_tool_calls
+                                ],
+                            },
+                        )
                     if emit_ocabra_events or progress_events:
                         for frame in drain_subagent_events():
                             yield frame
-                    yield finish_chunk(outcome.finish_reason or "stop")
-                    yield b"data: [DONE]\n\n"
-                    return
-
-                if terminal == "caller":
-                    calls = self._caller_calls(setup, outcome)
-                    delta = {"tool_calls": [{**tc, "index": i} for i, tc in enumerate(calls)]}
-                    if not role_sent:
-                        delta = {"role": "assistant", **delta}
-                    yield chunk(delta)
-                    yield finish_chunk("tool_calls")
-                    yield b"data: [DONE]\n\n"
-                    return
-
-                if terminal == "hop_limit":
-                    yield finish_chunk("tool_hop_limit")
-                    yield b"data: [DONE]\n\n"
-                    return
-
-                if terminal == "approval":
-                    # The client approves and sends the tool results back: it
-                    # needs the calls, so they go out even to plain clients.
-                    delta = {"tool_calls": [{**tc, "index": i} for i, tc in enumerate(tool_calls)]}
-                    if not role_sent:
-                        delta = {"role": "assistant", **delta}
-                    yield chunk(delta)
-                    yield finish_chunk("tool_calls")
-                    yield b"data: [DONE]\n\n"
-                    return
-
-                reason = setup.tree_budget.check() or setup.tree_budget.claim_tool_calls(
-                    len(outcome.tool_calls)
-                )
-                if reason:
-                    if emit_ocabra_events or progress_events:
-                        yield _sse_event(
-                            "ocabra.agent_budget_exhausted",
-                            {"reason": reason, "budget": setup.tree_budget.snapshot()},
-                        )
-                    yield finish_chunk("agent_tree_budget")
-                    yield b"data: [DONE]\n\n"
-                    return
-
-                if emit_ocabra_events:
-                    # The Playground renders the calls inline and shows "in
-                    # progress" cards before the (possibly long) execution ends.
-                    yield chunk(
-                        {"tool_calls": [{**tc, "index": i} for i, tc in enumerate(tool_calls)]}
+                    await write_tools(
+                        setup.trace, _tool_stats(setup.agent_id, [r for _, r in results])
                     )
-                if emit_ocabra_events or progress_events:
-                    # ``progress_events``: only these frames, without the
-                    # tool_calls replay above (Realtime would take those for
-                    # the session's own functions). It plays its waiting
-                    # sounds while the tools run.
-                    for tc in tool_calls:
-                        fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
-                        yield _sse_event(
-                            "ocabra.tool_started",
-                            {
-                                "hop": hop,
-                                "tool_call_id": tc.get("id") if isinstance(tc, dict) else None,
-                                "name": fn.get("name") if isinstance(fn, dict) else None,
-                            },
-                        )
 
-                tasks = self._build_tool_tasks(
-                    setup,
-                    outcome,
-                    hop,
-                    worker=worker,
-                    per_request_headers=per_request_headers,
-                    user_ctx=user_ctx,
-                    per_request_allowed_tools=per_request_allowed_tools,
-                    tool_timeout_seconds=agent.tool_timeout_seconds,
-                    subagent_event_sink=(
-                        subagent_event_sink if emit_ocabra_events or progress_events else None
-                    ),
-                )
-                # Subagent calls and slow MCP tools can keep gather() blocked for
-                # tens of seconds while the SSE stream emits nothing, which makes
-                # proxies and browsers drop the connection. Emit an SSE comment
-                # every _KEEPALIVE_INTERVAL_S seconds while the gather runs.
-                delegates = self._delegates(setup, outcome)
-                if delegates:
-                    await lease.release()
-                gather_task = asyncio.ensure_future(asyncio.gather(*tasks, return_exceptions=False))
-                try:
-                    while not gather_task.done():
-                        try:
-                            await asyncio.wait_for(
-                                asyncio.shield(gather_task),
-                                timeout=_KEEPALIVE_INTERVAL_S,
-                            )
-                        except TimeoutError:
-                            yield b": keepalive\n\n"
-                        if emit_ocabra_events or progress_events:
-                            for frame in drain_subagent_events():
-                                yield frame
-                finally:
-                    # The shield keeps the tools alive across keepalive ticks,
-                    # but also after the client went away (BUG-39): cancel them
-                    # and give their cleanup (MCP sessions, subagents) a moment.
-                    if not gather_task.done():
-                        await _cancel_and_drain(gather_task)
-                    if delegates:
-                        await lease.acquire()
-                results = gather_task.result()
-                for tool_msg, record in results:
-                    loop_messages.append(tool_msg)
-                    if not (emit_ocabra_events or progress_events):
-                        continue
-                    yield _sse_event(
-                        "ocabra.tool_result",
-                        {
-                            "hop": hop,
-                            "tool_call_id": tool_msg.get("tool_call_id") or "",
-                            "alias": record.alias,
-                            "tool_name": record.tool_name,
-                            "status": record.status,
-                            "duration_ms": record.duration_ms,
-                            "error": record.error,
-                            "result_summary": record.result_summary,
-                            "child_tool_calls": [
-                                {
-                                    "alias": c.alias,
-                                    "tool_name": c.tool_name,
-                                    "status": c.status,
-                                    "duration_ms": c.duration_ms,
-                                    "error": c.error,
-                                    "result_summary": c.result_summary,
-                                    "hop_index": c.hop_index,
-                                }
-                                for c in record.child_tool_calls
-                            ],
-                        },
-                    )
-                if emit_ocabra_events or progress_events:
-                    for frame in drain_subagent_events():
-                        yield frame
-                await write_tools(setup.trace, _tool_stats(setup.agent_id, [r for _, r in results]))
-
-        # If we exit the loop normally, the response is already terminated
-        # inside the body.  This is just defensive.
-        yield b"data: [DONE]\n\n"
+            # If we exit the loop normally, the response is already terminated
+            # inside the body.  This is just defensive.
+            yield b"data: [DONE]\n\n"
+        finally:
+            if setup.result_store is not None:
+                setup.result_store.clear()
 
 
 def _sse_chunk(payload: dict[str, Any]) -> bytes:

@@ -1338,6 +1338,15 @@ class Settings(BaseSettings):
         ge=1024,
         description="Maximum size (bytes) of a tool_call result payload before truncation.",
     )
+    mcp_result_store_max_bytes: int = Field(
+        default=8388608,
+        ge=0,
+        description=(
+            "Per agent run, total bytes of cut tool results kept in memory so the "
+            "model can read the rest with read_tool_result; freed when the run "
+            "ends, never written to disk. 0 keeps nothing (the rest is dropped)."
+        ),
+    )
     agent_subagent_timeout_seconds: int = Field(
         default=600,
         ge=1,
