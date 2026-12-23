@@ -3221,6 +3221,17 @@ class ModelManager:
                     worker_info.pid,
                     expected_mb=int(vram_needed or 0) or None,
                 )
+        # Whether admission sized this load with llama.cpp's own projection
+        # (llama-fit-params) of this exact configuration. Read before the
+        # calibration task below takes the projection away.
+        projected_mb = int(
+            (self._last_projection.get(model_id) or {}).get("estimated_vram_mb") or 0
+        )
+        projection_rules = (
+            is_llama_cpp_family(state.backend_type)
+            and projected_mb > 0
+            and int(vram_needed or 0) >= projected_mb
+        )
         if model_id in self._last_projection and actual_gpu_indices:
             spawn(
                 self._calibrate_after_load(model_id, worker_info.pid, list(actual_gpu_indices)),
@@ -3230,7 +3241,18 @@ class ModelManager:
         state.current_gpu = actual_gpu_indices
         # Prefer the honest pre-load estimate over the backend's
         # weights-only report so KV cache is represented too.
-        effective_vram_mb = max(worker_info.vram_used_mb, vram_needed)
+        #
+        # llama.cpp's worker report is the planner formula, which admission
+        # only uses when there is no projection. With one, the formula must
+        # not win afterwards: its MTP draft term extrapolates 549 MB per slot
+        # beyond the 1-3 slots it was measured at, and Qwen4-35B-A3B with 4
+        # slots on an 8176 MB RX 6650 XT was recorded at 9969 MB — and locked
+        # at that, leaving the card with no free VRAM for anything else —
+        # while it held 7074 (backends#62). What the process holds, once
+        # measured below, is the floor.
+        effective_vram_mb = (
+            int(vram_needed) if projection_rules else max(worker_info.vram_used_mb, vram_needed)
+        )
         state.vram_used_mb = effective_vram_mb
         state.vram_estimate_mb = max(0, int(vram_needed or 0))
         state.ram_used_mb = (
@@ -3253,7 +3275,6 @@ class ModelManager:
         self._served_since_load[state.model_id] = 0
 
         if gpu_managed and self._gpu_manager:
-            fallback_per_gpu = effective_vram_mb // max(1, len(actual_gpu_indices))
             # An even split across GPUs is wrong whenever
             # a tensor-split worker doesn't actually land
             # evenly (the common case — layer counts and
@@ -3300,6 +3321,14 @@ class ModelManager:
             measured_everywhere = bool(actual_gpu_indices) and len(real_per_gpu_mb) == len(
                 actual_gpu_indices
             )
+            if projection_rules and measured_everywhere:
+                # Never record less than the process already holds: a
+                # projection can trail the real load by tens of MB
+                # (qwen3.8: 23422 projected, 23448 held) until its
+                # calibration offset is learned.
+                effective_vram_mb = max(effective_vram_mb, sum(real_per_gpu_mb.values()))
+                state.vram_used_mb = effective_vram_mb
+            fallback_per_gpu = effective_vram_mb // max(1, len(actual_gpu_indices))
             if measured_everywhere and observed_fingerprint is not None:
                 await observed_vram.record(
                     model_id,

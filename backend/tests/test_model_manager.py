@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import dataclasses
 import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -1808,6 +1809,122 @@ async def test_llama_cpp_shards_follow_the_projection_not_the_tensor_split() -> 
         await mm.load(model_id)
     required = admit.await_args.kwargs["required_gpu_vram_mb"]
     assert abs(required[1] - 23_154) <= 1 and abs(required[0] - 9_078) <= 1
+
+
+class _FormulaReportingBackend(_PortRequiredBackend):
+    """A llama.cpp-like backend whose worker reports the planner formula."""
+
+    def __init__(self, formula_mb: int) -> None:
+        super().__init__()
+        self.formula_mb = formula_mb
+
+    async def load(self, model_id: str, gpu_indices: list[int], **kwargs) -> WorkerInfo:
+        info = await super().load(model_id, gpu_indices, **kwargs)
+        return dataclasses.replace(info, vram_used_mb=self.formula_mb)
+
+
+async def _load_with_projection(
+    *, formula_mb: int, projected_mb: int, held_mb: int | None, total_mb: int
+):
+    from ocabra.core.model_manager import ModelState
+
+    wp = WorkerPool()
+    backend = _FormulaReportingBackend(formula_mb)
+    backend.project_memory = AsyncMock(
+        return_value={"vram_by_gpu": {0: projected_mb}, "estimated_vram_mb": projected_mb}
+    )
+    wp.register_backend("llamacpp_mks", backend)
+    gpu_manager = AsyncMock()
+    gpu_manager.get_all_states = AsyncMock(
+        return_value=[SimpleNamespace(index=0, total_vram_mb=total_mb)]
+    )
+    gpu_manager.get_process_vram_mb = MagicMock(
+        return_value={1234: held_mb} if held_mb is not None else {}
+    )
+    gpu_manager.lock_vram = AsyncMock()
+    mm = ModelManager(wp, gpu_manager=gpu_manager)
+    model_id = "llamacpp_mks/qwen4-35b-a3b-gsq-rco-q3_k_xl::e4659ff12835"
+    with (
+        patch("ocabra.core.model_manager.publish", new=AsyncMock()),
+        patch("ocabra.core.model_manager.set_key", new=AsyncMock()),
+        patch.object(mm, "_record_model_load_stat", new=AsyncMock()),
+        patch.object(mm, "_calibrate_after_load", new=AsyncMock()),
+        patch("ocabra.core.backend_installer.llama_gpu_available", return_value=True),
+        patch.object(model_manager_module.settings, "llama_cpp_gpu_layers", 99),
+        patch.object(mm, "_admit_gpu_load", new=AsyncMock(return_value=[0])) as admit,
+    ):
+        mm._states[model_id] = ModelState(
+            model_id=model_id,
+            display_name="Qwen4-35B-A3B GSQ-RCO Q3_K_XL",
+            backend_type="llamacpp_mks",
+            load_policy=LoadPolicy.ON_DEMAND,
+            extra_config={
+                "llama_cpp": {
+                    "ctx_size": 40_960,
+                    "parallel_slots": 4,
+                    "cache_type_k": "q8_0",
+                    "cache_type_v": "q8_0",
+                    "n_cpu_moe": 41,
+                    "moe_cache_mib": 2816,
+                    "ubatch_size": 2048,
+                    "speculative": {"spec_type": "draft-mtp", "draft_n": 2},
+                },
+                "_runtime": {"gpu_indices": [0]},
+            },
+        )
+        mm._load_locks[model_id] = asyncio.Lock()
+        state = await mm.load(model_id)
+    return state, gpu_manager, admit, model_id
+
+
+# Tester AMD battery, 2026-12-22, «llama-auto-mtp2»: RX 6650 XT (8176 MB),
+# Vulkan, 40960 tokens × 4 slots, q8 KV, n_cpu_moe 41, moe_cache 2816, MTP
+# draft_n 2. The planner formula gave 9969 MB (2196 of them the MTP draft
+# extrapolated at 549 MB/slot); the worker held 7074 MB of VRAM (+644 GTT).
+# Admission let it in on 7649 MB available, so its projection was ≤ 7649.
+_AMD_CARD_MB = 8176
+_AMD_FORMULA_MB = 9969
+_AMD_HELD_MB = 7074
+_AMD_ADMISSION_CEILING_MB = 7649
+
+
+@pytest.mark.asyncio
+async def test_llama_cpp_mtp_load_records_the_projection_not_the_formula() -> None:
+    """backends#62: the larger of formula and projection was recorded and
+    locked, 1.8 GB more than the card has, so the GPU looked full."""
+    state, gpu_manager, admit, model_id = await _load_with_projection(
+        formula_mb=_AMD_FORMULA_MB,
+        projected_mb=_AMD_ADMISSION_CEILING_MB,
+        held_mb=None,  # no per-process reading
+        total_mb=_AMD_CARD_MB,
+    )
+    assert admit.await_args.kwargs["vram_needed"] == _AMD_ADMISSION_CEILING_MB
+    assert state.vram_used_mb == _AMD_ADMISSION_CEILING_MB
+    assert state.vram_used_mb <= _AMD_CARD_MB
+    # Within +575 MB (+8.1 %) of what the worker held, at worst.
+    assert state.vram_used_mb - _AMD_HELD_MB <= 0.09 * _AMD_HELD_MB
+    gpu_manager.lock_vram.assert_any_await(0, _AMD_ADMISSION_CEILING_MB, model_id)
+
+
+@pytest.mark.asyncio
+async def test_llama_cpp_projected_load_never_records_less_than_held() -> None:
+    """qwen3.8:27b on a 3090: 23422 projected, 23448 held. The projection
+    rules, but what the process already holds is the floor."""
+    state, gpu_manager, _admit, model_id = await _load_with_projection(
+        formula_mb=24_300, projected_mb=23_422, held_mb=23_448, total_mb=24_576
+    )
+    assert state.vram_used_mb == 23_448
+    gpu_manager.lock_vram.assert_any_await(0, 23_448, model_id)
+
+
+@pytest.mark.asyncio
+async def test_llama_cpp_load_without_projection_keeps_the_formula() -> None:
+    """Without llama-fit-params the formula stays the (conservative) figure."""
+    state, gpu_manager, admit, model_id = await _load_with_projection(
+        formula_mb=_AMD_FORMULA_MB, projected_mb=0, held_mb=None, total_mb=24_576
+    )
+    assert state.vram_used_mb == _AMD_FORMULA_MB
+    gpu_manager.lock_vram.assert_any_await(0, _AMD_FORMULA_MB, model_id)
 
 
 @pytest.mark.asyncio

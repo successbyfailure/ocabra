@@ -715,3 +715,42 @@ def test_arch_from_gguf_handles_per_layer_head_count_array(tmp_path):
     assert arch.n_kv_heads == 8
     # Only the one global-attention layer grows with context.
     assert arch.kv_elements_per_token_override == 1 * 8 * 256
+
+
+# Qwen4-35B-A3B GSQ-RCO Q3_K_XL, as its GGUF header reads (first shard,
+# 18,772,705,568 bytes): 41 blocks, 2 KV heads × 256, 11264 KV elements per
+# token, 62.8125 MB of recurrent state per slot, experts per layer below.
+_QWEN4_GSQ_EXPERT_MB = (
+    278.0, 278.0, 304.0, 364.0, 330.0, 278.0, 356.0, 356.0, 356.0, 330.0,
+    356.0, 330.0, 330.0, 356.0, 356.0, 356.0, 364.0, 356.0, 356.0, 408.0,
+    356.0, 408.0, 356.0, 356.0, 356.0, 408.0, 356.0, 408.0, 356.0, 356.0,
+    356.0, 364.0, 408.0, 382.0, 330.0, 330.0, 356.0, 330.0, 330.0, 408.0,
+    432.0,
+)  # fmt: skip
+
+
+def test_formula_for_the_tester_mtp_load_is_conservative() -> None:
+    """backends#62, «llama-auto-mtp2» on the tester's RX 6650 XT: 40960
+    tokens × 4 slots, q8 KV, n_cpu_moe 41, moe_cache 2816, MTP draft_n 2.
+
+    The formula is what oCabra recorded (9969 MB): 3363 weights + 440 KV +
+    753.75 recurrent state + 400 overhead + 2196.54 draft (549.135 × 4 slots,
+    outside the measured table) = 7153, + 2816 moe cache. The worker held
+    7074 MB of VRAM and 644 of GTT. Without a projection the formula stays
+    the figure, so it must stay above that; with one, the projection rules
+    (test_model_manager)."""
+    arch = vp.ModelArch(
+        41, 2, 256, 256, 2048, 1_048_576, 2.0, 11264, 62.8125, 0.0,
+        expert_mb_by_layer=_QWEN4_GSQ_EXPERT_MB,
+    )  # fmt: skip
+    total = vp.plan_llama_cpp_vram_mb(
+        arch,
+        18_772_705_568 / 1048576,
+        40_960,
+        kv_dtype_bytes=vp.kv_dtype_bytes_for_cache_type("q8_0"),
+        parallel_slots=4,
+        rs_rollback_snapshots=2,
+        n_cpu_moe=41,
+    )
+    assert total + 2816 == 9969
+    assert total + 2816 >= 7074 + 644
