@@ -81,6 +81,10 @@ class GgufHeader:
     lookup_mb: float = 0.0
     #: MiB of those tables llama.cpp keeps mapped even when pinning (``_LAZY_TENSOR``).
     lazy_mb: float = 0.0
+    #: MiB of ``per_layer_token_embd`` (per-layer-embedding models: gemma4
+    #: E2B/E4B, gemma3n). llama.cpp keeps it with the input layer, on the CPU,
+    #: so it is part of the file size but never of the VRAM.
+    per_layer_embd_mb: float = 0.0
 
 
 def _gguf_read(f, fmt: str):
@@ -127,6 +131,7 @@ def _parse(path: str) -> GgufHeader:
     experts: dict[int, float] = {}
     lookup_mb = 0.0
     lazy_mb = 0.0
+    per_layer_embd_mb = 0.0
     with open(path, "rb") as f:
         if f.read(4) != _GGUF_MAGIC:
             raise ValueError("not a GGUF file")
@@ -168,15 +173,25 @@ def _parse(path: str) -> GgufHeader:
                 size_mb = max(0, end - offset) / (1024 * 1024)
                 if _LOOKUP_TENSOR.match(name):
                     lookup_mb += size_mb
-                    if _LAZY_TENSOR.match(name) and size_mb > _LAZY_MIN_MB:
-                        lazy_mb += size_mb
+                    if _LAZY_TENSOR.match(name):
+                        per_layer_embd_mb += size_mb
+                        if size_mb > _LAZY_MIN_MB:
+                            lazy_mb += size_mb
                     continue
                 match = _EXPERT_TENSOR.match(name)
                 if not match:
                     continue
                 layer = int(match.group(1))
                 experts[layer] = experts.get(layer, 0.0) + size_mb
-    return GgufHeader(metadata, array_lengths, tuple(tensor_names), experts, lookup_mb, lazy_mb)
+    return GgufHeader(
+        metadata,
+        array_lengths,
+        tuple(tensor_names),
+        experts,
+        lookup_mb,
+        lazy_mb,
+        per_layer_embd_mb,
+    )
 
 
 @functools.lru_cache(maxsize=256)

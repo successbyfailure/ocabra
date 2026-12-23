@@ -1220,9 +1220,17 @@ async def apply_setup(registry: Any, profile: Any, plan: SetupPlan) -> list[str]
             if attempt:
                 raise
             logger.info("auto_setup_apply_retry", profile_id=profile.profile_id)
-    probes = {r.key: r.probe for r in plan.rungs if r.probe}
+    probes = {r.key: dict(r.probe) for r in plan.rungs if r.probe}
     if probes:
+        from ocabra.core.measured_context import preset_measurement_config
+
         fresh = await registry.get(profile.profile_id)
+        # The projected context holds for the preset as just created: record
+        # its configuration so a load trusts it only while that still holds.
+        for preset in getattr(fresh, "runtime_presets", None) or []:
+            probe = probes.get(preset.preset_key)
+            if probe is not None:
+                probe["config"] = preset_measurement_config(preset, probe.get("gpu_indices"))
         policy = dict(getattr(fresh, "runtime_policy", None) or {})
         existing = dict(policy.get("context_probe") or {})
         existing.update(probes)

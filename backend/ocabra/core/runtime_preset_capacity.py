@@ -309,6 +309,7 @@ def _gpu_arch(arch: Any, offload: _Offload | None) -> Any:
         arch,
         kv_elements_per_token_override=scaled,
         rs_cache_mb_per_slot=arch.rs_cache_mb_per_slot * offload.gpu_fraction,
+        cpu_only_weights_mb=arch.cpu_only_weights_mb * offload.gpu_fraction,
     )
 
 
@@ -352,7 +353,7 @@ def _footprint(
     gpu_arch = _gpu_arch(arch, offload)
     gpu_weights = offload.gpu_weights_mb if offload is not None else weights_mb
     parts = {
-        "weights": gpu_weights,
+        "weights": vp.gpu_weights_mb(gpu_arch, gpu_weights),
         "kv": vp.kv_vram_mb(gpu_arch, tokens, kv_bytes),
         "rs_cache": vp.rs_cache_vram_mb(gpu_arch, slots=slots),
         "fixed": vp.fixed_overhead_vram_mb(arch),

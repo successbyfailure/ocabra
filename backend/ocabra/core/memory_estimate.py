@@ -625,6 +625,7 @@ def _estimate_llama_cpp_memory(
             else 0,
             arch.rs_cache_mb_per_slot * frac,
             arch.fixed_load_overhead_mb * frac,
+            cpu_only_weights_mb=arch.cpu_only_weights_mb * frac,
         )
     )
     draft_overhead_mb = (
@@ -636,6 +637,10 @@ def _estimate_llama_cpp_memory(
     fixed_mb = vp.fixed_overhead_vram_mb(kv_arch)
     kv_mb = vp.kv_vram_mb(kv_arch, max(1, ctx_size), kv_dtype_bytes)
     overhead_mb = vp.DEFAULT_OVERHEAD_MB + draft_overhead_mb
+    # The file minus what llama.cpp never offloads (gemma4 E4B's per-layer
+    # embeddings); max_context_tokens() below takes the same part off itself.
+    file_weights_mb = weights_mb
+    weights_mb = vp.gpu_weights_mb(kv_arch, file_weights_mb)
     total_mb = int(weights_mb + kv_mb + rs_mb + fixed_mb + overhead_mb)
 
     estimated_max_context_length = None
@@ -643,7 +648,7 @@ def _estimate_llama_cpp_memory(
         estimated_max_context_length = (
             vp.max_context_tokens(
                 total_vram_mb,
-                weights_mb,
+                file_weights_mb,
                 kv_arch,
                 slots=parallel_slots,
                 kv_dtype_bytes=kv_dtype_bytes,

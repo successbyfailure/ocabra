@@ -2997,7 +2997,7 @@ class ModelManager:
                     )
                     gpu_total = tgt.total_vram_mb if tgt else 0
                 if gpu_total:
-                    plan = await resolve_use_case(state, gpu_total)
+                    plan = await resolve_use_case(state, gpu_total, gpu_indices=gpu_indices)
                     if plan and plan.get("applied"):
                         effective_extra = apply_use_case_flags(
                             state.extra_config,
@@ -3009,6 +3009,7 @@ class ModelManager:
                             model_id=model_id,
                             effective_context=plan.get("effective_context"),
                             slots=plan.get("slots"),
+                            measured_context=plan.get("measured_context"),
                             warnings=plan.get("warnings"),
                         )
         except Exception as exc:  # noqa: BLE001

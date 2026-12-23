@@ -1642,7 +1642,7 @@ async def test_use_case_resolution_sums_capacity_across_forced_multi_gpu():
 
     captured_gpu_total = {}
 
-    async def _fake_resolve_use_case(state, gpu_total_mb):
+    async def _fake_resolve_use_case(state, gpu_total_mb, gpu_indices=None):
         captured_gpu_total["value"] = gpu_total_mb
         return {"applied": True, "effective_context": 131_072, "slots": 1}
 

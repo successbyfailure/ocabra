@@ -11,6 +11,7 @@ import copy
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -172,10 +173,18 @@ def _use_case_config(state) -> dict | None:
     return uc if isinstance(uc, dict) else None
 
 
-async def resolve_use_case(state, gpu_total_mb: float) -> dict | None:
+async def resolve_use_case(
+    state, gpu_total_mb: float, gpu_indices: list[int] | None = None
+) -> dict | None:
     """Resolve the ``use_case`` block (target context + slots + kv_dtype) against
     the model's capacity on ``gpu_total_mb``. Returns the plan (effective context,
     warnings, computed backend flags) or None when there's no use_case to apply.
+
+    ``use_case.measured_context`` (set by the runtime coordinator only when the
+    preset's probe or llama-fit projection was taken with its current GPUs,
+    slots, KV type and placement, see ``core/measured_context.py``) is a floor
+    the formula may not cut below, as long as the load lands on the same GPUs
+    (``gpu_indices`` equal to ``use_case.measured_gpu_indices``).
     """
     uc = _use_case_config(state)
     if uc is None:
@@ -221,12 +230,42 @@ async def resolve_use_case(state, gpu_total_mb: float) -> dict | None:
             except (TypeError, ValueError):
                 pass
         plan["effective_context"] = aggregate_effective
+    _keep_measured_context(plan, uc, requested_context, gpu_indices)
     plan["applied"] = True
     plan["kv_dtype"] = kv_label
     plan["vllm_kv_cache_dtype"] = vllm_kv
     plan["llama_cache_type"] = llama_ct
     plan["context_is_pool"] = context_is_pool
     return plan
+
+
+def _keep_measured_context(
+    plan: dict, uc: dict, requested_context: Any, gpu_indices: list[int] | None
+) -> None:
+    """Do not let the formula cut a context measured for this very load.
+
+    gemma4 E4B, probed at 131072 on a 6 GB 3060, was planned at 15572 on every
+    load and a 19k-token request got a 400 (backends#58, 2026-12-22).
+    """
+    try:
+        measured = int(uc.get("measured_context") or 0)
+        requested = int(requested_context)
+    except (TypeError, ValueError):
+        return
+    measured_gpus = uc.get("measured_gpu_indices")
+    if measured <= 0 or not gpu_indices or not isinstance(measured_gpus, list):
+        return
+    try:
+        same_gpus = sorted({int(g) for g in gpu_indices}) == sorted({int(g) for g in measured_gpus})
+    except (TypeError, ValueError):
+        return
+    target = min(requested, measured)
+    if not same_gpus or int(plan.get("effective_context") or 0) >= target:
+        return
+    plan["effective_context"] = target
+    plan["max_context"] = max(int(plan.get("max_context") or 0), measured)
+    plan["warnings"] = [w for w in plan.get("warnings") or [] if "no cabe" not in w]
+    plan["measured_context"] = measured
 
 
 def apply_use_case_flags(extra_config: dict, backend_type: str, plan: dict) -> dict:

@@ -84,6 +84,12 @@ class ModelArch:
     # guessed. Empty when unknown (non-GGUF source, dense model, unreadable
     # table): callers fall back to ``MOE_EXPERT_WEIGHT_SHARE``.
     expert_mb_by_layer: tuple[float, ...] = ()
+    # MiB of the file that llama.cpp never puts on the GPU whatever the
+    # offload: the per-layer embedding table (``per_layer_token_embd``) of
+    # gemma4 E2B/E4B lives with the input layer, on the CPU. Callers pass the
+    # whole file as ``weights_mb``; the planner takes this off (see
+    # :func:`gpu_weights_mb`). 1512 of E4B UD-Q4_K_XL's 4020 MiB.
+    cpu_only_weights_mb: float = 0.0
 
     def kv_bytes_per_token(self, kv_dtype_bytes: float = 2.0) -> int:
         """KV cache bytes for one token across all layers (K and V)."""
@@ -92,6 +98,11 @@ class ModelArch:
         return int(
             self.layers * self.n_kv_heads * (self.key_length + self.value_length) * kv_dtype_bytes
         )
+
+
+def gpu_weights_mb(arch: ModelArch, weights_mb: float) -> float:
+    """The part of ``weights_mb`` (usually the file size) that lands on the GPU."""
+    return max(0.0, float(weights_mb) - max(0.0, arch.cpu_only_weights_mb))
 
 
 def kv_vram_mb(arch: ModelArch, context_tokens: int, kv_dtype_bytes: float = 2.0) -> float:
@@ -234,7 +245,11 @@ def estimate_total_vram_mb(
     rs_mb = rs_cache_vram_mb(arch, slots=slots, rollback_snapshots=rs_rollback_snapshots)
     fixed_mb = fixed_overhead_vram_mb(arch)
     return int(
-        weights_mb + kv_vram_mb(arch, kv_tokens, kv_dtype_bytes) + rs_mb + fixed_mb + overhead_mb
+        gpu_weights_mb(arch, weights_mb)
+        + kv_vram_mb(arch, kv_tokens, kv_dtype_bytes)
+        + rs_mb
+        + fixed_mb
+        + overhead_mb
     )
 
 
@@ -271,7 +286,7 @@ def max_context_tokens(
     """
     rs_mb = rs_cache_vram_mb(arch, slots=slots, rollback_snapshots=rs_rollback_snapshots)
     fixed_mb = fixed_overhead_vram_mb(arch)
-    budget_mb = free_mb - weights_mb - overhead_mb - rs_mb - fixed_mb
+    budget_mb = free_mb - gpu_weights_mb(arch, weights_mb) - overhead_mb - rs_mb - fixed_mb
     if budget_mb <= 0:
         return 0
     budget_mb *= max(0.0, min(1.0, safety_factor))
@@ -542,9 +557,17 @@ def _arch_from_gguf_cached(path: str, _mtime_ns: int, _size: int) -> ModelArch |
             per_layer_n_kv = (
                 n_kv_values if n_kv_values and len(n_kv_values) == layers else [n_kv] * layers
             )
+            # KV shared across layers (gemma4 E2B/E4B, gemma3n:
+            # ``attention.shared_kv_layers``): the last N layers reuse the KV
+            # of earlier ones and llama.cpp allocates no cache for them
+            # (``n_layer_kv_from_start``). E4B: 42 layers, 18 shared, so only
+            # 4 of its 7 global layers hold context-sized KV. 0 elsewhere.
+            kv_layers = layers - min(max(0, int(g("attention.shared_kv_layers") or 0)), layers)
             kv_elements_override = sum(
                 heads * (key_len + val_len)
-                for heads, sliding in zip(per_layer_n_kv, sliding_pattern, strict=True)
+                for heads, sliding in zip(
+                    per_layer_n_kv[:kv_layers], sliding_pattern[:kv_layers], strict=True
+                )
                 if not sliding
             )
         elif n_kv_values and len(n_kv_values) == layers and 0 in n_kv_values:
@@ -590,7 +613,32 @@ def _arch_from_gguf_cached(path: str, _mtime_ns: int, _size: int) -> ModelArch |
                 )
 
         fixed_load_overhead_mb = 0.0
-        if arch == "gemma4":
+        cpu_only_weights_mb = 0.0
+        if arch == "gemma4" and _is_gemma4_small(g):
+            # E2B/E4B ("effective" sizes): per-layer embeddings and KV shared
+            # across layers, neither of which the 26B calibration below has.
+            # Its two constants made E4B UD-Q4_K_XL (4020 MiB file, q8_0 KV)
+            # fit only 15572 tokens on a 6 GB RTX 3060 whose probe measured
+            # 131072 at 4460 MiB (backends#58, 2026-12-22):
+            #   (6144 - 4020 - 400 - 1266) * 0.9 / (27732 B/token) = 15572.
+            # The 1266 MiB is mostly the 26B's projector, and the whole file
+            # was counted as VRAM although its 1512 MiB per-layer table stays
+            # on the CPU. Here:
+            # * the context residual (compute buffers growing with the
+            #   sequence) scales with the query heads, 8 vs the 26B's 16:
+            #   8192 KV + 6698 = 14.5 MiB per 1k tokens at q8_0, measured 13.5;
+            # * the fixed part is only the bounded sliding-window cache of the
+            #   layers that own KV (~40 MiB for E4B), computed from metadata;
+            # * the per-layer table is taken off the weights.
+            # Total at 131072/q8_0: 2508 + 1861 + 40 + 400 = 4809 MiB
+            # estimated, 4460 MiB measured.
+            n_heads_q = max(1, n_heads or 0)
+            kv_elements_override += round(
+                _GEMMA4_26B_CTX_RESIDUAL_ELEMENTS * n_heads_q / _GEMMA4_26B_HEADS
+            )
+            fixed_load_overhead_mb = _gemma4_swa_cache_mb(g, layers, n_kv_values, n_kv)
+            cpu_only_weights_mb = header.per_layer_embd_mb
+        elif arch == "gemma4":
             # The sliding_pattern branch above now correctly derives the
             # pure-KV linear term from gemma4's real per-layer metadata (5
             # global-attention layers out of 30, n_kv=2, 512+512 dims ->
@@ -620,8 +668,8 @@ def _arch_from_gguf_cached(path: str, _mtime_ns: int, _size: int) -> ModelArch |
             # both real measurements to within ~1 MiB. The two added
             # constants are NOT derived from source — re-measure if this
             # model's real VRAM footprint changes.
-            kv_elements_override += 13396
-            fixed_load_overhead_mb = 1266.0
+            kv_elements_override += _GEMMA4_26B_CTX_RESIDUAL_ELEMENTS
+            fixed_load_overhead_mb = _GEMMA4_26B_FIXED_MB
 
         return ModelArch(
             layers,
@@ -635,9 +683,45 @@ def _arch_from_gguf_cached(path: str, _mtime_ns: int, _size: int) -> ModelArch |
             rs_cache_mb_per_slot,
             fixed_load_overhead_mb,
             tuple(experts.get(i, 0.0) for i in range(layers)) if experts else (),
+            cpu_only_weights_mb,
         )
     except (TypeError, ValueError):
         return None
+
+
+#: gemma4:26b calibration (see the gemma4 branch of ``_arch_from_gguf_cached``).
+_GEMMA4_26B_CTX_RESIDUAL_ELEMENTS = 13396
+_GEMMA4_26B_FIXED_MB = 1266.0
+_GEMMA4_26B_HEADS = 16
+#: Tokens a sliding-window layer's cache holds beyond the window (one ubatch).
+_SWA_UBATCH_TOKENS = 512
+
+
+def _is_gemma4_small(g) -> bool:
+    """gemma4 E2B/E4B: per-layer embeddings or KV shared across layers."""
+    return (
+        int(g("attention.shared_kv_layers") or 0) > 0
+        or int(g("embedding_length_per_layer_input") or 0) > 0
+    )
+
+
+def _gemma4_swa_cache_mb(g, layers: int, n_kv_values: list[int] | None, n_kv: int) -> float:
+    """MiB (f16, the worst case) of the sliding-window cache of the layers that
+    own KV: it holds ``sliding_window`` + one ubatch tokens whatever the context."""
+    pattern = g("attention.sliding_window_pattern")
+    window = int(g("attention.sliding_window") or 0)
+    if not isinstance(pattern, list) or len(pattern) != layers or window <= 0:
+        return 0.0
+    k_len = int(g("attention.key_length_swa") or g("attention.key_length") or 0)
+    v_len = int(g("attention.value_length_swa") or g("attention.value_length") or k_len)
+    heads = n_kv_values if n_kv_values and len(n_kv_values) == layers else [n_kv] * layers
+    kv_layers = layers - min(max(0, int(g("attention.shared_kv_layers") or 0)), layers)
+    elements = sum(
+        h * (k_len + v_len)
+        for h, sliding in zip(heads[:kv_layers], pattern[:kv_layers], strict=True)
+        if sliding
+    )
+    return elements * (window + _SWA_UBATCH_TOKENS) * 2.0 / _MB
 
 
 # ---------------------------------------------------------------------------
@@ -775,6 +859,7 @@ def plan_llama_cpp_vram_mb(
             else 0,
             arch.rs_cache_mb_per_slot * frac,
             arch.fixed_load_overhead_mb * frac,
+            cpu_only_weights_mb=arch.cpu_only_weights_mb * frac,
         )
     )
     # rs_rollback_snapshots > 0 is the same signal rs_cache_vram_mb() uses for

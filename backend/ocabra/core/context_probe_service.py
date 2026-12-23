@@ -59,6 +59,10 @@ class ProbeJob:
     gpu_indices: list[int] = field(default_factory=list)
     context_is_pool: bool = True
     parallelism: int = 1
+    # What the measurement depends on (``measured_context.measurement_config``),
+    # taken from the preset when the probe starts: stored with the result so a
+    # load only trusts it while the preset still has this configuration.
+    config: dict | None = None
     steps: list[dict] = field(default_factory=list)
     evicted: list[str] = field(default_factory=list)
     result: dict | None = None
@@ -267,6 +271,10 @@ class ContextProbeService:
         runtime.pop("default_load_overrides", None)
         job.context_is_pool = pool
         job.parallelism = parallel
+        from ocabra.core.measured_context import preset_measurement_config
+
+        preset = next(p for p in profile.runtime_presets if p.preset_key == job.preset_key)
+        job.config = preset_measurement_config(preset, gpus)
         return profile, overrides, gpus, start
 
     # -- target context, fastest split --------------------------------------

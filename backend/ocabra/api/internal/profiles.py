@@ -509,6 +509,10 @@ async def apply_context_probe(
         "vision": result.get("vision"),
         "measured_at": result.get("measured_at"),
     }
+    if job.config:
+        # The load trusts this context only while the preset keeps the
+        # configuration it was measured with (core/measured_context.py).
+        probes[preset_key]["config"] = job.config
     policy.update(
         validated_context_tokens=validated_ctx,
         validated_vram_mb=validated_vram,

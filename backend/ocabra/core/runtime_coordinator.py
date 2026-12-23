@@ -11,6 +11,7 @@ from typing import Any
 import structlog
 
 from ocabra.config import settings
+from ocabra.core.measured_context import trusted_measured_context
 from ocabra.core.model_manager_helpers import compute_worker_key, resolve_llama_cpp_option
 from ocabra.core.model_ref import is_llama_cpp_family
 from ocabra.core.output_limits import resolve_max_output_tokens
@@ -1117,6 +1118,15 @@ async def plan_profile_runtime(
         }
         if unified_pool:
             candidate_overrides["use_case"]["context_is_pool"] = True
+        # A context the probe measured (or llama-fit projected) for exactly
+        # this configuration: the load-time formula must not cut below it
+        # (vram_capacity.resolve_use_case, backends#58).
+        measured_context = trusted_measured_context(policy, candidate_preset, candidate.gpu_indices)
+        if measured_context is not None and measured_context >= candidate.effective_context:
+            candidate_overrides["use_case"]["measured_context"] = measured_context
+            candidate_overrides["use_case"]["measured_gpu_indices"] = sorted(
+                {int(g) for g in candidate.gpu_indices}
+            )
         candidate_overrides["_runtime"] = {
             "profile_id": profile.profile_id,
             "base_model_id": profile.base_model_id,
