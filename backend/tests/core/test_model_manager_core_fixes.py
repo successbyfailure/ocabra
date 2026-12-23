@@ -342,8 +342,9 @@ async def test_model_lock_timeout_is_retryable(monkeypatch):
 
 def test_late_bound_collaborators_are_declared():
     mm = ModelManager(WorkerPool())
+    # Viven en ManagerWiring (deuda-codigo#2 paso 0); ``mm._x`` es su alias.
     for name in ("_session_registry", "_duration_estimator", "_batch_priority"):
-        assert name in vars(mm), name
+        assert name.removeprefix("_") in vars(mm._wiring), name
         assert getattr(mm, name) is None
 
 

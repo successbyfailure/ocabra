@@ -6,11 +6,10 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from enum import Enum
 from threading import Lock
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import urlparse
 
 import psutil
@@ -54,7 +53,15 @@ from ocabra.core.model_ref import (
     build_model_ref,
     is_llama_cpp_family,
     normalize_model_ref,
-    parse_model_ref,
+)
+from ocabra.core.model_state import (  # noqa: F401 - ModelStatus & co. se reexportan
+    ActiveRequest,
+    LoadPolicy,
+    ManagerHooks,
+    ManagerWiring,
+    ModelState,
+    ModelStatus,
+    _request_attribution,
 )
 from ocabra.core.vram_arbiter import (
     LoadGateTimeoutError,
@@ -134,222 +141,6 @@ def _deep_merge_dicts(base: dict, patch: dict) -> dict:
 ENCODER_REQUEST_KINDS = frozenset(
     {"embedding", "ollama_embedding", "rerank", "pooling", "score", "classify"}
 )
-
-
-def _request_attribution(user) -> dict:
-    """user_id/username/api_key_name of a ``UserContext`` for in-flight rows."""
-    if user is None or getattr(user, "is_anonymous", False):
-        return {}
-    return {
-        "user_id": getattr(user, "user_id", None),
-        "username": getattr(user, "username", None),
-        "api_key_name": getattr(user, "api_key_name", None),
-    }
-
-
-class ModelStatus(str, Enum):
-    CONFIGURED = "configured"
-    LOADING = "loading"
-    LOADED = "loaded"
-    UNLOADING = "unloading"
-    UNLOADED = "unloaded"
-    ERROR = "error"
-
-
-class LoadPolicy(str, Enum):
-    PIN = "pin"
-    WARM = "warm"
-    ON_DEMAND = "on_demand"
-
-
-@dataclass
-class ModelState:
-    # Canonical identifier: backend/model
-    model_id: str
-    display_name: str
-    backend_type: str
-    # Backend-native identifier (without backend prefix)
-    backend_model_id: str = ""
-    # Logical model this deployment belongs to (``models.model_key``) and the
-    # artifact it serves (see ocabra.core.artifacts). None for in-memory
-    # states with no row (Ollama tags discovered but not registered).
-    model_key: str | None = None
-    artifact: dict | None = None
-    status: ModelStatus = ModelStatus.CONFIGURED
-    load_policy: LoadPolicy = LoadPolicy.ON_DEMAND
-    # Only meaningful for LoadPolicy.PIN — see ocabra.db.model_config.ModelConfig
-    # for the full soft-pin/hard-pin definition.
-    pin_permanent: bool = False
-    preferred_gpu: int | None = None
-    current_gpu: list[int] = field(default_factory=list)
-    vram_used_mb: int = 0
-    # Host RAM (RSS of the worker process), measured once right after a
-    # CPU-only load (current_gpu == []) the same way vram_used_mb is: a
-    # static snapshot, not continuously polled. Backends that run on GPU
-    # leave this at 0 — vram_used_mb is the number that matters for them.
-    ram_used_mb: int = 0
-    # VRAM the scheduler actually reserved for this load, kept separate from
-    # ``vram_used_mb`` (which is max(measured, reserved), so the reservation
-    # is otherwise invisible). Exposed so the UI can show real-vs-reserved:
-    # when the measured figure exceeds the reservation the model is running on
-    # borrowed margin, which is what produced the gemma4 CUDA OOMs.
-    vram_estimate_mb: int = 0
-    capabilities: BackendCapabilities = field(default_factory=BackendCapabilities)
-    last_request_at: datetime | None = None
-    loaded_at: datetime | None = None
-    worker_info: WorkerInfo | None = None
-    error_message: str | None = None
-    extra_config: dict = field(default_factory=dict)
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
-    # Set by ModelManager.ensure_vram_free (services evicting on their own
-    # behalf, e.g. Hunyuan/TRELLIS.2) to hold off the pressure-eviction
-    # reload watcher (PIN only, see _watch_and_reload) — otherwise a PIN
-    # model evicted for a multi-minute service generation just reloads
-    # itself 30s later and re-fills the GPU.
-    reload_suppressed_until: datetime | None = None
-    # Administrative/runtime projection fields. Canonical model entries use
-    # these to describe the real derived ``::<hash>`` worker without leaking
-    # that implementation detail into model identity.
-    runtime_phase: str | None = None
-    runtime_worker_id: str | None = None
-    runtime_slots: int = 1
-    can_cancel_load: bool = False
-    can_downsize: bool = False
-    # Context changed in place (llama.cpp fork, resize_context). ``None`` when
-    # the worker runs the context it was loaded with. Holds what llama-server
-    # reports now (n_ctx, n_ctx_slot, n_parallel, n_ubatch, n_batch) and the
-    # loaded values under "nominal". Kept out of extra_config on purpose: that
-    # one can be written back to the database, and a live change is temporary.
-    live_context: dict | None = None
-
-    def __post_init__(self) -> None:
-        if self.backend_model_id:
-            return
-        try:
-            _, backend_model_id = parse_model_ref(self.model_id)
-            self.backend_model_id = backend_model_id
-        except ValueError:
-            # Tests and in-memory fixtures may still build non-canonical ids.
-            self.backend_model_id = self.model_id
-
-    def to_dict(self) -> dict:
-        registry_meta = (
-            self.extra_config.get("registry_metadata")
-            if isinstance(self.extra_config, dict)
-            else None
-        )
-        if not isinstance(registry_meta, dict):
-            registry_meta = None
-        return {
-            "model_id": self.model_id,
-            "backend_model_id": self.backend_model_id,
-            "display_name": self.display_name,
-            "backend_type": self.backend_type,
-            "status": self.status.value,
-            "load_policy": self.load_policy.value,
-            "pin_permanent": self.pin_permanent,
-            "preferred_gpu": self.preferred_gpu,
-            "current_gpu": self.current_gpu,
-            "vram_used_mb": self.vram_used_mb,
-            "vram_estimate_mb": self.vram_estimate_mb,
-            "ram_used_mb": self.ram_used_mb,
-            "capabilities": self.capabilities.to_dict(),
-            "last_request_at": (self.last_request_at.isoformat() if self.last_request_at else None),
-            "loaded_at": self.loaded_at.isoformat() if self.loaded_at else None,
-            "error_message": self.error_message,
-            "extra_config": self.extra_config,
-            "created_at": self.created_at.isoformat() if self.created_at else None,
-            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
-            # Registry-side dates (release / upstream last-modified). Populated
-            # by ``registry.metadata.fetch_registry_metadata`` and stored under
-            # ``extra_config["registry_metadata"]``. Surfaced top-level so the
-            # UI doesn't have to dig into extra_config.
-            "release_date": (registry_meta or {}).get("release_date"),
-            "last_updated": (registry_meta or {}).get("last_updated"),
-            "metadata_fetched_at": (registry_meta or {}).get("fetched_at"),
-            "runtime_phase": self.runtime_phase or self.status.value,
-            "runtime_worker_id": self.runtime_worker_id,
-            "runtime_slots": max(1, int(self.runtime_slots or 1)),
-            "can_cancel_load": self.can_cancel_load,
-            "can_downsize": self.can_downsize,
-            "live_context": self.live_context,
-        }
-
-
-@dataclass
-class ActiveRequest:
-    request_id: str
-    model_id: str
-    started_at: float  # time.time()
-    source: str = "api"
-    # Optional attribution. Populated by the stats middleware when it knows
-    # the caller; left None for in-process callers (chat_glue, realtime
-    # session, periodic self-tests) that don't carry a UserContext.
-    user_id: str | None = None
-    username: str | None = None
-    api_key_name: str | None = None
-    # Human-friendly identifier the UI shows above the raw worker key
-    # (e.g. "qwen3.8:27b" instead of "ollama/qwen3.8:27b::2bcc9dfe6014").
-    profile_id: str | None = None
-    # asyncio.Task of the request handler, captured when begin_request runs
-    # inside the request's own task context. Used by cancel_request to
-    # abort an in-flight call: cancelling the task propagates
-    # ``CancelledError`` through the ``async with httpx.AsyncClient`` scope
-    # that forwards to the backend, which closes the upstream connection
-    # and lets Ollama/vLLM abort the generation. Only set for middleware
-    # callers; in-process begin_request paths leave it None.
-    task: Any = None
-    # Live progress, for the "is this hung or still working" UI signal
-    # (2026-10-29). ``input_tokens_estimate`` is a word-count approximation
-    # from the request body (exact prompt_tokens isn't known until the
-    # backend responds) — same heuristic as ``_count_input_tokens`` in
-    # stats/collector.py, computed once at admission.
-    # ``output_tokens_estimate``/``last_activity_at`` are updated by the
-    # streaming tee in stats/collector.py (``tee_and_record``) as chunks
-    # arrive, throttled to ~2/s — NOT updated for non-streaming requests
-    # (there's nothing to tee until the single response body is complete).
-    # A ``last_activity_at`` that stops advancing while ``started_at`` keeps
-    # aging is the actual "hung" signal; the token count alone can't tell
-    # the difference between "slow" and "stuck".
-    input_tokens_estimate: int | None = None
-    output_tokens_estimate: int | None = None
-    last_activity_at: float = 0.0
-    # Dashboard en vivo (2026-11-09). ``request_kind`` lo da el middleware
-    # (chat, embeddings, transcripcion...); antes la fila en vuelo salia con
-    # ``requestKind: null`` aunque se supiera desde la admision.
-    request_kind: str | None = None
-    # Del cuerpo de la peticion. Sin streaming no hay primer token ni progreso
-    # que observar: la UI debe decir "procesando (estimado)" en vez de dejarla
-    # eternamente en prefill. ``max_output_tokens`` alimenta la estimacion.
-    streaming: bool | None = None
-    max_output_tokens: int | None = None
-    # The request's federation record (``request.state.federation_info``),
-    # shared by reference: once routing decides, the live view shows the node.
-    federation_info: dict | None = None
-    # «interactive», «background» (clave de fondo, core/background_requests.py)
-    # o «batch» (lotes y peers «me first»). Solo las interactivas hacen esperar
-    # a las de fondo.
-    request_class: str = "interactive"
-    # Primer token visible (contenido o razonamiento) del stream: separa la
-    # fase de prefill de la de generacion y es la base del t/s de generacion
-    # en vivo. ``None`` mientras no haya llegado o si no hay streaming.
-    first_token_at: float | None = None
-    # Progreso real de prefill, solo para llama.cpp (``return_progress``):
-    # tokens del prompt, cuantos venian de cache y cuantos lleva procesados,
-    # y el tiempo que lleva el servidor con ellos. Ver
-    # ``WorkerPool._strip_prompt_progress_stream``.
-    prompt_tokens_total: int | None = None
-    prompt_tokens_cached: int | None = None
-    prompt_tokens_processed: int | None = None
-    prompt_progress_ms: int | None = None
-    # Se pidio progreso al backend. Si es True y aun no ha llegado ningun
-    # evento, la peticion espera DENTRO del backend: llama.cpp manda un 0 % en
-    # cuanto un slot empieza con el prompt, y procesa los prompts de uno en
-    # uno, asi que las demas admitidas no estan en prefill aunque lo parezca
-    # (visto en produccion 2026-11-09: dos peticiones "en prefill" 100 y 200 s
-    # sin haber empezado).
-    prompt_progress_tracked: bool = False
 
 
 async def _measure_process_ram_mb(pid: int) -> int:
@@ -437,8 +228,59 @@ class _LoadPlacement:
 _VISION_ROOM_MARGIN_MB = 512
 
 
+#: Valor de un colaborador borrado con ``del mm._x`` (lo hace ``patch.object``
+#: al salir, antes de restaurar): hasta que se reasigne, no existe.
+_UNWIRED = object()
+
+
+def _wired(name: str) -> property:
+    """Alias ``mm._<name>`` de ``ManagerWiring.<name>``: leer y reasignar en la
+    fachada lee y escribe el objeto que comparten las piezas. Borrarlo se
+    comporta como borrar el atributo de instancia que era antes."""
+    attr = f"_{name}"
+
+    def _get(self: "ModelManager") -> Any:
+        value = getattr(self._wiring, name)
+        if value is _UNWIRED:
+            raise AttributeError(f"'ModelManager' object has no attribute '{attr}'")
+        return value
+
+    def _set(self: "ModelManager", value: Any) -> None:
+        setattr(self._wiring, name, value)
+
+    def _del(self: "ModelManager") -> None:
+        if getattr(self._wiring, name) is _UNWIRED:
+            raise AttributeError(attr)
+        setattr(self._wiring, name, _UNWIRED)
+
+    return property(_get, _set, _del, doc=f"Alias de ManagerWiring.{name}.")
+
+
 class ModelManager:
+    #: Métodos privados que se han ido a una pieza (deuda-codigo#2) → atributo
+    #: de la fachada donde viven ahora. Asignarlos en la fachada (``mm._x =
+    #: AsyncMock()``) ya no intercepta nada, así que ``__setattr__`` lo rechaza
+    #: en vez de dejar que el test pase sin probar nada.
+    _MOVED: ClassVar[dict[str, str]] = {}
+
+    _worker_pool = _wired("worker_pool")
+    _gpu_manager = _wired("gpu_manager")
+    _gpu_scheduler = _wired("gpu_scheduler")
+    _service_manager = _wired("service_manager")
+    _session_registry = _wired("session_registry")
+    _duration_estimator = _wired("duration_estimator")
+    _batch_priority = _wired("batch_priority")
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        piece = self._MOVED.get(name)
+        if piece is not None:
+            raise AttributeError(f"{name} vive ahora en mm.{piece}: sustitúyelo allí")
+        super().__setattr__(name, value)
+
     def __init__(self, worker_pool, gpu_manager=None, gpu_scheduler=None) -> None:
+        # Colaboradores compartidos con las piezas; los alias de arriba
+        # (``self._gpu_manager``…) leen y escriben aquí.
+        self._wiring = ManagerWiring()
         self._worker_pool = worker_pool
         # Automatic multi-GPU splits adapted to the free VRAM, per model
         # (core/split_rebalance): reused by the next loads for a while.
@@ -596,6 +438,21 @@ class ModelManager:
         # ({"gpu", "mb", "used_at", "deadline"}), written as the GPU lock
         # ``reserve:whisper:<model_id>`` until the growth shows up.
         self._whisper_reservations: dict[str, dict[str, Any]] = {}
+        # Lo que las piezas piden a la fachada, resuelto al llamarse para que
+        # sustituir ``mm.unload`` o parchear ``model_manager.publish`` en un
+        # test siga interceptando la llamada (ver ManagerHooks).
+        self._hooks = ManagerHooks(
+            unload=lambda *a, **k: self.unload(*a, **k),
+            publish_event=lambda *a, **k: self._publish_event(*a, **k),
+            persist_state=lambda *a, **k: self._persist_state(*a, **k),
+            alert=lambda *a, **k: publish_system_alert(*a, **k),
+            notify_listeners=lambda *a, **k: self._notify_event_listeners(*a, **k),
+            forget_worker_pid=lambda *a, **k: self._forget_worker_pid(*a, **k),
+            reconcile_ollama=lambda *a, **k: self._reconcile_ollama_state(*a, **k),
+            estimate_load_footprint=lambda *a, **k: self._estimate_load_footprint(*a, **k),
+            expected_load_seconds=lambda *a, **k: self.get_expected_load_seconds(*a, **k),
+            spawn=lambda *a, **k: self._create_background_task(*a, **k),
+        )
 
     @asynccontextmanager
     async def _acquire_load_gate(self, purpose: str = "load"):
