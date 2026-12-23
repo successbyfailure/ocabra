@@ -618,6 +618,7 @@ class DownloadManager:
                             model_manager=mm,
                             profile_registry=profile_registry,
                             source_backend=backend_type,
+                            app_state=self._app.state,
                         )
                     except Exception:  # noqa: BLE001 — the primary deployment is already usable
                         logger.warning(

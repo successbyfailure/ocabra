@@ -874,8 +874,29 @@ async def add_model(
     request: Request,
     _user: UserContext = Depends(require_role("model_manager")),
 ) -> dict:
-    """Register a new model configuration."""
+    """Register a new model configuration.
+
+    A llama.cpp (or bitnet) model sent with only the path of its weights gets
+    the same treatment as one downloaded or registered from disk: launch
+    defaults (GPU layers, context from the GGUF, KV q8) and, once registered,
+    the automatic setup of its context rungs for this node's GPUs. An
+    ``extra_config`` with any launch option is a configuration made by hand
+    and is stored as given. Registering an id that already exists changes
+    nothing.
+
+    Returns:
+        The model state, plus ``setup_warnings``: what the automatic setup
+        said (RAM short, no projection...), empty when it did not run.
+    """
+    from ocabra.core.registration_defaults import has_manual_launch_config, launch_defaults
+
     mm = request.app.state.model_manager
+    extra_config = body.extra_config
+    auto = not has_manual_launch_config(body.backend_type, extra_config)
+    if auto:
+        # Without them llama.cpp loads on the CPU with a 4096-token window and
+        # the automatic rungs (which only store the split) would inherit that.
+        extra_config = launch_defaults(body.backend_type, extra_config)
     try:
         state = await mm.add_model(
             model_id=body.model_id,
@@ -884,7 +905,7 @@ async def add_model(
             load_policy=body.load_policy,
             pin_permanent=body.pin_permanent,
             preferred_gpu=body.preferred_gpu,
-            extra_config=body.extra_config,
+            extra_config=extra_config,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -892,10 +913,17 @@ async def add_model(
     # Without this hook a manually registered model would remain invisible in
     # ``/v1/models`` (clients resolve by profile_id, not by canonical model_id)
     # until the next restart, when ``ensure_default_profiles`` sweeps again.
+    warnings: list[str] = []
     profile_registry = getattr(request.app.state, "profile_registry", None)
     if profile_registry is not None:
-        await profile_registry.on_model_added(state.model_id)
-    return state.to_dict()
+        created = await profile_registry.on_model_added(state.model_id)
+        # ``created``: this call made its default profile, so the model is new
+        # (an existing id returns the stored state and must not be re-planned).
+        if created and auto:
+            from ocabra.core.auto_setup import auto_configure
+
+            warnings = await auto_configure(request.app.state, state.model_id)
+    return {**state.to_dict(), "setup_warnings": warnings}
 
 
 @router.post(

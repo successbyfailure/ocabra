@@ -441,7 +441,8 @@ async def register_local_model(
             ``preferred_gpu``).
 
     Returns:
-        The new model state dict.
+        The new model state dict, plus ``setup_warnings``: what the automatic
+        setup of its rungs said (empty when all went well).
 
     Raises:
         HTTPException 400: unknown backend, invalid path, path outside
@@ -537,12 +538,15 @@ async def register_local_model(
 
     # Same hook the download flow uses: without it the model stays invisible to
     # /v1/models (clients resolve profiles, not canonical ids) until a restart.
+    warnings: list[str] = []
     profile_registry = getattr(request.app.state, "profile_registry", None)
     if profile_registry is not None:
         await profile_registry.on_model_added(state.model_id)
         # Like a download: rungs planned for this node's GPUs (RAM if needed).
+        # Its warnings (RAM short, no projection, failed) used to be dropped
+        # here, so a model left with the generic preset said nothing.
         from ocabra.core.auto_setup import auto_configure
 
-        await auto_configure(request.app.state, state.model_id)
+        warnings = await auto_configure(request.app.state, state.model_id)
     invalidate_local_scan()
-    return state.to_dict()
+    return {**state.to_dict(), "setup_warnings": warnings}

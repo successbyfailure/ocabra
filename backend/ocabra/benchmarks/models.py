@@ -127,5 +127,6 @@ async def ensure_deployment(app_state: Any, model: str) -> bool:
         model_manager=app_state.model_manager,
         profile_registry=app_state.profile_registry,
         source_backend=pending.source.backend_type,
+        app_state=app_state,
     )
     return True

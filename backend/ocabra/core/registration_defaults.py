@@ -183,3 +183,52 @@ def launch_defaults(
     if backend_type == "bitnet":
         return bitnet_launch_defaults(extra_config, artifact=artifact, ollama_root=ollama_root)
     return extra_config
+
+
+# Keys that say *where the weights are*, not how to run them: a section with
+# only these is a model nobody configured yet.
+_PATH_KEYS = frozenset({"modelpath", "modelfile", "mmprojpath", "mmproj", "draftmodelpath"})
+
+# Launch options a legacy flat ``extra_config`` may carry at the root (the
+# llama.cpp option lookup falls back to it).
+_ROOT_LAUNCH_KEYS = frozenset(
+    k.replace("_", "").lower()
+    for k in (
+        *_DEFAULTS,
+        *_BITNET_DEFAULTS,
+        "ctx_size",
+        "n_cpu_moe",
+        "tensor_split",
+        "split_mode",
+        "moe_cache_mib",
+        "ubatch_size",
+        "batch_size",
+        "mmap",
+        "mlock",
+        "main_gpu",
+        "disabled_gpus",
+        "vram_estimate_mb",
+    )
+)
+
+
+def _norm(key: Any) -> str:
+    return str(key).replace("_", "").lower()
+
+
+def has_manual_launch_config(backend_type: str, extra_config: dict[str, Any] | None) -> bool:
+    """Whether the caller already said how to run this model.
+
+    A registration that only points at the weights gets the launch defaults
+    and the automatic setup (``core.auto_setup.auto_configure``); one that
+    sets any launch option (context, slots, GPU layers, split, KV type...)
+    is a configuration made by hand and is left exactly as given, presets
+    included. Accepts snake_case and camelCase keys (``add_model`` stores the
+    latter).
+    """
+    if not isinstance(extra_config, dict) or not extra_config:
+        return False
+    section = extra_config.get(artifacts.config_section_for(backend_type))
+    if isinstance(section, dict) and any(_norm(k) not in _PATH_KEYS for k in section):
+        return True
+    return any(_norm(k) in _ROOT_LAUNCH_KEYS for k in extra_config)

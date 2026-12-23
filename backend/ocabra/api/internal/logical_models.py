@@ -192,24 +192,28 @@ async def create_deployment(
     Returns:
         The updated logical model. The new deployment is not the default and
         is reachable as ``<backend>/<model_key>`` through a hidden variant.
+        ``setupWarnings``: what the automatic setup of its rungs said (only
+        llama.cpp deployments added without launch options get one).
     """
     mm, pr = _services(request)
     installed = md.installed_backends(request.app.state)
     if installed is not None and body.backend not in installed:
         raise HTTPException(status_code=400, detail=f"Backend '{body.backend}' is not installed on this node")
     try:
-        await md.add_deployment(
+        added = await md.add_deployment(
             model_key,
             body.backend,
             model_manager=mm,
             profile_registry=pr,
             source_backend=body.source_backend,
             extra_config=body.extra_config,
+            app_state=request.app.state,
         )
     except md.DeploymentError as exc:
         status = 404 if "not found" in str(exc) else 400
         raise HTTPException(status_code=status, detail=str(exc)) from exc
-    return await _serialize(request, *(await _load(model_key)))
+    out = await _serialize(request, *(await _load(model_key)))
+    return {**out, "setupWarnings": added.get("setup_warnings") or []}
 
 
 @router.delete(

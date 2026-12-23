@@ -183,6 +183,7 @@ async def add_deployment(
     profile_registry: ProfileRegistry,
     source_backend: str | None = None,
     extra_config: dict | None = None,
+    app_state: Any | None = None,
 ) -> dict[str, Any]:
     """Serve an existing model's file from one more backend.
 
@@ -191,8 +192,16 @@ async def add_deployment(
     only backends that can read that very file are accepted. The new
     deployment is not the default; it gets a hidden pinned variant so it is
     reachable as ``<backend>/<model_key>`` straight away.
+
+    Without launch options in ``extra_config`` (the panel's «add backend»
+    sends none) it gets the launch defaults of a new registration and, with
+    ``app_state``, the automatic setup of its rungs, like a download. Before
+    (backends#59), a llama.cpp deployment added this way had no config at all:
+    CPU only, 4096 tokens, and a generic preset until «Configurar
+    automáticamente» was pressed. The result carries ``setup_warnings``.
     """
     from ocabra.core.compatibility import derive_artifact
+    from ocabra.core.registration_defaults import has_manual_launch_config, launch_defaults
 
     async with database.AsyncSessionLocal() as session:
         model = await session.get(LogicalModel, model_key)
@@ -217,6 +226,9 @@ async def add_deployment(
         raise DeploymentError(str(exc)) from exc
 
     model_id = f"{backend}/{model_key}"
+    auto = not has_manual_launch_config(backend, extra_config)
+    if auto:
+        extra_config = launch_defaults(backend, extra_config, artifact=artifact)
     await model_manager.add_model(
         model_id=model_id,
         backend_type=backend,
@@ -227,8 +239,19 @@ async def add_deployment(
         artifact=artifact,
     )
     pinned = await profile_registry.on_model_added(model_id)
+    warnings: list[str] = []
+    if pinned and auto and app_state is not None:
+        from ocabra.core.auto_setup import auto_configure
+
+        warnings = await auto_configure(app_state, model_id)
     logger.info("model_deployment_added", model_key=model_key, backend=backend, pinned_variant=pinned)
-    return {"model_key": model_key, "model_id": model_id, "backend": backend, "pinned_variant": pinned}
+    return {
+        "model_key": model_key,
+        "model_id": model_id,
+        "backend": backend,
+        "pinned_variant": pinned,
+        "setup_warnings": warnings,
+    }
 
 
 async def remove_deployment(
