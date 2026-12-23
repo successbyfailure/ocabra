@@ -36,6 +36,8 @@ GB = 1 << 30
 # Lo que acepta RuntimePresetUpdate / PresetPlacement (extra="forbid" en backend/ocabra/schemas/profiles.py).
 PRESET_KEYS = {"label", "context_mode", "context_tokens", "parallelism", "kv_cache_dtype", "placement_policy",
                "preferred_gpus", "placement", "enabled", "is_default", "priority"}
+# Tras fusionar con el preset, RuntimePresetCreate solo deja a null estos (profile_registry.update_runtime_preset).
+NULLABLE = {"context_tokens", "preferred_gpus", "placement"}
 PLACEMENT_KEYS = {"split_policy", "split_mode", "tensor_split", "gpu_layers", "n_cpu_moe", "moe_cache_mib", "mmap",
                   "ubatch_size", "auto"}
 
@@ -66,7 +68,19 @@ class Fake:
         self.logs: list[dict] = []
 
     def snapshot(self):
-        return {"flavor": self.flavor, "spec": self.spec, "presets": copy.deepcopy(self.presets)}
+        """Para comparar: placement sin campos null (así la guarda la API real)."""
+        presets = copy.deepcopy(self.presets)
+        for p in presets:
+            p["placement"] = {k: v for k, v in (p["placement"] or {}).items() if v is not None} or None
+        return {"flavor": self.flavor, "spec": self.spec, "presets": presets}
+
+    def presets_out(self):
+        """Como RuntimePresetOut: placement con todos sus campos (o null)."""
+        out = copy.deepcopy(self.presets)
+        for p in out:
+            if p["placement"] is not None:
+                p["placement"] = {k: p["placement"].get(k) for k in sorted(PLACEMENT_KEYS)}
+        return out
 
     def default(self):
         return next(p for p in self.presets if p["is_default"])
@@ -133,7 +147,7 @@ def handler_for(fake: Fake):
                     "model_path": "/data/models/q.gguf", "speculative": fake.spec}}})
             if path == f"/ocabra/models/{BIG}/profiles":
                 return self._json(200, [{"profile_id": "perfil-35b", "is_default": True,
-                                         "runtime_presets": copy.deepcopy(fake.presets)}])
+                                         "runtime_presets": fake.presets_out()}])
             if path == f"/ocabra/models/{SMALL}/profiles":
                 return self._json(200, [{"profile_id": "perfil-4b", "is_default": True, "runtime_presets": [
                     {**preset("normal", 32768, True, 10, None), "profile_id": "perfil-4b"}]}])
@@ -175,6 +189,15 @@ def handler_for(fake: Fake):
                     if bad:
                         fake.rejected.append(sorted(bad))
                         return self._json(422, {"detail": f"extra fields not permitted: {sorted(bad)}"})
+                    merged = {**p, **body}
+                    nulls = sorted(k for k in body if body[k] is None and k not in NULLABLE)
+                    if nulls or merged["context_mode"] == "fixed" and merged["context_tokens"] is None \
+                            or merged["context_mode"] == "max" and merged["context_tokens"] is not None \
+                            or merged["placement_policy"] in ("preferred", "forced") and not merged["preferred_gpus"]:
+                        return self._json(400, {"detail": f"invalid merged preset (null: {nulls})"})
+                    if body.get("placement") is not None:  # se guarda sin los campos null
+                        body = {**body, "placement": {k: v for k, v in body["placement"].items() if v is not None}
+                                or None}
                     p.update(body)
                     if body.get("is_default"):
                         for x in fake.presets:
@@ -202,7 +225,7 @@ def handler_for(fake: Fake):
                 if body.get("apply"):
                     with fake.lock:
                         for p in fake.presets:
-                            p["placement"] = {**p["placement"], "mmap": False, "ubatch_size": 2048}
+                            p["placement"] = {**(p["placement"] or {}), "mmap": False, "ubatch_size": 2048}
                 return self._json(200, {"rungs": rungs, "warnings": []})
             if path.endswith("/auto-placement"):
                 return self._json(200, {"fits": True, "placement": {"n_cpu_moe": 41, "moe_cache_mib": 3584},
@@ -476,6 +499,41 @@ class PrimeraTanda(Base):
 
     def pid(self, name=""):
         return super().pid(name)
+
+
+class RestaurarNulos(Base):
+    """El preset original tenía campos a null: hay que volver a vaciarlos, no dejar los de la tanda."""
+
+    def nulls(self, **extra):
+        p = self.fake.presets[0]  # el principal, el que la tanda reescribe
+        p.update({"context_mode": "max", "context_tokens": None, "placement_policy": "auto",
+                  "preferred_gpus": None, "placement": None, **extra})
+        self.initial = self.fake.snapshot()
+
+    def test_campos_null_se_vacian_y_se_comprueba(self):
+        self.nulls()
+        self.write_cases([{"label": "auto", "flavor": "vulkan", "bench": "carga"},  # auto-setup
+                          {"label": "fijo", "flavor": "vulkan", "preset": "fijo-32k", "bench": "carga"}])
+        self.assertEqual(self.cli("start", "--casos", "mini.json")[0], 0)
+        code, text = self.wait()
+        self.assertEqual(code, 0, text)
+        self.assert_restored()
+        self.assertIn("nodo restaurado", (self.out("mini") / "run.log").read_text())
+
+    def test_null_que_la_api_no_deja_vaciar_se_avisa(self):
+        self.nulls(kv_cache_dtype=None)  # la API no deja volver a null: queda en q8
+        self.write_cases([{"label": "fijo", "flavor": "vulkan", "preset": "fijo-32k", "bench": "carga"}])
+        self.assertEqual(self.cli("start", "--casos", "mini.json")[0], 0)
+        code, text = self.wait()
+        self.assertEqual(code, 1, text)
+        log = (self.out("mini") / "run.log").read_text()
+        self.assertNotIn("nodo restaurado", log)
+        self.assertIn("kv_cache_dtype", log)
+        self.assertTrue((self.out("mini") / "antes.json").is_file())  # la foto sigue para otro «restore»
+        # Lo demás sí volvió: solo queda distinto lo que la API no deja vaciar.
+        now = self.fake.snapshot()["presets"][0]
+        self.assertEqual((now["context_mode"], now["context_tokens"], now["placement"]), ("max", None, None))
+        self.assertEqual(now["kv_cache_dtype"], "q8")
 
 
 class SinRed(unittest.TestCase):

@@ -1018,6 +1018,13 @@ def snapshot(models: list[str]) -> None:
 
 PRESET_FIELDS = ("label", "context_mode", "context_tokens", "parallelism", "kv_cache_dtype",
                  "placement_policy", "preferred_gpus", "placement", "enabled", "is_default", "priority")
+#: Los que el PATCH de presets deja volver a null. El handler fusiona el PATCH con el preset y lo valida
+#: con RuntimePresetCreate (backend/ocabra/core/profile_registry.py, update_runtime_preset): solo admite
+#: null en context_tokens (con context_mode «max»), preferred_gpus (sin política preferred/forced) y
+#: placement (se vacía entera). Un null en cualquier otro da 400.
+NULLABLE = {"context_tokens", "preferred_gpus", "placement"}
+#: Lo que la batería cambia de un preset; tras restaurar tiene que coincidir con la foto.
+VERIFY_FIELDS = ("context_mode", "context_tokens", "parallelism", "kv_cache_dtype", "placement", "enabled")
 
 
 def restore_model(name: str, saved: dict, problems: list[str]) -> None:
@@ -1031,10 +1038,45 @@ def restore_model(name: str, saved: dict, problems: list[str]) -> None:
         if now - wanted and wanted:
             problems.append(f"{name}: presets nuevos del auto-setup: {sorted(now - wanted)}")
     for p in saved.get("presets") or []:
-        if p["preset_key"] not in now:
-            problems.append(f"{name}: falta el preset {p['preset_key']}")
+        key = p["preset_key"]
+        if key not in now:
+            problems.append(f"{name}: falta el preset {key}")
             continue
-        patch_preset(p["preset_key"], {k: p[k] for k in PRESET_FIELDS if p.get(k) is not None}, name)
+        patch = {}
+        for k in PRESET_FIELDS:
+            if k not in p:
+                continue
+            if p[k] is None and k not in NULLABLE:
+                problems.append(f"{name}: preset {key}: {k} era null y la API no deja vaciarlo")
+                continue
+            patch[k] = p[k]  # null incluido: vacía lo que la tanda rellenó
+        try:
+            patch_preset(key, patch, name)
+        except RuntimeError as exc:  # un preset que no vuelve no impide restaurar los demás
+            problems.append(f"{name}: preset {key}: {exc}")
+    verify_model(name, saved, problems)
+
+
+def _norm(field: str, value):
+    """Como lo guarda la API: ``placement`` sin sus campos null (y null si queda vacía)."""
+    if field == "placement":
+        return {k: v for k, v in (value or {}).items() if v is not None} or None
+    return value
+
+
+def verify_model(name: str, saved: dict, problems: list[str]) -> None:
+    """Vuelve a leer el modelo y lo compara con la foto en lo que la batería cambia."""
+    spec = get_spec(name)
+    if spec != saved.get("speculative"):
+        problems.append(f"{name}: la especulación quedó en {spec} (antes {saved.get('speculative')})")
+    current = {p["preset_key"]: p for p in profile(name).get("runtime_presets") or []}
+    for p in saved.get("presets") or []:
+        cur = current.get(p["preset_key"])
+        if cur is None:
+            continue  # ya avisado: falta el preset
+        for k in VERIFY_FIELDS:
+            if k in p and _norm(k, cur.get(k)) != _norm(k, p[k]):
+                problems.append(f"{name}: preset {p['preset_key']}: {k} quedó en {cur.get(k)} (antes {p[k]})")
 
 
 def restore() -> bool:
