@@ -3,6 +3,7 @@ import * as Dialog from "@radix-ui/react-dialog"
 import { Download, X } from "lucide-react"
 import { toast } from "sonner"
 import { api } from "@/api/client"
+import { ModelAccessNotice } from "@/components/models/ModelAccessNotice"
 import { useDownloadStore, visibleDownloadJobs } from "@/stores/downloadStore"
 import type { DownloadJob } from "@/types"
 
@@ -208,6 +209,11 @@ export function DownloadQueue({ jobs: jobsProp, onCancel: onCancelProp }: Downlo
                     {warning}
                   </p>
                 ))}
+                {job.status === "completed" && !isUpdate && job.registerConfig?.modelKey && (
+                  <div className="mt-2">
+                    <ModelAccessNotice modelKey={job.registerConfig.modelKey} />
+                  </div>
+                )}
               </div>
             )
           })}

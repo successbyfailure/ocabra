@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import * as Dialog from "@radix-ui/react-dialog"
 import { toast } from "sonner"
 import { api } from "@/api/client"
+import { ModelAccessNotice } from "@/components/models/ModelAccessNotice"
 import type { BackendType, LocalModel, ServerConfig } from "@/types"
 
 // Backends that can serve a bare GGUF file. Both llama.cpp backends read the
@@ -21,16 +22,27 @@ export function StorageSettings({ localModels, config, onSave }: StorageSettings
   // Per-file backend choice for the "register" action, keyed by path.
   const [backendChoice, setBackendChoice] = useState<Record<string, BackendType>>({})
   const [registering, setRegistering] = useState<string | null>(null)
+  // Names of what each «registrar» just created, keyed by path: the notice of
+  // who can use it shows under that file.
+  const [registered, setRegistered] = useState<Record<string, { key: string; aliases: string[] }>>({})
 
   const registerLocal = async (model: LocalModel) => {
     const backendType = backendChoice[model.path] ?? GGUF_BACKENDS[0]
     setRegistering(model.path)
     try {
-      await api.registry.registerLocal({
+      const state = (await api.registry.registerLocal({
         modelRef: model.modelId,
         path: model.path,
         backendType,
-      })
+      })) as { model_id?: unknown; model_key?: unknown } | null
+      const modelId = typeof state?.model_id === "string" ? state.model_id : ""
+      const key = typeof state?.model_key === "string" && state.model_key ? state.model_key : modelId
+      if (key) {
+        setRegistered((prev) => ({
+          ...prev,
+          [model.path]: { key, aliases: modelId && modelId !== key ? [modelId] : [] },
+        }))
+      }
       toast.success(`${model.modelId} registrado en ${backendType}`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "No se pudo registrar")
@@ -132,6 +144,14 @@ export function StorageSettings({ localModels, config, onSave }: StorageSettings
                   style={{ width: `${ratio}%` }}
                 />
               </div>
+              {registered[model.path] && (
+                <div className="pt-1">
+                  <ModelAccessNotice
+                    modelKey={registered[model.path].key}
+                    aliases={registered[model.path].aliases}
+                  />
+                </div>
+              )}
             </div>
           )
         })}
