@@ -322,6 +322,7 @@ def build_subagent_runner(
         per_request_allowed_tools: list[str] | None,
         *,
         parent_reasoning: dict[str, Any] | None = None,
+        parent_sampling: dict[str, Any] | None = None,
         tree_budget: AgentTreeBudget | None = None,
         progress_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgentExecutorResult:
@@ -361,6 +362,11 @@ def build_subagent_runner(
         options: dict[str, Any] = {}
         if getattr(child, "subagent_reasoning", "inherit") != "own" and parent_reasoning:
             options = dict(parent_reasoning)
+        # Sampling and output cap the caller asked for (temperature,
+        # max_tokens…; executor.SAMPLING_KEYS) always reach the child, as its
+        # own request: they win over its request_defaults. Until 0.218 a child
+        # used its own whatever the request said.
+        options.update(parent_sampling or {})
         return await executor.run(
             child,
             messages,

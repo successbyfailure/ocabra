@@ -206,6 +206,39 @@ def _reasoning_options(options: dict[str, Any]) -> dict[str, Any]:
     return {k: options[k] for k in REASONING_KEYS if options.get(k) is not None}
 
 
+# What every subagent takes from the request that reached the agent delegating
+# to it: the sampling and output cap the caller asked for. Only what the
+# request carries explicitly — the parent agent's or profile's own defaults
+# are not "the request" — and never ``stop``/``response_format``/``tools``/
+# ``tool_choice``, which shape the answer rather than how it is sampled. The
+# child receives them as its own request, so they win over its
+# ``request_defaults`` and travel on to its own subagents.
+SAMPLING_KEYS = (
+    "temperature",
+    "top_p",
+    "top_k",
+    "min_p",
+    "typical_p",
+    "repeat_penalty",
+    "repetition_penalty",
+    "presence_penalty",
+    "frequency_penalty",
+    "seed",
+    "max_tokens",
+    "max_completion_tokens",
+    "dry_multiplier",
+    "dry_base",
+    "dry_allowed_length",
+    "dry_penalty_last_n",
+    "xtc_probability",
+    "xtc_threshold",
+)
+
+
+def _sampling_options(request_options: dict[str, Any]) -> dict[str, Any]:
+    return {k: request_options[k] for k in SAMPLING_KEYS if request_options.get(k) is not None}
+
+
 def _trim_subagent_output(text: str, max_bytes: int) -> str:
     """Bound a subagent answer to *max_bytes* UTF-8 bytes, with a visible marker.
 
@@ -543,6 +576,9 @@ class _LoopSetup:
     public_model: str
     max_tool_hops: int
     tree_budget: AgentTreeBudget
+    # Muestreo que trae la petición (sin los defaults del agente): lo heredan
+    # los subagentes.
+    request_sampling: dict[str, Any] = field(default_factory=dict)
     # Funciones del cliente: nombre con prefijo ``caller_`` → nombre original.
     caller_names: dict[str, str] = field(default_factory=dict)
     usage: dict[str, int] = field(default_factory=dict)
@@ -969,6 +1005,7 @@ class AgentExecutor:
         parent_reasoning: dict[str, Any],
         tree_budget: AgentTreeBudget,
         progress_sink: Callable[[dict[str, Any]], None] | None = None,
+        parent_sampling: dict[str, Any] | None = None,
     ) -> str:
         """Run one child and reduce its answer to the bounded mailbox payload."""
         if self._subagent_runner is None:
@@ -981,6 +1018,7 @@ class AgentExecutor:
             per_request_headers,
             per_request_allowed_tools,
             parent_reasoning=parent_reasoning,
+            parent_sampling=parent_sampling or {},
             tree_budget=tree_budget,
             progress_sink=progress_sink,
         )
@@ -1036,6 +1074,7 @@ class AgentExecutor:
         parent_reasoning: dict[str, Any] | None = None,
         tree_budget: AgentTreeBudget | None = None,
         subagent_event_sink: Callable[[dict[str, Any]], None] | None = None,
+        parent_sampling: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], ToolCallRecord]:
         """Execute one tool_call and return ``(message, record)``.
 
@@ -1358,6 +1397,7 @@ class AgentExecutor:
                             per_request_headers=per_request_headers,
                             per_request_allowed_tools=per_request_allowed_tools,
                             parent_reasoning=parent_reasoning or {},
+                            parent_sampling=parent_sampling or {},
                             tree_budget=tree_budget,
                             progress_sink=report_progress,
                         )
@@ -1413,6 +1453,7 @@ class AgentExecutor:
                             per_request_headers,
                             per_request_allowed_tools,
                             parent_reasoning=parent_reasoning or {},
+                            parent_sampling=parent_sampling or {},
                             tree_budget=tree_budget,
                         ),
                         timeout=self._subagent_timeout_s,
@@ -1594,6 +1635,7 @@ class AgentExecutor:
             max_tool_hops=agent.max_tool_hops,
             tree_budget=tree_budget or AgentTreeBudget.from_settings(),
             caller_names=caller_names,
+            request_sampling=_sampling_options(request_options),
         )
 
     def _build_hop_body(
@@ -1716,6 +1758,7 @@ class AgentExecutor:
                 agent_chain=setup.agent_chain,
                 per_request_allowed_tools=per_request_allowed_tools,
                 parent_reasoning=_reasoning_options(setup.merged_options),
+                parent_sampling=dict(setup.request_sampling),
                 tree_budget=setup.tree_budget,
                 subagent_event_sink=subagent_event_sink,
             )
