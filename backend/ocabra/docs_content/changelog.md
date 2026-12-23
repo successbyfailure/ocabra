@@ -16,6 +16,31 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.218.3 — 2026-12-23
+
+- **Gemma 4 E2B/E4B ya no pierde contexto sin motivo.** En una GPU de 6 GB,
+  E4B se quedaba en 15.572 tokens aunque cupieran 131.072, y una petición de
+  unos 19k tokens recibía un 400 `exceed_context_size_error`. Además, el
+  contexto que mide la sonda o calcula la autoconfiguración se respeta al
+  cargar mientras el preset no cambie de GPU, huecos, tipo de KV o reparto.
+  Las mediciones hechas antes de esta versión no cuentan: hay que repetirlas.
+- **La caché de expertos que propone el reparto automático cabe al cargar.**
+  En modelos MoE con los expertos en RAM (llama.cpp), el reparto «Auto»
+  calculaba la VRAM como si todo el modelo fuera en CPU, y la carga lo
+  rechazaba después con `insufficient_vram`. Ahora las dos cuentas coinciden.
+  La caché propuesta puede salir algo menor que antes.
+- **RustingStrata ya carga en tarjetas de 6 GB y con el escritorio abierto.**
+  Sin un tope de VRAM pedía siempre 6144 MB y daba 409. Ahora usa la VRAM que
+  está libre y solo descarga otros modelos para llegar a 6144 MB, o al mínimo
+  que necesite si es mayor. Tampoco pide más de lo que el modelo puede usar.
+  Si no cabe ni lo mínimo, el error dice cuánta memoria hace falta y cuánta
+  hay. Un tope puesto a mano se respeta igual que antes.
+- **La VRAM de los modelos de llama.cpp con MTP ya no sale inflada.** Con
+  4 huecos, oCabra llegó a apuntar 9969 MB en una tarjeta de 8 GB para un
+  modelo que ocupaba 7074, y eso obligaba a descargarlo para cargar cualquier
+  otro en esa GPU. Ahora se apunta lo que proyecta llama.cpp, y nunca menos de
+  lo que ocupa el proceso. Lo verás en `/api/ps`.
+
 ## 0.218.2 — 2026-12-22
 
 - **Realtime: `response.create` ya no confirma el audio pendiente con
