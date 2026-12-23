@@ -66,53 +66,101 @@ def test_la_tabla_del_repo_es_valida_y_cubre_los_cuatro_casos() -> None:
             assert m.machine in TABLE.machines
 
 
-def test_nvidia_24_gb_lo_mas_rapido_primero_y_la_cifra_dice_donde_se_midio() -> None:
+NVIDIA_12 = _nvidia(12288, 11000, "NVIDIA GeForce RTX 3060", 96000)
+
+GEMMA26 = "gemma4-26b--llamacpp-cuda"
+ORNITH = "ornith-1.5-35b--llamacpp-cuda"
+QWEN4 = "qwen4-35b-a3b-q4km--llamacpp-cuda"
+Q36_RS = "qwen3.6-35b-a3b-ud-q4km--rustingstrata"
+Q36_LL = "qwen3.6-35b-a3b-ud-q4km--llamacpp-cuda"
+GSQ_RS = "qwen4-35b-a3b-gsq-rco-q3kxl--rustingstrata"
+GSQ_LL = "qwen4-35b-a3b-gsq-rco-q3kxl--llamacpp-vulkan"
+E4B = "gemma-4-e4b-it-qat-ud-q4kxl--llamacpp"
+
+
+@pytest.mark.parametrize(
+    ("hw", "first"),
+    [
+        (NVIDIA_24, GEMMA26),
+        (NVIDIA_12, ORNITH),
+        (NVIDIA_6, Q36_RS),
+        (NVIDIA_8, Q36_RS),
+        (AMD_8, GSQ_RS),
+        (NO_GPU, E4B),
+    ],
+    ids=["nvidia-24", "nvidia-12", "nvidia-6", "nvidia-8", "amd-8", "sin-gpu"],
+)
+def test_lo_que_sale_primero_en_cada_hardware(hw, first) -> None:
+    fits, _ = _run(hw)
+    assert fits[0].id == first
+
+
+def test_nvidia_24_gb_primero_lo_medido_en_24_gb_y_luego_el_orden_de_la_tabla() -> None:
     fits, excluded = _run(NVIDIA_24)
-    assert _ids(fits) == [
-        "qwen4-35b-a3b-q4km--llamacpp-cuda",
-        "qwen3.6-35b-a3b-ud-q4km--rustingstrata",
-        "qwen3.6-35b-a3b-ud-q4km--llamacpp-cuda",
-        "gemma-4-e4b-it-qat-ud-q4kxl--llamacpp",
-    ]
-    first, rs = fits[0], fits[1]
-    assert first.expected.generation_tps.max == 47
-    assert first.expected.other_hardware is False  # medido en una 3090
-    assert "3090" in first.expected.machine_gpu
-    # La cifra de RustingStrata es de una GTX 1660: se marca y se dice cuál.
-    assert rs.expected.other_hardware is True
-    assert rs.expected.machine_gpu == "GTX 1660 6 GB"
-    assert fits[-1].expected is None  # sin medir
-    assert all(r.fits for r in fits)
-    assert {r.id for r in excluded} == {
-        "qwen4-35b-a3b-gsq-rco-q3kxl--rustingstrata",
-        "qwen4-35b-a3b-gsq-rco-q3kxl--llamacpp-vulkan",
-    }
+    assert _ids(fits) == [GEMMA26, ORNITH, QWEN4, Q36_RS, Q36_LL, E4B]
+    gemma, ornith = fits[0], fits[1]
+    assert gemma.expected.generation_tps.max == 175
+    assert gemma.expected.other_hardware is False
+    assert gemma.expected.placement == "gpu"
+    assert gemma.source == "ollama" and gemma.repo == "gemma4:26b"
+    assert "3090" in gemma.expected.machine_gpu
+    # Ornith: en 24 GB enseña la medida de la 3090 (entero), no la de la 3060.
+    assert ornith.expected.machine_gpu == "RTX 3090 24 GB"
+    assert ornith.expected.generation_tps.max == 150
+    # Qwen4 Q4_K_M no tiene medida con reparto normal en una sola tarjeta.
+    assert fits[2].expected is None and fits[2].expected_note is None
+    assert "RAM" in fits[2].summary
+    assert {r.id for r in excluded} == {GSQ_RS, GSQ_LL}
     assert all("AMD" in r.reason for r in excluded)
+
+
+@pytest.mark.parametrize("row_id", [Q36_RS, Q36_LL])
+def test_lo_que_cabe_entero_no_ensena_la_cifra_de_una_tarjeta_pequena(row_id) -> None:
+    """Qwen3.6 UD-Q4_K_M (20,6 GiB) cabe entero en una 3090: los 33–34 / 13–17
+    t/s de la GTX 1660, con casi todo en la RAM, no dicen nada de esa tarjeta."""
+    fits, _ = _run(NVIDIA_24)
+    rec = next(r for r in fits if r.id == row_id)
+    assert rec.expected is None
+    assert rec.expected_note.startswith("Sin medir en una tarjeta como la tuya")
+    assert "GTX 1660 6 GB" in rec.expected_note
+    assert recs.fits_entirely(TABLE.recommendations[3], NVIDIA_24)
+    assert not recs.fits_entirely(TABLE.recommendations[3], NVIDIA_6)
+    # En la tarjeta pequeña sí se enseña, y es la misma clase.
+    small, _ = _run(NVIDIA_6)
+    same = next(r for r in small if r.id == row_id)
+    assert same.expected is not None and same.expected.other_hardware is False
+
+
+def test_ningun_resumen_vende_la_gpu_pequena_como_motivo() -> None:
+    for row in TABLE.recommendations:
+        assert "GPU pequeña" not in row.summary
 
 
 @pytest.mark.parametrize("hw", [NVIDIA_6, NVIDIA_8], ids=["6gb", "8gb"])
 def test_nvidia_6_a_8_gb_recomienda_rustingstrata_y_excluye_lo_de_24_gb(hw) -> None:
     fits, excluded = _run(hw)
-    assert _ids(fits) == [
-        "qwen3.6-35b-a3b-ud-q4km--rustingstrata",
-        "qwen3.6-35b-a3b-ud-q4km--llamacpp-cuda",
-        "gemma-4-e4b-it-qat-ud-q4kxl--llamacpp",
-    ]
+    assert _ids(fits) == [Q36_RS, Q36_LL, E4B]
     assert fits[0].expected.generation_tps.min == 33
     assert fits[0].expected.prompt_tps.max == 610
     # Medido en una GTX 1660 de 6 GB: en la de 8 GB se avisa de que es otra tarjeta.
     assert fits[0].expected.other_hardware is (hw is NVIDIA_8)
-    big = next(r for r in excluded if r.id == "qwen4-35b-a3b-q4km--llamacpp-cuda")
+    big = next(r for r in excluded if r.id == QWEN4)
     assert "20 GB" in big.reason and "la mejor de aquí da" in big.reason
+    assert {GEMMA26, ORNITH} <= {r.id for r in excluded}
+
+
+def test_nvidia_12_gb_ornith_con_la_medida_de_la_3060() -> None:
+    fits, _ = _run(NVIDIA_12)
+    assert _ids(fits) == [ORNITH, Q36_RS, Q36_LL, E4B]
+    ornith = fits[0]
+    assert ornith.expected.machine_gpu == "RTX 3060 12 GB"
+    assert ornith.expected.placement == "gpu+ram"
+    assert ornith.expected.other_hardware is False
 
 
 def test_amd_8_gb_recomienda_rustingstrata_vulkan_con_llamacpp_vulkan_al_lado() -> None:
     fits, excluded = _run(AMD_8)
-    assert _ids(fits) == [
-        "qwen4-35b-a3b-gsq-rco-q3kxl--rustingstrata",
-        "qwen4-35b-a3b-gsq-rco-q3kxl--llamacpp-vulkan",
-        "gemma-4-e4b-it-qat-ud-q4kxl--llamacpp",
-    ]
+    assert _ids(fits) == [GSQ_RS, GSQ_LL, E4B]
     rs = fits[0]
     assert rs.expected.generation_tps.max == 35.5
     assert rs.expected.other_hardware is False
@@ -127,12 +175,57 @@ def test_amd_8_gb_recomienda_rustingstrata_vulkan_con_llamacpp_vulkan_al_lado() 
 
 def test_sin_gpu_solo_el_modelo_pequeno_y_sin_medir() -> None:
     fits, excluded = _run(NO_GPU)
-    assert _ids(fits) == ["gemma-4-e4b-it-qat-ud-q4kxl--llamacpp"]
+    assert _ids(fits) == [E4B]
     assert fits[0].expected is None
     assert fits[0].reason.startswith("Sin GPU")
     assert fits[0].backend.flavor == "auto"
     assert len(excluded) == len(TABLE.recommendations) - 1
     assert all("sin GPU" in r.reason for r in excluded)
+
+
+def _synthetic_table() -> recs.RecommendationTable:
+    """Five rows on a 24 GB card: two measured on 24 GB, a faster one on a
+    6 GB card, one unmeasured and one measured on 24 GB but slow, listed in
+    an order that differs from the speeds."""
+    raw = _raw()
+    base = raw["recommendations"][0]
+
+    def row(rid: str, machine: str | None, tps: float, placement: str = "gpu") -> dict:
+        r = copy.deepcopy(base)
+        r["id"] = rid
+        r["model"]["model_key"] = rid
+        r["model"]["repo"] = f"{rid}:latest"
+        r["requires"]["min_vram_mb"] = 1024
+        r["requires"]["min_ram_mb"] = 1024
+        r["measurements"] = []
+        if machine:
+            m = copy.deepcopy(base["measurements"][0])
+            m.update(machine=machine, placement=placement)
+            m["generation_tps"] = {"min": tps, "max": tps}
+            r["measurements"] = [m]
+        return r
+
+    raw["recommendations"] = [
+        row("otra-tarjeta-rapida", "mapache", 300, "gpu"),
+        row("sin-medida", None, 0),
+        row("lenta-24", "asimov-3090", 40),
+        row("rapida-24", "asimov-3090", 120),
+        row("otra-tarjeta-lenta", "mapache", 10, "gpu"),
+    ]
+    return recs.parse_table(raw)
+
+
+def test_el_orden_no_mezcla_cifras_de_tarjetas_distintas() -> None:
+    table = _synthetic_table()
+    fits, _ = recs.recommend(table, NVIDIA_24, {}, set())
+    assert _ids(fits) == [
+        "rapida-24",  # misma clase, la más rápida
+        "lenta-24",  # misma clase
+        "otra-tarjeta-rapida",  # el resto, en el orden de la tabla aunque sea más rápida
+        "sin-medida",
+        "otra-tarjeta-lenta",
+    ]
+    assert fits[2].expected.other_hardware is True
 
 
 def test_ram_y_disco_insuficientes_lo_dicen() -> None:
@@ -186,7 +279,7 @@ def test_la_validacion_rechaza_una_cifra_sin_fuente_o_de_maquina_desconocida() -
 
 def test_la_validacion_rechaza_un_fichero_principal_que_no_esta_en_files() -> None:
     raw = _raw()
-    raw["recommendations"][0]["model"]["artifact"] = "otro.gguf"
+    raw["recommendations"][2]["model"]["artifact"] = "otro.gguf"  # fila de Hugging Face
     with pytest.raises(ValidationError):
         recs.parse_table(raw)
 
@@ -198,6 +291,23 @@ def test_la_validacion_rechaza_una_clave_para_dos_ficheros() -> None:
     ]
     with pytest.raises(ValidationError):
         recs.parse_table(raw)
+
+
+def test_la_validacion_de_un_tag_de_ollama() -> None:
+    raw = _raw()
+    assert raw["recommendations"][0]["model"]["source"] == "ollama"
+    bad = copy.deepcopy(raw)
+    bad["recommendations"][0]["model"]["files"][0]["path"] = "gemma4.gguf"
+    with pytest.raises(ValidationError):
+        recs.parse_table(bad)
+    bad = copy.deepcopy(raw)
+    bad["recommendations"][0]["model"]["repo"] = "google/gemma4"
+    with pytest.raises(ValidationError):
+        recs.parse_table(bad)
+    bad = copy.deepcopy(raw)
+    bad["recommendations"][0]["measurements"][0].pop("placement")
+    with pytest.raises(ValidationError):
+        recs.parse_table(bad)
 
 
 async def test_read_hardware_usa_los_presupuestos_del_planificador(monkeypatch) -> None:

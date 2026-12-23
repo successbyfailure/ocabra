@@ -269,3 +269,44 @@ async def test_mientras_corre_devuelve_la_misma_ejecucion() -> None:
     assert runner.start(row) is first
     await runner.wait(row.id)
     assert runner.list_runs()[0].status == "done"
+
+
+async def test_tag_de_ollama_se_baja_de_la_biblioteca_para_llamacpp() -> None:
+    """gemma4:26b: el mismo tag (y blobs) que sirve el hub, servido por llama.cpp."""
+    row = _row("gemma4-26b--llamacpp-cuda")
+    installer = FakeBackendInstaller(installed=set())
+    mm = FakeModelManager()
+    downloads = FakeDownloads(mm, ["completed"])
+    runner = _runner(installer, mm, downloads)
+
+    runner.start(row)
+    run = await runner.wait(row.id)
+
+    assert run.status == "done", run.error
+    assert installer.calls == [("llamacpp_mks", "cuda")]
+    sent = downloads.enqueued[0]
+    assert sent["source"] == "ollama"
+    assert sent["model_ref"] == "gemma4:26b"
+    assert sent["artifact"] is None and sent["companion_files"] is None
+    assert sent["register_config"]["default_backend"] == "llamacpp_mks"
+    assert run.model_id == "llamacpp_mks/gemma4:26b"
+    assert "biblioteca de Ollama" in run.steps[1].label
+
+
+async def test_sigue_una_descarga_de_ollama_en_marcha() -> None:
+    row = _row("ornith-1.5-35b--llamacpp-cuda")
+    installer = FakeBackendInstaller(installed={"llamacpp_mks"})
+    mm = FakeModelManager()
+    downloads = FakeDownloads(mm, ["completed"])
+    await downloads.enqueue(
+        source="ollama",
+        model_ref="ornith-1.5:35b",
+        artifact=None,
+        companion_files=None,
+        register_config={"default_backend": "llamacpp_mks", "model_key": "ornith-1.5:35b"},
+    )
+    runner = _runner(installer, mm, downloads)
+    runner.start(row)
+    run = await runner.wait(row.id)
+    assert run.status == "done"
+    assert len(downloads.enqueued) == 1

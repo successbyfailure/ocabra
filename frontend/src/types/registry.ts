@@ -214,6 +214,8 @@ export interface RecommendationExpected {
   context: number | null
   machine: string
   machineGpu: string
+  /** "gpu": entirely on the GPU; "gpu+ram": split with the RAM. */
+  placement: "gpu" | "gpu+ram"
   /** Measured on another kind of card than this server's. */
   otherHardware: boolean
   date: string
@@ -233,8 +235,10 @@ export interface Recommendation {
   id: string
   title: string
   summary: string
+  /** "huggingface" (repo + file) or "ollama" (a tag of the Ollama library). */
+  source: "huggingface" | "ollama"
   repo: string
-  artifact: string
+  artifact: string | null
   files: string[]
   sizeMb: number
   modelKey: string
@@ -247,6 +251,9 @@ export interface Recommendation {
   warnings: string[]
   /** Null = not measured. */
   expected: RecommendationExpected | null
+  /** Why there is no figure although the table has one (it was split with the
+   *  RAM and the model fits entirely in this server's GPU). */
+  expectedNote?: string | null
   registered: boolean
 }
 

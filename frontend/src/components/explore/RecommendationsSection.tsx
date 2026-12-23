@@ -29,8 +29,8 @@ export function fmtRange(range: RecommendationRange): string {
 const gb = (mb: number) => `${fmtNumber(mb / 1024)} GB`
 
 /** «35,5 t/s escribiendo · 429–520 leyendo — medido en Radeon RX 6650 XT 8 GB (…)», or «Sin medir». */
-export function expectedText(expected: RecommendationExpected | null): string {
-  if (!expected) return "Sin medir"
+export function expectedText(expected: RecommendationExpected | null, note?: string | null): string {
+  if (!expected) return note ? "Sin medir en una tarjeta como la tuya" : "Sin medir"
   const read = expected.promptTps ? ` · ${fmtRange(expected.promptTps)} leyendo` : ""
   return `${fmtRange(expected.generationTps)} t/s escribiendo${read}`
 }
@@ -121,7 +121,9 @@ function RecommendationCard({
         <div className="min-w-0">
           <h3 className="text-sm font-semibold leading-tight">{rec.title}</h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {backendText(rec.backend)} · {gb(rec.sizeMb)} · <span className="font-mono">{rec.repo}</span>
+            {backendText(rec.backend)} · {gb(rec.sizeMb)} ·{" "}
+            {rec.source === "ollama" ? "biblioteca de Ollama " : ""}
+            <span className="font-mono">{rec.repo}</span>
           </p>
         </div>
         <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
@@ -130,16 +132,25 @@ function RecommendationCard({
       </div>
       <div className="text-sm">
         <span className={rec.expected ? "font-medium text-emerald-300" : "text-muted-foreground"}>
-          {expectedText(rec.expected)}
+          {expectedText(rec.expected, rec.expectedNote)}
         </span>
         {rec.expected && (
           <span className="text-xs text-muted-foreground">
             {" "}
             — medido en {rec.expected.machineGpu} ({rec.expected.machine})
+            {rec.expected.placement === "gpu+ram" ? ", con parte en la RAM" : ", entero en la GPU"}
             {rec.expected.otherHardware && <span className="text-amber-300"> · otra tarjeta que la tuya</span>}
           </span>
         )}
       </div>
+      {rec.expected?.notes && (
+        <p className="text-[11px] leading-snug text-muted-foreground" data-testid="recommendation-notes">
+          {rec.expected.notes}
+        </p>
+      )}
+      {!rec.expected && rec.expectedNote && (
+        <p className="text-[11px] leading-snug text-amber-300/90">{rec.expectedNote}</p>
+      )}
       <p className="text-xs text-muted-foreground">{rec.summary}</p>
       <p className="text-xs text-foreground/80">{rec.reason}</p>
       {rec.warnings.map((warning) => (

@@ -402,6 +402,40 @@ async def test_ollama_pull_is_served_by_llamacpp_mks_and_keeps_ollama_as_fallbac
 
 
 @pytest.mark.asyncio
+async def test_un_tag_de_ollama_recomendado_queda_con_su_borrador_mtp() -> None:
+    """La recomendación de gemma4:26b (backends#48) baja el tag de la biblioteca
+    para llamacpp_mks: el artefacto lleva la capa ``draft`` del tag, de la que
+    llama.cpp saca el borrador MTP al cargar (``draft-mtp`` leído del GGUF)."""
+    manager = DownloadManager()
+    model_manager = SimpleNamespace(get_state=AsyncMock(return_value=None), add_model=AsyncMock())
+    manager._app = SimpleNamespace(state=SimpleNamespace(model_manager=model_manager))
+    job = DownloadJob(
+        job_id="job-rec",
+        source="ollama",
+        model_ref="gemma4:26b",
+        artifact=None,
+        register_config={
+            "default_backend": "llamacpp_mks",
+            "model_key": "gemma4:26b",
+            "load_policy": "on_demand",
+        },
+        status="completed",
+        progress_pct=100.0,
+        speed_mb_s=None,
+        eta_seconds=0,
+        error=None,
+        started_at="2026-12-23T00:00:00Z",
+        completed_at="2026-12-23T00:05:00Z",
+    )
+    await manager._auto_register_model(job)
+    call = model_manager.add_model.await_args.kwargs
+    assert call["model_id"] == "llamacpp_mks/gemma4:26b"
+    assert call["artifact"]["kind"] == "gguf" and call["artifact"]["ref"] == "gemma4:26b"
+    assert call["artifact"]["draft"]["layer"] == "draft"
+    assert call["artifact"]["mmproj"]["layer"] == "projector"
+
+
+@pytest.mark.asyncio
 async def test_un_pull_de_ollama_servido_por_llama_cpp_se_registra_usable() -> None:
     """Sin esto el alta deja extra_config vacio y llama.cpp arranca en CPU.
 

@@ -41,6 +41,7 @@ from ocabra.schemas.recommendations import (
     RecommendationOut,
     RecommendationTable,
     TableBackend,
+    TableMachine,
     TableMeasurement,
     TableRow,
 )
@@ -161,45 +162,93 @@ def _short_gpu(name: str) -> str:
     return name.replace("NVIDIA ", "").replace("GeForce ", "").replace("AMD ", "")
 
 
+def fits_entirely(row: TableRow, hw: Hardware) -> bool:
+    """Whether the model's weights fit in what one GPU here can give a model.
+
+    A plain size comparison (weights files against the planner's budget), not
+    a VRAM formula: it only decides that a figure measured with part of the
+    model in RAM says nothing about this card, where it would run on the GPU.
+    """
+    best = max((g.budget_mb for g in hw.gpus), default=0)
+    return best > 0 and best >= row.model.weights_bytes / (1024 * 1024)
+
+
+def _same_class(machine: TableMachine, hw: Hardware) -> bool:
+    best_total = max((g.total_mb for g in hw.gpus), default=0)
+    return (
+        hw.vendor != "none"
+        and machine.vendor == hw.vendor
+        and abs(machine.vram_mb - best_total) <= SAME_CLASS_SHARE * max(machine.vram_mb, 1)
+    )
+
+
 def _pick_measurement(
     table: RecommendationTable, row: TableRow, hw: Hardware
-) -> tuple[TableMeasurement, bool] | None:
-    """The figure closest to this server's card, and whether it is of another class."""
-    if not row.measurements:
-        return None
+) -> tuple[TableMeasurement | None, bool, TableMeasurement | None]:
+    """``(figure, other_hardware, hidden)``: the figure closest to this
+    server's card, whether it is of another class, and, when there is no
+    figure only because the model fits entirely here and every measurement
+    split it with the RAM, the one left out (to say so)."""
+    candidates = list(row.measurements)
+    hidden: TableMeasurement | None = None
+    if fits_entirely(row, hw):
+        split = [m for m in candidates if m.placement == "gpu+ram"]
+        candidates = [m for m in candidates if m.placement == "gpu"]
+        hidden = split[0] if split and not candidates else None
+    if not candidates:
+        return None, True, hidden
     best_total = max((g.total_mb for g in hw.gpus), default=0)
 
     def distance(m: TableMeasurement) -> tuple[int, float]:
         machine = table.machines[m.machine]
         return (0 if machine.vendor == hw.vendor else 1, abs(machine.vram_mb - best_total))
 
-    chosen = min(row.measurements, key=distance)
-    machine = table.machines[chosen.machine]
-    same = (
-        hw.vendor != "none"
-        and machine.vendor == hw.vendor
-        and abs(machine.vram_mb - best_total) <= SAME_CLASS_SHARE * max(machine.vram_mb, 1)
-    )
-    return chosen, not same
+    chosen = min(candidates, key=distance)
+    return chosen, not _same_class(table.machines[chosen.machine], hw), None
 
 
-def _expected(table: RecommendationTable, row: TableRow, hw: Hardware) -> ExpectedOut | None:
-    picked = _pick_measurement(table, row, hw)
-    if picked is None:
-        return None
-    m, other = picked
+def _machine_gpu(machine: TableMachine) -> str:
+    return f"{_short_gpu(machine.gpu)} {_gb(machine.vram_mb)}"
+
+
+def _expected(
+    table: RecommendationTable, row: TableRow, hw: Hardware
+) -> tuple[ExpectedOut | None, str | None]:
+    m, other, hidden = _pick_measurement(table, row, hw)
+    if m is None:
+        if hidden is None:
+            return None, None
+        machine = table.machines[hidden.machine]
+        return None, (
+            "Sin medir en una tarjeta como la tuya: aquí el modelo cabe entero en la GPU, y "
+            f"la medida que hay ({_fmt_range(hidden.generation_tps.min, hidden.generation_tps.max)}"
+            f" t/s en una {_machine_gpu(machine)}) era con parte del modelo en la RAM."
+        )
     machine = table.machines[m.machine]
-    return ExpectedOut(
-        generation_tps=RangeOut(min=m.generation_tps.min, max=m.generation_tps.max),
-        prompt_tps=RangeOut(min=m.prompt_tps.min, max=m.prompt_tps.max) if m.prompt_tps else None,
-        context=m.context,
-        machine=machine.label,
-        machine_gpu=f"{_short_gpu(machine.gpu)} {_gb(machine.vram_mb)}",
-        other_hardware=other,
-        date=m.date,
-        notes=m.notes,
-        source=m.source,
+    return (
+        ExpectedOut(
+            generation_tps=RangeOut(min=m.generation_tps.min, max=m.generation_tps.max),
+            prompt_tps=RangeOut(min=m.prompt_tps.min, max=m.prompt_tps.max)
+            if m.prompt_tps
+            else None,
+            context=m.context,
+            machine=machine.label,
+            machine_gpu=_machine_gpu(machine),
+            placement=m.placement,
+            other_hardware=other,
+            date=m.date,
+            notes=m.notes,
+            source=m.source,
+        ),
+        None,
     )
+
+
+def _fmt_range(lo: float, hi: float) -> str:
+    def one(v: float) -> str:
+        return f"{v:g}".replace(".", ",")
+
+    return one(lo) if lo == hi else f"{one(lo)}–{one(hi)}"
 
 
 def _need(
@@ -280,8 +329,9 @@ def recommend(
     installed: dict[str, InstalledBackend],
     registered: set[str],
 ) -> tuple[list[RecommendationOut], list[RecommendationOut]]:
-    """``(fits, excluded)``: fits ordered by the expected writing speed
-    (unmeasured last), excluded with the reason they do not fit here."""
+    """``(fits, excluded)``: fits with a figure measured on a card of this
+    class first, fastest first, then the rest in table order; excluded with
+    the reason they do not fit here."""
     fits: list[tuple[tuple, RecommendationOut]] = []
     excluded: list[RecommendationOut] = []
     for order, row in enumerate(table.recommendations):
@@ -292,12 +342,13 @@ def recommend(
             needs.append(out)
             if warning and ok:
                 warnings.append(warning)
-        expected = _expected(table, row, hw)
+        expected, expected_note = _expected(table, row, hw)
         model_id = row_model_id(row)
         rec = RecommendationOut(
             id=row.id,
             title=row.title,
             summary=row.summary,
+            source=row.model.source,
             repo=row.model.repo,
             artifact=row.model.artifact,
             files=[f.path for f in row.model.files],
@@ -311,18 +362,20 @@ def recommend(
             reason=reason,
             warnings=warnings,
             expected=expected,
+            expected_note=expected_note,
             registered=model_id in registered,
         )
         if not ok:
             excluded.append(rec)
             continue
-        if expected is None:
-            key: tuple = (1, 0.0, 0.0, order)
+        # Only figures taken on a card of this class are comparable: those go
+        # first, fastest first. Figures from other cards and rows without one
+        # follow in table order (the table lists them by preference).
+        if expected is not None and not expected.other_hardware:
+            key: tuple = (0, -expected.generation_tps.max, -expected.generation_tps.min, order)
         else:
-            key = (0, -expected.generation_tps.max, -expected.generation_tps.min, order)
+            key = (1, 0.0, 0.0, order)
         fits.append((key, rec))
-    # The fastest measured first (wherever it was measured: the card is shown
-    # with the figure); what has no figure, last, in table order.
     fits.sort(key=lambda item: item[0])
     return [rec for _, rec in fits], excluded
 

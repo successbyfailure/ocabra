@@ -24,6 +24,7 @@ function rec(over: Partial<Recommendation>): Recommendation {
     id: "qwen4-35b-a3b-gsq-rco-q3kxl--rustingstrata",
     title: "Qwen4 35B-A3B GSQ-RCO · Q3_K_XL",
     summary: "MoE de 35B.",
+    source: "huggingface",
     repo: "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
     artifact: "Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL-00001-of-00002.gguf",
     files: [],
@@ -42,6 +43,7 @@ function rec(over: Partial<Recommendation>): Recommendation {
       context: 32768,
       machine: "PC del tester (VM «caja»)",
       machineGpu: "Radeon RX 6650 XT 8 GB",
+      placement: "gpu+ram",
       otherHardware: false,
       date: "2026-12-22",
       notes: null,
@@ -71,6 +73,15 @@ const DATA: RecommendationsResponse = {
       backend: { type: "llamacpp_mks", flavor: "auto", installed: true, installedFlavor: "vulkan" },
       alsoNeeds: [],
       expected: null,
+    }),
+    rec({
+      id: "qwen3.6-35b-a3b-ud-q4km--llamacpp-cuda",
+      title: "Qwen3.6 35B-A3B · UD-Q4_K_M",
+      backend: { type: "llamacpp_mks", flavor: "cuda", installed: true, installedFlavor: null },
+      alsoNeeds: [],
+      expected: null,
+      expectedNote:
+        "Sin medir en una tarjeta como la tuya: aquí el modelo cabe entero en la GPU, y la medida que hay (13–17 t/s en una GTX 1660 6 GB) era con parte del modelo en la RAM.",
     }),
   ],
   excluded: [
@@ -129,6 +140,11 @@ describe("RecommendationsSection", () => {
     expect(screen.getByText("35,5 t/s escribiendo · 429–520 leyendo")).toBeTruthy()
     expect(screen.getByText(/medido en Radeon RX 6650 XT 8 GB/)).toBeTruthy()
     expect(screen.getByText("Sin medir")).toBeTruthy()
+    expect(screen.getByText(/con parte en la RAM/)).toBeTruthy()
+    // Cabe entero aquí: no se enseña la cifra de la tarjeta pequeña, se dice por qué.
+    expect(screen.getByText("Sin medir en una tarjeta como la tuya")).toBeTruthy()
+    expect(screen.getByText(/13–17 t\/s en una GTX 1660 6 GB/)).toBeTruthy()
+    expect(screen.queryByText(/^13–17 t\/s escribiendo/)).toBeNull()
     expect(screen.getByText(/instala llamacpp_mks vulkan|instala .*vulkan/i)).toBeTruthy()
     fireEvent.click(screen.getByText(/No caben aquí \(1\)/))
     expect(screen.getByText(/Necesita una GPU NVIDIA/)).toBeTruthy()
@@ -178,5 +194,6 @@ describe("RecommendationsSection", () => {
 describe("expectedText", () => {
   it("dice «Sin medir» sin cifra", () => {
     expect(expectedText(null)).toBe("Sin medir")
+    expect(expectedText(null, "cabe entero")).toBe("Sin medir en una tarjeta como la tuya")
   })
 })

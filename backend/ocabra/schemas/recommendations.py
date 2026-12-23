@@ -16,6 +16,11 @@ from pydantic.alias_generators import to_camel
 GpuVendor = Literal["nvidia", "amd", "none"]
 #: ``auto`` lets the installer choose for the host (CPU build without a GPU).
 Flavor = Literal["cuda", "vulkan", "rocm", "auto"]
+#: What a file is: the weights (what has to fit in VRAM to run «entero»), a
+#: lookup table read from disk, the vision projector or the MTP/draft head.
+FileRole = Literal["weights", "table", "projector", "draft", "other"]
+#: Where the model ran when measured: all on the GPU, or split with the RAM.
+Placement = Literal["gpu", "gpu+ram"]
 
 # ── the table ────────────────────────────────────────────────────────────────
 
@@ -36,14 +41,22 @@ class TableMachine(_Strict):
 
 
 class TableFile(_Strict):
+    #: Repo path (Hugging Face) or blob digest ``sha256:…`` (Ollama library).
     path: str = Field(min_length=1)
     size_bytes: int = Field(gt=0)
+    role: FileRole = "weights"
 
 
 class TableModel(_Strict):
-    repo: str = Field(pattern=r"^[\w.-]+/[\w.-]+$")
-    #: The file the download starts from (the first part of a split GGUF).
-    artifact: str
+    #: ``huggingface`` (repo + file) or ``ollama``: a tag of the Ollama library,
+    #: downloaded by oCabra itself and served by llama.cpp (v0.164), so the
+    #: blobs are exactly the ones measured on the hub.
+    source: Literal["huggingface", "ollama"] = "huggingface"
+    #: ``owner/name`` on Hugging Face, ``name:tag`` in the Ollama library.
+    repo: str
+    #: The file the download starts from (the first part of a split GGUF);
+    #: None for an Ollama tag (the manifest says which blobs).
+    artifact: str | None = None
     #: Every file that ends up on disk, with its size checked on Hugging Face.
     files: list[TableFile] = Field(min_length=1)
     #: Repo files fetched with ``artifact`` (a lookup table, see gguf_files).
@@ -52,17 +65,37 @@ class TableModel(_Strict):
 
     @model_validator(mode="after")
     def _artifact_is_listed(self) -> TableModel:
+        import re
+
         paths = {f.path for f in self.files}
-        if not self.artifact.lower().endswith(".gguf"):
-            raise ValueError(f"{self.artifact}: only GGUF files are recommended")
-        missing = [p for p in [self.artifact, *self.companion_files] if p not in paths]
-        if missing:
-            raise ValueError(f"not in files: {missing}")
+        if self.source == "ollama":
+            if not re.fullmatch(r"[a-z0-9][\w.-]*:[\w.-]+", self.repo):
+                raise ValueError(f"{self.repo}: an Ollama tag is name:tag")
+            if self.artifact is not None or self.companion_files:
+                raise ValueError("an Ollama tag has no artifact nor companion files")
+            bad = [p for p in paths if not re.fullmatch(r"sha256:[0-9a-f]{64}", p)]
+            if bad:
+                raise ValueError(f"Ollama files are blob digests: {bad}")
+        else:
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+", self.repo):
+                raise ValueError(f"{self.repo}: a Hugging Face repo is owner/name")
+            if not self.artifact or not self.artifact.lower().endswith(".gguf"):
+                raise ValueError(f"{self.artifact}: only GGUF files are recommended")
+            missing = [p for p in [self.artifact, *self.companion_files] if p not in paths]
+            if missing:
+                raise ValueError(f"not in files: {missing}")
+        if not any(f.role == "weights" for f in self.files):
+            raise ValueError("no file has role 'weights'")
         return self
 
     @property
     def size_bytes(self) -> int:
         return sum(f.size_bytes for f in self.files)
+
+    @property
+    def weights_bytes(self) -> int:
+        """What has to be in VRAM for the model to run entirely on the GPU."""
+        return sum(f.size_bytes for f in self.files if f.role == "weights")
 
 
 class TableBackend(_Strict):
@@ -98,6 +131,7 @@ class TableRange(_Strict):
 class TableMeasurement(_Strict):
     machine: str
     date: date
+    placement: Placement
     generation_tps: TableRange
     prompt_tps: TableRange | None = None
     context: int | None = None
@@ -187,6 +221,7 @@ class ExpectedOut(_Out):
     context: int | None
     machine: str
     machine_gpu: str
+    placement: str
     #: Measured on a card of another vendor or size class than this server's.
     other_hardware: bool
     date: date
@@ -206,8 +241,9 @@ class RecommendationOut(_Out):
     id: str
     title: str
     summary: str
+    source: str
     repo: str
-    artifact: str
+    artifact: str | None
     files: list[str]
     size_mb: int
     model_key: str
@@ -220,6 +256,9 @@ class RecommendationOut(_Out):
     reason: str
     warnings: list[str]
     expected: ExpectedOut | None
+    #: Why ``expected`` is None although the table has a figure (it was taken
+    #: with part of the model in RAM and here the model fits in the GPU).
+    expected_note: str | None = None
     registered: bool
 
 

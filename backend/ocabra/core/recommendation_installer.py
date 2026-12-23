@@ -9,8 +9,11 @@ already there, so retrying after a failure redoes only what is missing:
    installer choose; a CPU-only node then builds the CPU version).
 2. **Download**: the model already registered → skipped; a download of the
    same file for the same backend queued or running → follow it; else a new
-   job in the download queue (``DownloadManager.enqueue``), which resumes a
-   failed one's partial files. The job registers the model when it ends.
+   job in the download queue (``DownloadManager.enqueue``): from Hugging
+   Face (resumes a failed job's partial files) or an Ollama library tag,
+   which oCabra pulls itself into the Ollama store (blobs already complete
+   are skipped) and registers for llama.cpp (v0.164). The job registers the
+   model when it ends.
 3. **Registration**: the job registers the model and runs the automatic
    configuration (``auto_setup.auto_configure`` for llama.cpp; RustingStrata
    sizes its budget at load time). This step checks the model is there and
@@ -82,7 +85,7 @@ class RecommendationInstaller:
             for need in needed_backends(row)
         ]
         steps += [
-            InstallStepOut(key="download", label=f"Descargar {row.model.artifact}"),
+            InstallStepOut(key="download", label=f"Descargar {_download_name(row)}"),
             InstallStepOut(key="register", label="Dar de alta con la configuración automática"),
         ]
         run = InstallRunOut(
@@ -197,7 +200,7 @@ class RecommendationInstaller:
         job = await self._active_job(row)
         if job is None:
             job = await self._downloads.enqueue(
-                source="huggingface",
+                source=row.model.source,
                 model_ref=row.model.repo,
                 artifact=row.model.artifact,
                 companion_files=list(row.model.companion_files) or None,
@@ -265,6 +268,12 @@ class _StepFailed(Exception):
 
 def _step(run: InstallRunOut, key: str) -> InstallStepOut:
     return next(s for s in run.steps if s.key == key)
+
+
+def _download_name(row: TableRow) -> str:
+    if row.model.source == "ollama":
+        return f"{row.model.repo} de la biblioteca de Ollama"
+    return str(row.model.artifact)
 
 
 def _backend_label(need: TableBackend) -> str:
