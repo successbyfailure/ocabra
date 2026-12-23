@@ -287,10 +287,18 @@ class _Projector:
         section.pop("disabled_gpus", None)
         section.pop("main_gpu", None)
         section.update({k: v for k, v in overrides.items() if v is not None})
+        # ``gpu_layers: None`` in a placement means every layer on the GPU, and
+        # that is what the load applies (runtime_coordinator writes 999).
+        # Dropping the key instead left the backend's global default
+        # (``llama_cpp_gpu_layers``, 0 = CPU only): the editor's «Auto» with
+        # experts in RAM projected a CPU-only load, 2.6 GB under the real one,
+        # raised the micro-batch on that figure and proposed an expert cache
+        # the load then refused (tester, RX 6650 XT, 2026-12-22, backends#56).
+        if "gpu_layers" in overrides and overrides["gpu_layers"] is None:
+            section["gpu_layers"] = 999
         for key in (
             "n_cpu_moe",
             "tensor_split",
-            "gpu_layers",
             "split_mode",
             "moe_cache_mib",
             "mmap",
@@ -707,15 +715,29 @@ async def _with_offload_ubatch(
     native: int,
 ) -> tuple[dict[str, Any], dict | None, int]:
     """The editor's «Auto» split with ``OFFLOAD_UBATCH`` when it still holds
-    ``context`` (same split, no new search): ``(placement, projection, max)``."""
+    ``context`` (same split): ``(placement, projection, max)``.
+
+    The expert cache was sized with the default micro-batch, and a bigger one
+    takes compute buffer out of it: the cache is searched again for each
+    micro-batch, and that micro-batch is kept only while the cache stays at
+    half or more, the rule the rungs follow (``_offload_on``).
+    """
     if project.fixed_ubatch:
         return placement, proj, max_ctx
+    cache = int(placement.get("moe_cache_mib") or 0)
     for ubatch in OFFLOAD_UBATCHES:
         big = {**over, "ubatch_size": ubatch, "batch_size": ubatch}
+        big_place = {**placement, "ubatch_size": ubatch}
+        if cache:
+            fitted = min(cache, await _largest_cache(project, gpus, big, budgets, context))
+            if fitted * 2 < cache:
+                continue
+            big = {**big, "moe_cache_mib": fitted}
+            big_place["moe_cache_mib"] = fitted
         big_proj = await project(gpus, {**big, "ctx_size": context})
         if _fits(big_proj, budgets):
             big_max, _ = await _max_context(project, gpus, big, budgets, native)
-            return {**placement, "ubatch_size": ubatch}, big_proj, big_max
+            return big_place, big_proj, big_max
     return placement, proj, max_ctx
 
 
