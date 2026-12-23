@@ -126,6 +126,40 @@ Solo si el tester ya lo tiene instalado y queda tiempo. Sirve para saber si oCab
 
 Quedan instalados el backend RustingStrata (unos 240 MB) y un modelo de prueba, `rustingstrata/tester-bench`, que usa el mismo fichero que el de llama.cpp. **No lo borres desde el panel**: podría llevarse el fichero del modelo.
 
-## Segunda tanda (otro día, solo si la pedimos)
+## Segunda tanda (23-12-2026 en adelante): #55 y #35
 
-`python3 bateria.py start --extra` prueba otros ajustes de llama.cpp y la versión ROCm (descarga unos 2,6 GB y al final vuelve a la de Vulkan). Hasta 75 minutos.
+Una sola ventana de una hora. Resuelve dos cosas (el porqué y qué se decide con cada resultado está en [`tanda2.md`](tanda2.md)):
+
+- **backends#55:** por qué no carga el preset automático de Qwen4-35B (`ErrorDeviceLost`). Se carga el mismo preset cambiando **solo** `mmap`, dos veces cada uno y alternando, más una pareja con el preset de MTP y otra con ROCm. Mientras carga se mide cada 0,25 s VRAM, **GTT** (`mem_info_gtt_*`), RAM libre y RAM bloqueada, y se guarda el log del worker y lo nuevo del log del kernel.
+- **backends#35:** llama.cpp con Vulkan frente a ROCm, mismo modelo y mismo preset: un modelo pequeño que cabe entero en la GPU (el script elige el mayor de `llamacpp_mks` de menos de 5,5 GB; otro con `SMALL_MODEL=…`) y el Qwen4-35B con 32k y un hueco (expertos en RAM). La versión de Mesa y de ROCm queda en el resumen.
+
+Los casos están en [`tanda2.json`](tanda2.json); no hace falta tocarlo. Descarga también ese fichero:
+
+```bash
+cd ~/ocabra-bateria
+curl -fsSLO https://raw.githubusercontent.com/successbyfailure/ocabra/main/docs/benchmarks/tester-amd/bateria.py
+curl -fsSLO https://raw.githubusercontent.com/successbyfailure/ocabra/main/docs/benchmarks/tester-amd/tanda2.json
+export OCABRA_API_KEY="$(cat ocabra_key)"     # o deja solo el fichero ocabra_key: también vale
+python3 bateria.py check --casos tanda2.json
+python3 bateria.py start --casos tanda2.json
+python3 bateria.py status                      # cada 5 minutos; sigue con la última tanda lanzada
+```
+
+Resultados en `resultados-tanda2/` (la primera tanda sigue en `resultados/`, no se mezclan). Dura unos 30 minutos; topes: 50 minutos en total y 8 por caso (`BUDGET_MIN=…` cambia el total).
+
+Qué esperar, para no confundirlo con un fallo de la batería:
+
+- **Los casos `n55-nommap-*` y `n55-mtp2-nommap` pueden no cargar.** Es lo que se está midiendo: el script lo apunta y sigue. Tras cada fallo espera a que la GPU vuelva a estar vacía (hasta 90 s) y lo anota en `recuperacion`. No los relances a mano.
+- **oCabra cambia dos veces de build** (ROCm → Vulkan → ROCm). Al final vuelve a la que había.
+- `check` avisa si no puede leer el log del kernel sin root. En ese caso, al acabar, pide al tester `sudo dmesg -T | tail -n 400` y guárdalo en `resultados-tanda2/logs/kernel-sudo.txt` antes de `pack`.
+- Si `check` dice que no hay modelo pequeño, la comparación «entero en GPU» se salta y queda la del 35B. No descargues uno sin permiso del tester.
+
+Qué contar en el informe: las dos tablas de `resultados-tanda2/resumen.md` («Cargas y memoria» es la de #55), y para cada caso que no cargó la línea exacta del log del worker (`logs/CASO.log`) y del kernel (`logs/CASO.kernel.log`), el **GTT máximo frente al GTT total** y la RAM libre mínima. Para #35, Vulkan frente a ROCm en lectura 5k, lectura 20k y escritura, con el modelo pequeño y con el 35B, y si los dos casos de cada pareja acabaron con el mismo reparto (columna «Error o ajuste»).
+
+Reanudar, parar y restaurar funcionan igual que en la primera tanda (`stop`, `restore`, `start --casos tanda2.json` otra vez: se salta lo ya hecho y repite una vez lo que falló de forma inesperada). El script nunca borra modelos (no hace DELETE) y tapa la API key con `***` en todo lo que escribe; `pack` se niega a empaquetar si la encontrara.
+
+Pruebas en seco del script, sin GPU (contra una API falsa): `python3 -m unittest docs/benchmarks/tester-amd/test_bateria.py`.
+
+### Primera tanda, segunda parte (opcional, la antigua `--extra`)
+
+`python3 bateria.py start --extra` prueba otros ajustes de llama.cpp y la versión ROCm. Hasta 75 minutos. La sustituye `tanda2.json`.

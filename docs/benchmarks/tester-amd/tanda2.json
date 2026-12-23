@@ -1,0 +1,66 @@
+{
+  "nombre": "tanda2",
+  "descripcion": "backends#55 (el preset automático de Qwen4-35B no carga con Vulkan) y backends#35 (Vulkan frente a ROCm). Ver tanda2.md.",
+  "budget_min": 50,
+  "case_max_min": 8,
+  "presets": {
+    "auto-1222": {
+      "_origen": "preset que propuso auto-setup el 22-12 y no cargó (llama-auto, 1.er intento)",
+      "context_tokens": 49152, "parallelism": 4, "kv_cache_dtype": "q8",
+      "placement": {"gpu_layers": null, "n_cpu_moe": 41, "moe_cache_mib": 2304, "mmap": false,
+                    "ubatch_size": 2048, "auto": true}
+    },
+    "auto-1222-mmap": {
+      "_origen": "el mismo, cambiando SOLO mmap",
+      "context_tokens": 49152, "parallelism": 4, "kv_cache_dtype": "q8",
+      "placement": {"gpu_layers": null, "n_cpu_moe": 41, "moe_cache_mib": 2304, "mmap": true,
+                    "ubatch_size": 2048, "auto": true}
+    },
+    "auto-mtp2-1222-nommap": {
+      "_origen": "preset de llama-auto-mtp2 del 22-12 (cargó con mmap por defecto), aquí con mmap false",
+      "context_tokens": 40960, "parallelism": 4, "kv_cache_dtype": "q8",
+      "placement": {"gpu_layers": null, "n_cpu_moe": 41, "moe_cache_mib": 2816, "mmap": false,
+                    "ubatch_size": 2048, "auto": true}
+    },
+    "auto-mtp2-1222": {
+      "_origen": "preset de llama-auto-mtp2 del 22-12 tal como cargó (control del mismo día)",
+      "context_tokens": 40960, "parallelism": 4, "kv_cache_dtype": "q8",
+      "placement": {"gpu_layers": null, "n_cpu_moe": 41, "moe_cache_mib": 2816, "mmap": null,
+                    "ubatch_size": 2048, "auto": true}
+    },
+    "fijo-32k": {
+      "_origen": "llama-32k-1hueco del 22-12 con la caché algo más baja para que quepa también con ROCm",
+      "context_tokens": 32768, "parallelism": 1, "kv_cache_dtype": "q8",
+      "placement": {"gpu_layers": null, "n_cpu_moe": 41, "moe_cache_mib": 2560, "mmap": null,
+                    "ubatch_size": 2048, "auto": true}
+    }
+  },
+  "casos": [
+    {"label": "rocm-pequeno", "tarea": "#35", "flavor": "rocm", "model": "$PEQUENO", "preset": "tal_cual",
+     "adjust": false, "bench": "completa"},
+    {"label": "rocm-35b-32k", "tarea": "#35", "flavor": "rocm", "preset": "fijo-32k", "bench": "completa"},
+
+    {"label": "vk-pequeno", "tarea": "#35", "flavor": "vulkan", "model": "$PEQUENO", "preset": "tal_cual",
+     "adjust": false, "bench": "completa"},
+    {"label": "vk-35b-32k", "tarea": "#35", "flavor": "vulkan", "preset": "fijo-32k", "same_as": "rocm-35b-32k",
+     "bench": "completa"},
+
+    {"label": "n55-propuesta-vulkan", "tarea": "#55", "flavor": "vulkan", "kind": "propuesta", "retry": false},
+    {"label": "n55-mmap-1", "tarea": "#55", "flavor": "vulkan", "preset": "auto-1222-mmap", "spec": null,
+     "adjust": false, "retry": false, "bench": "corta"},
+    {"label": "n55-nommap-1", "tarea": "#55", "flavor": "vulkan", "preset": "auto-1222", "spec": null,
+     "adjust": false, "retry": false, "bench": "corta"},
+    {"label": "n55-mmap-2", "tarea": "#55", "flavor": "vulkan", "preset": "auto-1222-mmap", "spec": null,
+     "adjust": false, "retry": false, "bench": "corta"},
+    {"label": "n55-nommap-2", "tarea": "#55", "flavor": "vulkan", "preset": "auto-1222", "spec": null,
+     "adjust": false, "retry": false, "bench": "corta"},
+    {"label": "n55-mtp2-nommap", "tarea": "#55", "flavor": "vulkan", "preset": "auto-mtp2-1222-nommap",
+     "spec": {"spec_type": "draft-mtp", "draft_n": 2}, "adjust": false, "retry": false, "bench": "corta"},
+    {"label": "n55-mtp2-mmap", "tarea": "#55", "flavor": "vulkan", "preset": "auto-mtp2-1222",
+     "spec": {"spec_type": "draft-mtp", "draft_n": 2}, "adjust": false, "retry": false, "bench": "corta"},
+
+    {"label": "n55-propuesta-rocm", "tarea": "#55", "flavor": "rocm", "kind": "propuesta", "retry": false},
+    {"label": "n55-rocm-nommap", "tarea": "#55", "flavor": "rocm", "preset": "auto-1222", "spec": null,
+     "adjust": false, "retry": false, "bench": "corta"}
+  ]
+}
