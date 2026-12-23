@@ -1,0 +1,242 @@
+{
+  "_readme": [
+    "Tabla de recomendaciones de «Get models» (backends#48). Se mantiene A MANO y se repasa al publicar (decisión backends#54).",
+    "La valida core/model_recommendations.py al cargarla: un error aquí tumba GET /ocabra/recommendations y su test.",
+    "Reglas: solo cifras medidas que estén en el repo, cada una con su máquina y su 'source' (ruta#sección). Sin medida: 'measurements' vacío (la UI dice «sin medir»).",
+    "Los ficheros y tamaños (bytes) se comprobaron en Hugging Face (API /tree/main) el día de 'reviewed'. Al cambiar un fichero, vuelve a comprobarlo.",
+    "requires: min_vram_mb se compara con lo que una GPU puede dar a un modelo (auto_setup.gpu_budgets), min_ram_mb con la RAM total y el disco con la suma de 'files'. Son la clase de la máquina medida, no una fórmula: el reparto exacto lo hace la configuración automática tras descargar.",
+    "Orden: primero lo que cabe; dentro, la cifra de escritura más alta; lo que está sin medir, al final."
+  ],
+  "reviewed": "2026-12-23",
+  "machines": {
+    "asimov-3090": {
+      "label": "hub (asimov)",
+      "gpu": "NVIDIA GeForce RTX 3090",
+      "vendor": "nvidia",
+      "vram_mb": 24576,
+      "ram_mb": 96460,
+      "source": "docs/benchmarks/strata-qwen36-spike-2026-11-10.md#Configuración (Host: RTX 3060 12 GB + RTX 3090 24 GB, 94,2 GiB RAM)"
+    },
+    "mapache": {
+      "label": "Mapache",
+      "gpu": "NVIDIA GeForce GTX 1660",
+      "vendor": "nvidia",
+      "vram_mb": 6144,
+      "ram_mb": 32768,
+      "source": "docs/tareas/backends/48-get-models-recomienda-modelo-backend-segun-el-ha.md#De dónde salen los datos (GTX 1660 6 GB / 32 GB de RAM)"
+    },
+    "tester-amd": {
+      "label": "PC del tester (VM «caja»)",
+      "gpu": "AMD Radeon RX 6650 XT",
+      "vendor": "amd",
+      "vram_mb": 8176,
+      "ram_mb": 24576,
+      "source": "docs/benchmarks/tester-amd/resultados-20261222/informe.md#Qué frena a cada motor (tarjeta de 8176 MB); backend/ocabra/docs_content/changelog.md#0.216.2 (nodo de 24 GB)"
+    }
+  },
+  "recommendations": [
+    {
+      "id": "qwen4-35b-a3b-q4km--llamacpp-cuda",
+      "title": "Qwen4 35B-A3B · Q4_K_M",
+      "summary": "MoE de 35B con 3B activos. En una tarjeta de 24 GB los expertos van a la RAM con una caché de los más usados en la GPU.",
+      "model": {
+        "repo": "ggml-org/Qwen4-35B-A3B-GGUF",
+        "artifact": "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+        "files": [
+          {"path": "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", "size_bytes": 10948032},
+          {"path": "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf", "size_bytes": 27989660224},
+          {"path": "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf", "size_bytes": 4897230240}
+        ],
+        "companion_files": [],
+        "model_key": "qwen4-35b-a3b-q4_k_m"
+      },
+      "backend": {"type": "llamacpp_mks", "flavor": "cuda"},
+      "also_needs": [],
+      "requires": {
+        "gpu_vendors": ["nvidia"],
+        "min_vram_mb": 20480,
+        "min_ram_mb": 40960,
+        "why": "Medido en una RTX 3090 de 24 GB con todos los expertos en RAM. La RAM pedida es una estimación (30,6 GiB de pesos más margen), no una medida: no se probó con menos de 94 GB."
+      },
+      "measurements": [
+        {
+          "machine": "asimov-3090",
+          "date": "2026-12-17",
+          "generation_tps": {"min": 47, "max": 47},
+          "prompt_tps": null,
+          "context": null,
+          "vram_used_mb": null,
+          "notes": "Todos los expertos en RAM y 3,3 GB de caché de expertos en la GPU (sin caché: 30 t/s). Sin MTP.",
+          "source": "backend/ocabra/docs_content/changelog.md#0.209.0 — 2026-12-17"
+        }
+      ]
+    },
+    {
+      "id": "qwen3.6-35b-a3b-ud-q4km--rustingstrata",
+      "title": "Qwen3.6 35B-A3B · UD-Q4_K_M",
+      "summary": "MoE de 35B con 3B activos en RustingStrata: los expertos que caben van a la GPU y el resto se calcula en la CPU a la vez. Lo más rápido medido en una GPU pequeña.",
+      "model": {
+        "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+        "artifact": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
+        "files": [
+          {"path": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", "size_bytes": 22134528992}
+        ],
+        "companion_files": [],
+        "model_key": "qwen3.6-35b-a3b-ud-q4_k_m"
+      },
+      "backend": {"type": "rustingstrata", "flavor": null},
+      "also_needs": [],
+      "requires": {
+        "gpu_vendors": ["nvidia"],
+        "min_vram_mb": 4096,
+        "min_ram_mb": 30720,
+        "why": "Medido en una GTX 1660 de 6 GB (4,4 GB en uso) con 32 GB de RAM. RustingStrata se ajusta a la VRAM libre."
+      },
+      "measurements": [
+        {
+          "machine": "mapache",
+          "date": "2026-12-21",
+          "generation_tps": {"min": 33, "max": 34},
+          "prompt_tps": {"min": 590, "max": 610},
+          "context": 32768,
+          "vram_used_mb": 4506,
+          "notes": "KV q8, mismo GGUF que la fila de llama.cpp. Con MTP 1 baja a 31: no compensa.",
+          "source": "docs/tareas/backends/46-saber-cuanto-de-la-ventaja-de-rustingstrata-en-e.md#Medidas en Mapache"
+        }
+      ]
+    },
+    {
+      "id": "qwen3.6-35b-a3b-ud-q4km--llamacpp-cuda",
+      "title": "Qwen3.6 35B-A3B · UD-Q4_K_M",
+      "summary": "El mismo fichero en llama.cpp (llamacpp_mks), con la configuración automática repartiendo los expertos entre GPU y RAM.",
+      "model": {
+        "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+        "artifact": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
+        "files": [
+          {"path": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", "size_bytes": 22134528992}
+        ],
+        "companion_files": [],
+        "model_key": "qwen3.6-35b-a3b-ud-q4_k_m"
+      },
+      "backend": {"type": "llamacpp_mks", "flavor": "cuda"},
+      "also_needs": [],
+      "requires": {
+        "gpu_vendors": ["nvidia"],
+        "min_vram_mb": 4096,
+        "min_ram_mb": 30720,
+        "why": "Medido en una GTX 1660 de 6 GB (4,3 GB en uso) con 32 GB de RAM."
+      },
+      "measurements": [
+        {
+          "machine": "mapache",
+          "date": "2026-12-21",
+          "generation_tps": {"min": 13, "max": 17},
+          "prompt_tps": {"min": 106, "max": 132},
+          "context": 32768,
+          "vram_used_mb": 4403,
+          "notes": "KV q8, preset automático.",
+          "source": "docs/tareas/backends/46-saber-cuanto-de-la-ventaja-de-rustingstrata-en-e.md#Medidas en Mapache"
+        }
+      ]
+    },
+    {
+      "id": "qwen4-35b-a3b-gsq-rco-q3kxl--rustingstrata",
+      "title": "Qwen4 35B-A3B GSQ-RCO · Q3_K_XL",
+      "summary": "Qwen4 35B-A3B cuantizado por ISTA-DASLab, con su tabla n-gram (se lee del disco). En RustingStrata con Vulkan es lo que más rápido escribe en una AMD de 8 GB.",
+      "model": {
+        "repo": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+        "artifact": "Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL-00001-of-00002.gguf",
+        "files": [
+          {"path": "Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL-00001-of-00002.gguf", "size_bytes": 18772705568},
+          {"path": "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf", "size_bytes": 21760487616}
+        ],
+        "companion_files": ["ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"],
+        "model_key": "qwen4-35b-a3b-gsq-rco-q3_k_xl"
+      },
+      "backend": {"type": "rustingstrata", "flavor": null},
+      "also_needs": [
+        {
+          "type": "llamacpp_mks",
+          "flavor": "vulkan",
+          "why": "RustingStrata usa en AMD el controlador Vulkan (Mesa RADV) que trae el paquete Vulkan de llama.cpp."
+        }
+      ],
+      "requires": {
+        "gpu_vendors": ["amd"],
+        "min_vram_mb": 6144,
+        "min_ram_mb": 22528,
+        "why": "Medido en una RX 6650 XT de 8 GB (7,8 GB en uso) en una VM de 24 GB de RAM."
+      },
+      "measurements": [
+        {
+          "machine": "tester-amd",
+          "date": "2026-12-22",
+          "generation_tps": {"min": 35.5, "max": 35.5},
+          "prompt_tps": {"min": 429, "max": 520},
+          "context": 32768,
+          "vram_used_mb": 7777,
+          "notes": "Prueba rs-32k, KV q8, sin MTP. Lectura: 520 t/s con 5k de prompt y 429 con 20k. Con MTP 2 (no se descarga aquí) escribe 55,3.",
+          "source": "docs/benchmarks/tester-amd/resultados-20261222/informe.md#Resultados (t/s, medidos desde el cliente); docs/tareas/backends/46-saber-cuanto-de-la-ventaja-de-rustingstrata-en-e.md#Medidas en la RX 6650 XT del tester (22/12)"
+        }
+      ]
+    },
+    {
+      "id": "qwen4-35b-a3b-gsq-rco-q3kxl--llamacpp-vulkan",
+      "title": "Qwen4 35B-A3B GSQ-RCO · Q3_K_XL",
+      "summary": "El mismo fichero en llama.cpp con Vulkan: escribe más despacio que RustingStrata pero lee los prompts largos más rápido.",
+      "model": {
+        "repo": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+        "artifact": "Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL-00001-of-00002.gguf",
+        "files": [
+          {"path": "Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL-00001-of-00002.gguf", "size_bytes": 18772705568},
+          {"path": "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf", "size_bytes": 21760487616}
+        ],
+        "companion_files": ["ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"],
+        "model_key": "qwen4-35b-a3b-gsq-rco-q3_k_xl"
+      },
+      "backend": {"type": "llamacpp_mks", "flavor": "vulkan"},
+      "also_needs": [],
+      "requires": {
+        "gpu_vendors": ["amd"],
+        "min_vram_mb": 6144,
+        "min_ram_mb": 22528,
+        "why": "Medido en una RX 6650 XT de 8 GB (6,6–7,1 GB en uso) en una VM de 24 GB de RAM."
+      },
+      "measurements": [
+        {
+          "machine": "tester-amd",
+          "date": "2026-12-22",
+          "generation_tps": {"min": 24.6, "max": 26.8},
+          "prompt_tps": {"min": 564, "max": 636},
+          "context": 32768,
+          "vram_used_mb": 7091,
+          "notes": "Prueba llama-32k-1hueco, KV q8, un hueco, sin MTP (24,6 y 26,8 en la repetición). Lectura: 564–581 t/s con 5k y 633–636 con 20k. El preset automático de 4 huecos no cargó en esa batería (backends#6).",
+          "source": "docs/benchmarks/tester-amd/resultados-20261222/informe.md#Resultados (t/s, medidos desde el cliente); docs/tareas/backends/46-saber-cuanto-de-la-ventaja-de-rustingstrata-en-e.md#Medidas en la RX 6650 XT del tester (22/12)"
+        }
+      ]
+    },
+    {
+      "id": "gemma-4-e4b-it-qat-ud-q4kxl--llamacpp",
+      "title": "Gemma 4 E4B · QAT UD-Q4_K_XL",
+      "summary": "Modelo pequeño (3,9 GB de pesos): el que funciona sin GPU o en cualquier tarjeta. En un servidor sin GPU llama.cpp se compila para la CPU al instalarlo.",
+      "model": {
+        "repo": "unsloth/gemma-4-E4B-it-qat-GGUF",
+        "artifact": "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf",
+        "files": [
+          {"path": "gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf", "size_bytes": 4215695776}
+        ],
+        "companion_files": [],
+        "model_key": "gemma-4-e4b-it-qat-ud-q4_k_xl"
+      },
+      "backend": {"type": "llamacpp_mks", "flavor": "auto"},
+      "also_needs": [],
+      "requires": {
+        "gpu_vendors": ["nvidia", "amd", "none"],
+        "min_vram_mb": 0,
+        "min_ram_mb": 8192,
+        "why": "3,9 GB de pesos: cabe en la RAM de casi cualquier máquina. Sin cifras de velocidad en el repo."
+      },
+      "measurements": []
+    }
+  ]
+}

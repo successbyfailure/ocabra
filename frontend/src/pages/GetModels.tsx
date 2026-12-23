@@ -12,6 +12,7 @@ import {
   variantFit,
 } from "@/components/explore/DevicePlacementPicker"
 import { ModelResultCard } from "@/components/explore/ModelResultCard"
+import { RecommendationsSection } from "@/components/explore/RecommendationsSection"
 import { BackendIcons, backendLabel, compatibleToItems } from "@/components/models/BackendIcons"
 import {
   EMPTY_FILTERS,
@@ -810,6 +811,8 @@ export function GetModels() {
       </div>
 
       <HardwareStrip gpus={fitGpus} budget={budget} />
+
+      <RecommendationsSection />
 
       <div className="space-y-3 rounded-lg border border-border bg-card p-3">
         <div className="relative">

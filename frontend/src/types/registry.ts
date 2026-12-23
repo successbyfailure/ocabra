@@ -188,3 +188,102 @@ export interface LocalModel {
   bosId?: number | null;
   eosId?: number | null;
 }
+
+// ── «Get models» recommendations (backends#48) ─────────────────────────────
+
+export type RecommendationVendor = "nvidia" | "amd" | "none"
+
+export interface RecommendationHardware {
+  vendor: RecommendationVendor
+  gpus: { index: number; name: string; totalMb: number; budgetMb: number }[]
+  ramTotalMb: number
+  ramAvailableMb: number
+  cpuCores: number | null
+  diskFreeMb: number | null
+}
+
+export interface RecommendationRange {
+  min: number
+  max: number
+}
+
+/** The figure shown for a pair, and the machine it was measured on. */
+export interface RecommendationExpected {
+  generationTps: RecommendationRange
+  promptTps: RecommendationRange | null
+  context: number | null
+  machine: string
+  machineGpu: string
+  /** Measured on another kind of card than this server's. */
+  otherHardware: boolean
+  date: string
+  notes: string | null
+  source: string
+}
+
+export interface RecommendationBackendNeed {
+  type: string
+  flavor: string | null
+  installed: boolean
+  installedFlavor: string | null
+  why?: string | null
+}
+
+export interface Recommendation {
+  id: string
+  title: string
+  summary: string
+  repo: string
+  artifact: string
+  files: string[]
+  sizeMb: number
+  modelKey: string
+  modelId: string
+  backend: RecommendationBackendNeed
+  alsoNeeds: RecommendationBackendNeed[]
+  requirements: string
+  fits: boolean
+  reason: string
+  warnings: string[]
+  /** Null = not measured. */
+  expected: RecommendationExpected | null
+  registered: boolean
+}
+
+export interface RecommendationsResponse {
+  reviewed: string
+  hardware: RecommendationHardware
+  recommendations: Recommendation[]
+  excluded: Recommendation[]
+}
+
+export type RecommendationStepStatus = "pending" | "running" | "done" | "skipped" | "failed"
+
+export interface RecommendationInstallStep {
+  key: string
+  label: string
+  status: RecommendationStepStatus
+  progress: number | null
+  detail: string | null
+  error: string | null
+}
+
+export interface RecommendationInstallRun {
+  recommendationId: string
+  modelId: string
+  modelKey: string
+  status: "running" | "done" | "failed"
+  steps: RecommendationInstallStep[]
+  download: {
+    jobId: string
+    status: string
+    progressPct: number
+    speedMbS: number | null
+    etaSeconds: number | null
+    error: string | null
+  } | null
+  warnings: string[]
+  error: string | null
+  startedAt: string
+  finishedAt: string | null
+}

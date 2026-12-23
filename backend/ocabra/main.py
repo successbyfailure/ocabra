@@ -258,6 +258,7 @@ from ocabra.api.internal.models import router as models_router  # noqa: E402
 from ocabra.api.internal.models_update import router as models_update_router  # noqa: E402
 from ocabra.api.internal.ollama_admin import router as ollama_admin_router  # noqa: E402
 from ocabra.api.internal.realtime_music import router as realtime_music_router  # noqa: E402
+from ocabra.api.internal.recommendations import router as recommendations_router  # noqa: E402
 from ocabra.api.internal.registry import router as registry_router  # noqa: E402
 from ocabra.api.internal.services import router as services_router  # noqa: E402
 from ocabra.api.internal.status import router as status_router  # noqa: E402
@@ -295,6 +296,7 @@ app.include_router(models_update_router, prefix="/ocabra", include_in_schema=Fal
 app.include_router(ws_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(registry_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(downloads_router, prefix="/ocabra", include_in_schema=False)
+app.include_router(recommendations_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(services_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(host_router, prefix="/ocabra", include_in_schema=False)
 app.include_router(ollama_admin_router, prefix="/ocabra", include_in_schema=False)

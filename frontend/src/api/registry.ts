@@ -15,6 +15,8 @@ import type {
   OllamaModelCard,
   OllamaModelVariant,
   PlacementBudget,
+  RecommendationInstallRun,
+  RecommendationsResponse,
 } from "@/types"
 
 export function toHFVLLMSupport(raw: unknown): HFModelCard["vllmSupport"] {
@@ -331,6 +333,20 @@ export function toOllamaVariant(raw: unknown): OllamaModelVariant {
 
 
 export const registryApiModule = {
+  /** «Get models» recommendations for this server's hardware (backends#48).
+   *  The server answers in camelCase already. */
+  recommendations: {
+    list: async (): Promise<RecommendationsResponse> =>
+      request<RecommendationsResponse>("GET", "/ocabra/recommendations"),
+    installs: async (): Promise<RecommendationInstallRun[]> =>
+      request<RecommendationInstallRun[]>("GET", "/ocabra/recommendations/installs"),
+    /** Starts (or retries) the chain: backend if missing, download, registration. */
+    install: async (id: string): Promise<RecommendationInstallRun> =>
+      request<RecommendationInstallRun>(
+        "POST",
+        `/ocabra/recommendations/${encodeURIComponent(id)}/install`,
+      ),
+  },
   downloads: {
     list: async () =>
       (await request<unknown[]>("GET", "/ocabra/downloads")).map(toDownloadJob),
