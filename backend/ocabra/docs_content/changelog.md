@@ -16,6 +16,12 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.219.1 — 2026-12-23
+
+- **Las estadísticas por API key vuelven a funcionar.**
+  `GET /ocabra/stats/by-api-key` devolvía siempre un error 500 desde el 24 de
+  noviembre. La respuesta tiene el mismo formato que antes.
+
 ## 0.219.0 — 2026-12-23
 
 - **«Get models» recomienda qué instalar en cada servidor.** Según la GPU, la

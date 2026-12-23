@@ -5,7 +5,7 @@ from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth for the backend version (also in frontend/package.json).
-APP_VERSION = "0.219.0"
+APP_VERSION = "0.219.1"
 
 # Upper bounds for the per-part multipart upload caps. Starlette spools each
 # part to a temp file past 1 MB, so the cap is about disk and time, not RAM.
