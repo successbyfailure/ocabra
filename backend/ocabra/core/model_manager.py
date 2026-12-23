@@ -2872,8 +2872,20 @@ class ModelManager:
             for gpu in indices
             if gpu in free
         ]
-        # No eviction first; then the biggest budget; then the lowest index.
-        return max(options, key=lambda o: (o.budget_mb <= o.free_mb, o.budget_mb, -o.gpu))
+        # A GPU that reaches the model's minimum first: one that "needs no
+        # eviction" but cannot hold it made the load fail while another GPU
+        # could (review of backends#51). Among those, no eviction first; then
+        # the biggest budget (if none reaches it, the error names the GPU
+        # that can give most); then the lowest index.
+        return max(
+            options,
+            key=lambda o: (
+                o.budget_mb >= o.minimum_mb,
+                o.budget_mb >= o.minimum_mb and o.budget_mb <= o.free_mb,
+                o.budget_mb,
+                -o.gpu,
+            ),
+        )
 
     async def _resolve_load_placement(
         self,

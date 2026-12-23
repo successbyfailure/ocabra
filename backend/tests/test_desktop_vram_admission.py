@@ -456,3 +456,48 @@ def test_rustingstrata_el_tope_del_usuario_gana_al_calculado(tmp_path):
     assert asyncio.run(backend.get_vram_estimate_mb("m", extra)) == 3000
     del options["vram_budget_mb"]
     assert asyncio.run(backend.get_vram_estimate_mb("m", extra)) == 4723
+
+
+@pytest.mark.asyncio
+async def test_rustingstrata_no_elige_una_gpu_sin_desalojar_donde_no_cabe(tmp_path, monkeypatch):
+    """GPU 0 llena de memoria ajena (libre = liberable = 500) y GPU 1 con un
+    modelo de oCabra (4000 libres, 24064 liberables); mínimo del modelo 2500.
+    La 0 «no necesita desalojar», pero no llega al mínimo: va a la 1."""
+    monkeypatch.setattr(settings, "vram_buffer_mb", 512)
+    monkeypatch.setattr(settings, "vram_eviction_threshold", 0.96)
+    cards = [
+        {"index": 0, "total": TOTAL_MB, "desktop": TOTAL_MB - 512 - 500},
+        {"index": 1, "total": BIG_MB, "models": {"qwen": (901, BIG_MB - 512 - 4000)}},
+    ]
+    mm, gm, started = _rs_manager(tmp_path, cards=cards)
+    assert await gm.get_free_vram(0) == 500 and await gm.get_free_vram(1) == 4000
+    dense = 2500 - FIRST_LOAD_EXTRA_MB - _MIN_EXPERT_MB
+
+    kwargs = await _rs_load(mm, dense_mb=dense)
+
+    assert kwargs["preferred_gpu"] == 1
+    assert kwargs["vram_needed"] == 6144
+    ((gpus, _extra),) = started
+    assert gpus == [1]
+
+
+@pytest.mark.asyncio
+async def test_rustingstrata_si_ninguna_llega_el_error_nombra_la_que_mas_da(tmp_path, monkeypatch):
+    """Ninguna llega al mínimo (2920): la 0 da 500 sin desalojar y la 1 da 2632
+    desalojando su modelo. El error habla de la 1, la que más puede dar."""
+    monkeypatch.setattr(settings, "vram_buffer_mb", 512)
+    monkeypatch.setattr(settings, "vram_eviction_threshold", 0.96)
+    cards = [
+        {"index": 0, "total": TOTAL_MB, "desktop": TOTAL_MB - 512 - 500},
+        {"index": 1, "total": TOTAL_MB, "desktop": 3000, "models": {"emb": (901, 1000)}},
+    ]
+    mm, gm, started = _rs_manager(tmp_path, cards=cards)
+    assert await gm.get_free_vram(1) == TOTAL_MB - 4000 - 512
+
+    with pytest.raises(InsufficientVRAMError) as exc:
+        await _rs_load(mm, dense_mb=1000)
+
+    minimum = 1000 + FIRST_LOAD_EXTRA_MB + _MIN_EXPERT_MB
+    assert f"at least {minimum} MB" in str(exc.value)
+    assert f"GPU 1 can give it {TOTAL_MB - 3000 - 512} MB" in str(exc.value)
+    assert not started
