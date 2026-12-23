@@ -14,6 +14,13 @@ the same card made every request fail with "out of memory" (2026-12-21).
 The fixed part is estimated from the GGUF the first time and learnt exactly
 from the engine's own report ("GPU memory: N MB for weights and state").
 
+Without a budget set by hand (``vram_budget_mb``), the model manager sizes one
+at load time from the VRAM really available on the chosen GPU (buffer and
+foreign processes such as a desktop out, oCabra's own models counted as
+releasable) and passes it as ``_auto_vram_budget_mb``; admission asks for that
+figure. Before, the declared need was a fixed 6144 MB, which a 6 GB card with
+a desktop (Mapache: 909 MB in use, 4723 free) could never admit (backends#51).
+
 GPU runtime: CUDA on NVIDIA (kernels built by NVRTC, which the installer
 bundles), Vulkan on AMD with the Mesa RADV a llama.cpp Vulkan package already
 carries, or the HIP path when asked for. No GPU: ``--fast-cpu``.
@@ -60,8 +67,11 @@ _MIN_EXPERT_MB = 64
 # The two halves of the load report, read apart: they need not share a line.
 _GPU_FIXED = re.compile(r"GPU memory: (?P<mb>\d+) MB for weights and state")
 _GPU_EXPERTS = re.compile(r"experts on the GPU in (?P<mb>\d+) MB")
-#: VRAM declared before the first load when the model sets no budget.
+#: VRAM declared when the model sets no budget and none was sized for it yet
+#: (no GPU manager; the load path always sizes one, see ``AUTO_BUDGET_KEY``).
 _FALLBACK_ESTIMATE_MB = 6144
+#: Budget the model manager sized from the free VRAM (not set by the user).
+AUTO_BUDGET_KEY = "_auto_vram_budget_mb"
 _KV_TYPES = {
     "f16",
     "q8",
@@ -209,9 +219,27 @@ class RustingStrataBackend(BackendInterface):
         dense, _experts = gguf_dense_and_expert_mb(options.get("model_path"))
         return dense + _FIRST_LOAD_CACHE_MB + _CONTEXT_MB, False
 
+    @staticmethod
+    def user_budget_mb(extra_config: dict | None) -> int | None:
+        """The VRAM budget set by hand for this model, if any."""
+        return (
+            _int_or_none(RustingStrataBackend._options(extra_config).get("vram_budget_mb")) or None
+        )
+
+    async def minimum_vram_mb(self, extra_config: dict | None) -> int:
+        """Least VRAM this configuration can run in: its fixed part (dense
+        weights, state, K/V, buffers, driver context) plus the smallest
+        expert pool."""
+        options = self._options(extra_config)
+        fixed, _ = await asyncio.to_thread(self._fixed_mb, options, self._state_dir(options))
+        return fixed + _MIN_EXPERT_MB
+
     def _expert_budget_mb(self, options: dict[str, Any], state_dir: Path) -> int | None:
-        """``STRATA_EXPERT_MB`` for the model's VRAM budget, or None (no budget)."""
-        budget = _int_or_none(options.get("vram_budget_mb"))
+        """``STRATA_EXPERT_MB`` for the model's VRAM budget (the user's, else
+        the one sized at load time), or None (no budget)."""
+        budget = _int_or_none(options.get("vram_budget_mb")) or _int_or_none(
+            options.get(AUTO_BUDGET_KEY)
+        )
         if not budget:
             return None
         fixed, _ = self._fixed_mb(options, state_dir)
@@ -394,6 +422,7 @@ class RustingStrataBackend(BackendInterface):
             gpu_indices=gpus,
             runtime=runtime,
             vram_budget_mb=options.get("vram_budget_mb"),
+            auto_vram_budget_mb=options.get(AUTO_BUDGET_KEY),
             expert_mb=expert_mb,
         )
         try:
@@ -486,7 +515,11 @@ class RustingStrataBackend(BackendInterface):
         if worker and worker.options.get("_used_mb"):
             return int(worker.options["_used_mb"])
         options = self._options(extra_config)
-        return _int_or_none(options.get("vram_budget_mb")) or _FALLBACK_ESTIMATE_MB
+        return (
+            _int_or_none(options.get("vram_budget_mb"))
+            or _int_or_none(options.get(AUTO_BUDGET_KEY))
+            or _FALLBACK_ESTIMATE_MB
+        )
 
     def transform_request(self, model_id: str, path: str, body: dict) -> dict:
         """The engine switches models on an unknown name: always ask for its alias."""

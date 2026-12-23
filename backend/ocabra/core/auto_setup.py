@@ -164,7 +164,13 @@ def _gpu_value(gpu: Any, name: str, default: Any = 0) -> Any:
     return getattr(gpu, name, None) if not isinstance(gpu, dict) else gpu.get(name, default)
 
 
-async def gpu_budgets(model_manager: Any, indices: list[int]) -> list[GpuBudget]:
+async def gpu_budgets(
+    model_manager: Any,
+    indices: list[int],
+    *,
+    margin_mb: int = PLAN_MARGIN_MB,
+    release: bool = True,
+) -> list[GpuBudget]:
     """What each selected GPU can give one model, if every oCabra model left.
 
     Counted by the scheduler's own rule (``get_free_vram_if_released`` with
@@ -175,6 +181,10 @@ async def gpu_budgets(model_manager: Any, indices: list[int]) -> list[GpuBudget]
     counted as foreign memory, the budget fell to 147 MB and the editor and
     the planner found no configuration at all. The eviction threshold also
     caps the budget when it is stricter than the buffer (large cards).
+
+    ``margin_mb``: left free on top (``PLAN_MARGIN_MB`` for a plan applied
+    later; 0 for a figure taken at load time, inside the load gate).
+    ``release=False``: only what is free now, for a load that may not evict.
     """
     gm = getattr(model_manager, "_gpu_manager", None)
     if gm is None:
@@ -205,14 +215,17 @@ async def gpu_budgets(model_manager: Any, indices: list[int]) -> list[GpuBudget]
             pid = _gpu_value(proc, "pid")
             if "ollama" in name.lower() and isinstance(pid, int) and pid > 0:
                 released[f"ollama-runner:{pid}"] = pid
-        try:
-            room = int(await gm.get_free_vram_if_released(index, released, measured=True))
-        except TypeError:  # a manager without the measured mode
-            room = int(await gm.get_free_vram_if_released(index, released))
+        if not release:
+            room = int(await gm.get_free_vram(index))
+        else:
+            try:
+                room = int(await gm.get_free_vram_if_released(index, released, measured=True))
+            except TypeError:  # a manager without the measured mode
+                room = int(await gm.get_free_vram_if_released(index, released))
         # The buffer is already out of ``room``; the threshold only bites when
         # it reserves more than the buffer.
         room -= max(0, (total - buffer) - int(total * threshold))
-        room -= PLAN_MARGIN_MB
+        room -= max(0, int(margin_mb))
         out.append(
             GpuBudget(
                 index=index,

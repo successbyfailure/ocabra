@@ -2751,6 +2751,14 @@ class ModelManager:
                 )
                 vram_needed = calibrated_vram_mb
                 manually_validated_vram = True
+        elif state.backend_type == "rustingstrata":
+            from ocabra.core.background_requests import is_background
+
+            auto = await self._rustingstrata_auto_budget(
+                state, backend, preferred_gpu=state.preferred_gpu, release=not is_background()
+            )
+            if auto is not None:
+                vram_needed = auto[1]
         elif state.backend_type == "vllm":
             # vLLM's own get_vram_estimate_mb is weights-only. Long-context
             # loads then pass the eviction filter (weights fit) but crash
@@ -2768,6 +2776,43 @@ class ModelManager:
             if est > 0:
                 vram_needed = est
         return vram_needed, manually_validated_vram
+
+    async def _rustingstrata_auto_budget(
+        self,
+        state: "ModelState",
+        backend: Any,
+        *,
+        preferred_gpu: int | None,
+        release: bool,
+    ) -> tuple[int, int] | None:
+        """``(gpu, MB)``: the VRAM a RustingStrata model without a budget set by
+        hand can take, on the GPU that gives most (``preferred_gpu`` only, when
+        set). The engine fills the card, so it gets what the card really has:
+        the buffer and foreign processes (a desktop) out, oCabra's own models
+        counted as releasable (``release=False``: only what is free now, for a
+        load that may not evict). ``None`` when the user set a budget or there
+        is no GPU to size from (backends#51: a fixed 6144 MB could never be
+        admitted on a 6 GB card with a desktop)."""
+        if self._gpu_manager is None or not hasattr(backend, "user_budget_mb"):
+            return None
+        if backend.user_budget_mb(state.extra_config):
+            return None
+        from ocabra.core.auto_setup import gpu_budgets
+
+        try:
+            states = await self._gpu_manager.get_all_states()
+        except Exception:  # noqa: BLE001 - sizing is advisory before admission
+            return None
+        indices = [int(getattr(g, "index", -1)) for g in states]
+        if preferred_gpu is not None:
+            indices = [i for i in indices if i == int(preferred_gpu)]
+        if not indices:
+            return None
+        budgets = await gpu_budgets(self, indices, margin_mb=0, release=release)
+        if not budgets:
+            return None
+        best = budgets[0]  # biggest first
+        return best.index, best.budget_mb
 
     async def _resolve_load_placement(
         self,
@@ -3389,6 +3434,39 @@ class ModelManager:
                             required_gpu_vram_mb = placement.required_gpu_vram_mb
                             observed_fingerprint = placement.observed_fingerprint
                             load_gpu = force_gpu if force_gpu is not None else state.preferred_gpu
+                            rs_budget_mb: int | None = None
+                            if state.backend_type == "rustingstrata" and gpu_managed:
+                                rs_gpu = (
+                                    placement.required_gpu_indices[0]
+                                    if placement.required_gpu_indices
+                                    else load_gpu
+                                )
+                                auto = await self._rustingstrata_auto_budget(
+                                    state,
+                                    backend,
+                                    preferred_gpu=rs_gpu,
+                                    release=allow_pressure_eviction,
+                                )
+                                if auto is not None:
+                                    load_gpu, rs_budget_mb = auto
+                                    minimum = await backend.minimum_vram_mb(state.extra_config)
+                                    if rs_budget_mb < minimum:
+                                        from ocabra.core.scheduler import InsufficientVRAMError
+
+                                        raise InsufficientVRAMError(
+                                            f"RustingStrata needs at least {minimum} MB of VRAM "
+                                            f"for this configuration (dense weights, K/V and "
+                                            f"buffers plus the smallest expert pool), and GPU "
+                                            f"{load_gpu} can give it {rs_budget_mb} MB"
+                                            + (
+                                                " even unloading oCabra's models"
+                                                if allow_pressure_eviction
+                                                else ""
+                                            )
+                                            + ": lower the context or the parallel slots, "
+                                            "or free the memory other programs hold"
+                                        )
+                                    vram_needed = rs_budget_mb
                             if background_load and force_gpu is None and gpu_managed:
                                 load_gpu = await self._background_load_gpu(
                                     vram_needed, placement.base_allowed_gpus, load_gpu
@@ -3411,6 +3489,17 @@ class ModelManager:
                             effective_extra = await self._resolve_use_case_extra(
                                 state, gpu_indices, gpu_managed
                             )
+                            if rs_budget_mb is not None and isinstance(effective_extra, dict):
+                                from ocabra.backends.rustingstrata_backend import AUTO_BUDGET_KEY
+
+                                section = effective_extra.get("rustingstrata")
+                                effective_extra = {
+                                    **effective_extra,
+                                    "rustingstrata": {
+                                        **(section if isinstance(section, dict) else {}),
+                                        AUTO_BUDGET_KEY: rs_budget_mb,
+                                    },
+                                }
                             rebalanced = (placement.split_rebalance or {}).get("tensor_split")
                             if rebalanced and isinstance(effective_extra, dict):
                                 section = effective_extra.get("llama_cpp")
@@ -4189,7 +4278,9 @@ class ModelManager:
                         for key, mb in locks.items()
                         if key != model_id and not is_reservation(key)
                     )
-                    service_locked = sum(int(mb) for key, mb in locks.items() if is_reservation(key))
+                    service_locked = sum(
+                        int(mb) for key, mb in locks.items() if is_reservation(key)
+                    )
                     total = int(getattr(gpu_state, "total_vram_mb", 0) or 0)
                     if total > 0:
                         capped = min(free, total - model_locked) - service_locked
