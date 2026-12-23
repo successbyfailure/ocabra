@@ -16,6 +16,49 @@ y cómo rinde cada modelo, en [`/docs/models`](/docs/models).
 
 ---
 
+## 0.219.0 — 2026-12-23
+
+- **«Get models» recomienda qué instalar en cada servidor.** Según la GPU, la
+  RAM y el disco propone parejas de modelo y backend, con la velocidad medida y
+  en qué tarjeta, y las instala con un clic: backend, descarga y alta. Lo que
+  no tiene una medida comparable lo dice. En una NVIDIA de 24 GB propone
+  `gemma4:26b` y `ornith-1.5:35b`. Por API: `GET /ocabra/recommendations`,
+  `POST /ocabra/recommendations/{id}/install` y
+  `GET /ocabra/recommendations/installs`.
+- **Un GGUF descargado para RustingStrata ya carga.** Quedaba dado de alta sin
+  la ruta del fichero.
+- **Tu `max_tokens` gana siempre al configurado.** Si mandabas el tope de
+  salida o la penalización de repetición con un nombre (`max_tokens`,
+  `repeat_penalty`) y la configuración del modelo o del agente lo traía con el
+  otro (`max_completion_tokens`, `repetition_penalty`), podía ganar el
+  configurado. Solo siguen mandando los valores que el perfil marca como
+  obligatorios (`enforce`).
+- **Los subagentes heredan el muestreo de tu petición.** `delegate_*` y
+  `spawn_*` usan la temperatura, el tope de salida y el resto del muestreo que
+  mandaste. `stop`, `response_format`, `tools` y `tool_choice` no se heredan.
+- **Los resultados grandes de herramientas ya no se pierden en los agentes.**
+  Cuando una herramienta devuelve más de 256 KB, el modelo recibe el principio
+  con un aviso y puede leer el resto o buscar en él con `read_tool_result`. Lo
+  guardado (8 MB por defecto, `MCP_RESULT_STORE_MAX_BYTES`) vive solo en
+  memoria durante esa petición.
+- **Dar de alta un modelo de llama.cpp solo con su ruta ya no lo deja en la
+  CPU con 4096 tokens.** `POST /ocabra/models` y
+  `POST /ocabra/logical-models/{key}/deployments` le ponen la configuración
+  automática, igual que una descarga. Si mandas alguna opción de arranque, se
+  guarda tal cual. Los avisos llegan en `setup_warnings` (en el segundo,
+  `setupWarnings`), también en `POST /ocabra/registry/local/register`.
+- **`POST /ocabra/models/{id}/auto-placement` dice cuándo falta RAM.** Si el
+  modelo no cabe solo por la memoria del sistema, la respuesta trae `reason` y
+  `ram` con lo que falta.
+- **La VRAM de los modelos de llama.cpp con un preset ya probado sale más
+  ajustada.** Tras cargar se apuntaba la estimación teórica, unos 2 GB de más en
+  `gemma4:26b`. Ahora se usa la cifra validada u observada, nunca menos de lo
+  que ocupa el proceso.
+- **`OPENAI_AUDIO_MAX_PART_SIZE_MB` admite de 1 a 2048 y
+  `OPENAI_IMAGE_MAX_PART_SIZE_MB` de 1 a 512.** **Acción** si administras un
+  servidor: con un valor fuera de rango en `.env`, oCabra no arranca; desde el
+  panel devuelve 422.
+
 ## 0.218.3 — 2026-12-23
 
 - **Gemma 4 E2B/E4B ya no pierde contexto sin motivo.** En una GPU de 6 GB,
