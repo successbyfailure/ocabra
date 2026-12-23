@@ -69,7 +69,7 @@ async def test_sin_runtime_no_toca_nada(fast_sleep):
     mm, target = _manager()
     target.extra_config = {}
 
-    await mm._prepare_ollama_runtime_switch(target)
+    await mm.ollama._prepare_ollama_runtime_switch(target)
 
     mm.unload.assert_not_awaited()
     assert calls == []
@@ -94,7 +94,7 @@ async def test_anterior_libre_se_descarga_sin_esperar(fast_sleep):
     # Sin GPU conocida cuenta como hermano (el daemon coloca las capas solo).
     mm._states["ollama/gemma4:12b::nogpu"] = _state("ollama/gemma4:12b::nogpu")
 
-    await mm._prepare_ollama_runtime_switch(target)
+    await mm.ollama._prepare_ollama_runtime_switch(target)
 
     assert calls == []
     assert [c.args for c in mm.unload.await_args_list] == [
@@ -109,7 +109,7 @@ async def test_sin_gpu_preferida_cualquier_gpu_es_hermano(fast_sleep):
     mm, target = _manager(_state("ollama/gemma4:12b::ctx2k", current_gpu=[0]))
     target.preferred_gpu = None
 
-    await mm._prepare_ollama_runtime_switch(target)
+    await mm.ollama._prepare_ollama_runtime_switch(target)
 
     assert {c.args[0] for c in mm.unload.await_args_list} == {OLD, "ollama/gemma4:12b::ctx2k"}
 
@@ -126,7 +126,7 @@ async def test_anterior_ocupado_espera_a_que_se_vacie(fast_sleep):
 
     hooks.append(_free_on_third)
 
-    await mm._prepare_ollama_runtime_switch(target)
+    await mm.ollama._prepare_ollama_runtime_switch(target)
 
     assert calls == [0.5, 0.5, 0.5]
     mm.unload.assert_awaited_once_with(OLD, reason="runtime_context_switch")
@@ -139,7 +139,7 @@ async def test_anterior_ocupado_todo_el_plazo_falla_sin_descargar(fast_sleep):
     mm._in_flight[OLD] = 1
 
     with pytest.raises(RuntimeError, match="cannot switch Ollama context"):
-        await mm._prepare_ollama_runtime_switch(target)
+        await mm.ollama._prepare_ollama_runtime_switch(target)
 
     # max_drain_timeout_s=3 → 6 vueltas de 0,5 s.
     assert calls == [0.5] * 6

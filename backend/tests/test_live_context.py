@@ -655,7 +655,7 @@ async def test_forced_gpu_load_also_evicts_cheap_before_big(monkeypatch) -> None
     evict qwen3.8 while whisper plus a shrink is enough."""
     mm, state, _, ctx, free_mb = _elastic_manager(monkeypatch, free={0: 0, 1: 0})
     whisper = _with_idle_whisper(monkeypatch, mm, free_mb)
-    mm._reconcile_ollama_state = AsyncMock()
+    mm.ollama._reconcile_ollama_state = AsyncMock()
     mm._evict_for_space = AsyncMock(return_value=0)
     mm._evict_last_resort_for_space = AsyncMock(return_value=0)
     mm._get_pressure_eviction_candidates = MagicMock(

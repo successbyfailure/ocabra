@@ -439,6 +439,14 @@ Para todos los pasos:
   avisos `ollama_resident_model_unknown` nuevos y los modelos de Ollama
   aparecen igual en `/ocabra/models`.
 
+- **Hecho**: test previo en 440aca62 (`tests/core/test_ollama_runtime_switch.py`, 5 casos, 8 de 8 mutaciones detectadas), traslado en el commit siguiente (9 métodos a `core/ollama_inventory.py`; AST idéntico tras normalizar `self.x`, `await` y `with` iguales por método). Desviaciones:
+  - Recibe `load_locks` y `live_context_unsupported` (el mismo dict y el mismo set de la fachada) en vez de `ModelLocks` y `LiveContext`, que aún no existen; `sync_ollama_models` sigue haciendo `self._load_locks[id] = asyncio.Lock()` hasta el paso 4. Nadie reasigna ninguno de los dos [C].
+  - Se construye en `__init__` justo después de `_live_context_unsupported` (lo necesita), no tras `RequestTracker`; el resto del `__init__` queda en el mismo orden.
+  - `is_busy` va directo a `RequestTracker` (como dice «Qué recibe cada pieza»): sustituir `mm.is_busy` ya no intercepta la espera de `_prepare_ollama_runtime_switch`. Ningún test lo hacía en este camino (los 4 que lo sustituyen son de visión y del árbitro).
+  - La fachada llama a los privados de la pieza (`self.ollama._reconcile_ollama_state` en `start` y la admisión, `self.ollama._prepare_ollama_runtime_switch` en la carga, y el hook `reconcile_ollama`); no se renombran porque nadie fuera de `model_manager` los lee.
+  - Tests redirigidos a `mm.ollama`: 2 `patch.object` y 4 llamadas directas en `test_model_manager.py`, 1 asignación en `test_live_context.py`.
+  - `model_manager.py` deja de importar `urlparse` y `build_model_ref` (ya sin usos; ningún test los parchea ahí). Los eventos de log salen del logger `ocabra.core.ollama_inventory`; el nombre del logger no se escribe en los logs.
+
 ### Paso 4 — Puertas y locks por modelo a `vram_arbiter.py` · ~220 líneas · riesgo medio
 
 - G1: las tres reglas de rendición (`for_request`, `for_unload`,

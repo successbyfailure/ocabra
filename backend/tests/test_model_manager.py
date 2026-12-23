@@ -186,7 +186,7 @@ async def test_start_does_not_reload_reconciled_pin(worker_pool):
     with (
         patch.object(mm.catalog, "_load_configs_from_db", new=AsyncMock()),
         patch.object(mm, "_hydrate_last_request_at_from_redis", new=AsyncMock()),
-        patch.object(mm, "_reconcile_ollama_state", new=AsyncMock()),
+        patch.object(mm.ollama, "_reconcile_ollama_state", new=AsyncMock()),
         patch.object(mm, "_load_model", new=AsyncMock()) as load_model,
     ):
         state = await add_test_model(mm, load_policy="pin")
@@ -2005,7 +2005,7 @@ async def test_multi_gpu_admission_evicts_for_each_tensor_shard() -> None:
     mm = ModelManager(WorkerPool(), gpu_manager=gpu_manager)
 
     with (
-        patch.object(mm, "_reconcile_ollama_state", new=AsyncMock()) as reconcile,
+        patch.object(mm.ollama, "_reconcile_ollama_state", new=AsyncMock()) as reconcile,
         patch.object(mm, "_evict_for_space", new=AsyncMock(return_value=0)),
         patch.object(
             mm,
@@ -2477,7 +2477,7 @@ async def test_reconcile_ollama_state_adopts_untracked_resident_model():
         preferred_gpu=0,
     )
 
-    await mm._reconcile_ollama_state()
+    await mm.ollama._reconcile_ollama_state()
 
     state = mm._states[model_id]
     assert state.status == ModelStatus.LOADED
@@ -2523,7 +2523,7 @@ async def test_reconcile_ollama_state_refreshes_loaded_model_without_relocking()
         vram_used_mb=24_000,
     )
 
-    await mm._reconcile_ollama_state()
+    await mm.ollama._reconcile_ollama_state()
 
     gpu_manager.lock_vram.assert_not_awaited()
     assert mm._states[model_id].current_gpu == [1]
@@ -2552,7 +2552,7 @@ async def test_reconcile_ollama_state_warns_on_unknown_resident_model(caplog):
 
     mm = ModelManager(wp, gpu_manager=gpu_manager)
 
-    await mm._reconcile_ollama_state()
+    await mm.ollama._reconcile_ollama_state()
 
     gpu_manager.lock_vram.assert_not_awaited()
     assert wp.get_worker("some-stray-model:latest") is None
@@ -2566,7 +2566,7 @@ async def test_reconcile_ollama_state_is_a_noop_without_an_ollama_backend():
     wp = WorkerPool()
     mm = ModelManager(wp)
 
-    await mm._reconcile_ollama_state()
+    await mm.ollama._reconcile_ollama_state()
 
 
 class _BitnetPortBackend(BackendInterface):
