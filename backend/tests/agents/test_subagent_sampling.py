@@ -200,3 +200,49 @@ async def test_runner_merges_sampling_over_reasoning(monkeypatch):
         parent_sampling={"temperature": 0.1},
     )
     assert executor.run.await_args.args[2] == {"reasoning_effort": "low", "temperature": 0.1}
+
+
+# ── Alias del mismo ajuste: gana siempre lo que pidió la petición ──
+
+
+_ALIAS_CASES = [
+    ({"max_tokens": 77}, {"max_completion_tokens": 500}, "max_tokens", "max_completion_tokens"),
+    ({"max_completion_tokens": 77}, {"max_tokens": 500}, "max_completion_tokens", "max_tokens"),
+    ({"repeat_penalty": 1.05}, {"repetition_penalty": 1.3}, "repeat_penalty", "repetition_penalty"),
+    ({"repetition_penalty": 1.05}, {"repeat_penalty": 1.3}, "repetition_penalty", "repeat_penalty"),
+]
+
+
+@pytest.mark.parametrize(("request_opts", "child_defaults", "kept", "dropped"), _ALIAS_CASES)
+@pytest.mark.asyncio
+async def test_child_alias_default_does_not_shadow_parent_request(
+    monkeypatch, request_opts, child_defaults, kept, dropped
+):
+    parent = _agent(slug="parent", subagents=["child"])
+    child = _agent(slug="child", request_defaults=dict(child_defaults))
+    parent_worker = FakeWorker([_call("delegate_child"), _assistant_response(content="ok")])
+    child_worker = FakeWorker([_assistant_response(content="hecho")])
+    executor = _wire(
+        monkeypatch,
+        {"parent": parent, "child": child},
+        {"parent": parent_worker, "child": child_worker},
+    )
+    await _run_parent(executor, parent, request_opts, parent_worker, stream=False)
+    body = child_worker.calls[0]
+    assert body[kept] == request_opts[kept]
+    assert dropped not in body
+
+
+@pytest.mark.parametrize(("request_opts", "agent_defaults", "kept", "dropped"), _ALIAS_CASES)
+@pytest.mark.asyncio
+async def test_direct_request_alias_wins_over_agent_default(
+    request_opts, agent_defaults, kept, dropped
+):
+    agent = _agent(slug="bot", request_defaults=dict(agent_defaults))
+    worker = FakeWorker([_assistant_response(content="ok")])
+    await AgentExecutor(_registry()).run(
+        agent, [{"role": "user", "content": "x"}], dict(request_opts), _user(), worker
+    )
+    body = worker.calls[0]
+    assert body[kept] == request_opts[kept]
+    assert dropped not in body

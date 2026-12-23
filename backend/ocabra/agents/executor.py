@@ -71,6 +71,7 @@ from ocabra.agents.translation import (
 from ocabra.agents.tree_budget import AgentTreeBudget
 from ocabra.api._deps_auth import UserContext
 from ocabra.config import settings
+from ocabra.core.param_aliases import without_shadowed_aliases
 
 logger = structlog.get_logger(__name__)
 
@@ -1774,7 +1775,10 @@ class AgentExecutor:
             ]
         loop_messages = _ensure_system_prompt(history, agent.system_prompt)
         # Apply request_defaults from the agent (caller body wins).
-        defaults = agent.request_defaults or {}
+        # A default under another name of a setting the request sets
+        # (max_completion_tokens vs max_tokens…) is dropped, or the one read
+        # first downstream would win over the request.
+        defaults = without_shadowed_aliases(agent.request_defaults or {}, request_options)
         merged_options: dict[str, Any] = {**defaults, **request_options}
         for key in ("tool_choice", "tools", "messages", "model", "stream", "stream_options"):
             merged_options.pop(key, None)

@@ -665,3 +665,42 @@ async def test_request_defaults_enforce_wins_over_the_client():
     assert merged["temperature"] == 0.3
     assert "enforce" not in merged and "missing" not in merged
     assert profile.request_defaults["enforce"] == ["reasoning_effort", "missing"]
+
+
+@pytest.mark.parametrize(
+    ("body_opts", "defaults", "kept", "dropped"),
+    [
+        ({"max_tokens": 77}, {"max_completion_tokens": 500}, "max_tokens", "max_completion_tokens"),
+        ({"max_completion_tokens": 77}, {"max_tokens": 500}, "max_completion_tokens", "max_tokens"),
+        (
+            {"repeat_penalty": 1.05},
+            {"repetition_penalty": 1.3},
+            "repeat_penalty",
+            "repetition_penalty",
+        ),
+    ],
+)
+def test_request_defaults_alias_does_not_shadow_client_value(body_opts, defaults, kept, dropped):
+    """Un default con el otro nombre del mismo ajuste no se cuela junto al del cliente:
+    ``max_completion_tokens`` se mira antes que ``max_tokens`` y ganaría el default."""
+    from ocabra.api.openai._deps import merge_profile_defaults
+
+    profile = _FakeProfile(
+        profile_id="p", base_model_id="vllm/Qwen/Qwen3-8B", request_defaults=dict(defaults)
+    )
+    merged = merge_profile_defaults(profile, {"model": "p", **body_opts})
+    assert merged[kept] == body_opts[kept]
+    assert dropped not in merged
+
+
+def test_enforced_default_is_not_bypassed_through_its_alias():
+    from ocabra.api.openai._deps import merge_profile_defaults
+
+    profile = _FakeProfile(
+        profile_id="p",
+        base_model_id="vllm/Qwen/Qwen3-8B",
+        request_defaults={"max_completion_tokens": 500, "enforce": ["max_completion_tokens"]},
+    )
+    merged = merge_profile_defaults(profile, {"model": "p", "max_tokens": 9000})
+    assert merged["max_completion_tokens"] == 500
+    assert "max_tokens" not in merged

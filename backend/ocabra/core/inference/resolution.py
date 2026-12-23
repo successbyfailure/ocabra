@@ -25,6 +25,7 @@ from ocabra.core.inference.loading import (
     _ensure_worker_loaded,
     _snapshot_pre_load,
 )
+from ocabra.core.param_aliases import aliases_of, without_shadowed_aliases
 from ocabra.core.runtime_coordinator import (
     OutputTokenLimitError,
     RuntimePlan,
@@ -591,11 +592,21 @@ def merge_profile_defaults(profile: ModelProfile, body: dict) -> dict:
     enforce = defaults.pop("enforce", None)
     routed = _ROUTER_DEFAULTS.get()
     router_defaults = routed[1] if routed and routed[0] == profile.profile_id else {}
-    merged: dict[str, Any] = {**defaults, **router_defaults, **body}
+    # A default must not sit next to the client's value under another name
+    # of the same setting (max_tokens / max_completion_tokens…): the one read
+    # first would win. See core/param_aliases.
+    merged: dict[str, Any] = {
+        **without_shadowed_aliases(without_shadowed_aliases(defaults, router_defaults), body),
+        **without_shadowed_aliases(router_defaults, body),
+        **body,
+    }
     if isinstance(enforce, list):
         for key in enforce:
             if isinstance(key, str) and key in defaults:
                 merged[key] = defaults[key]
+                # Nor can the client get round an enforced value by its alias.
+                for alias in aliases_of(key):
+                    merged.pop(alias, None)
     # Ejecución de benchmark con «muestreo del fabricante»: solo la clave de
     # servicio de los benchmarks lo activa (ver benchmarks/sampling_override).
     from ocabra.benchmarks.sampling_override import apply_override
