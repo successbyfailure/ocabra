@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from ocabra.api._deps_auth import UserContext, require_role
-from ocabra.config import settings
+from ocabra.config import OPENAI_AUDIO_MAX_PART_SIZE_MB_LIMIT, settings
 from ocabra.database import AsyncSessionLocal
 from ocabra.db.model_config import (
     get_global_schedule_rows,
@@ -67,7 +67,10 @@ class ServerConfigPatch(BaseModel):
         alias="inferenceRequestTimeoutSeconds",
     )
     openai_audio_max_part_size_mb: int | None = Field(
-        default=None, alias="openaiAudioMaxPartSizeMb"
+        default=None,
+        ge=1,
+        le=OPENAI_AUDIO_MAX_PART_SIZE_MB_LIMIT,
+        alias="openaiAudioMaxPartSizeMb",
     )
     whisper_startup_timeout_seconds: int | None = Field(
         default=None, alias="whisperStartupTimeoutSeconds"

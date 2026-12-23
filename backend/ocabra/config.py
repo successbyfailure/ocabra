@@ -7,6 +7,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Single source of truth for the backend version (also in frontend/package.json).
 APP_VERSION = "0.218.3"
 
+# Upper bounds for the per-part multipart upload caps. Starlette spools each
+# part to a temp file past 1 MB, so the cap is about disk and time, not RAM.
+# 2048 MB of audio is ~18 h of 16 kHz mono WAV, or ~3 h of 48 kHz stereo: far
+# beyond one transcription request (long jobs go through /v1/batches). 512 MB
+# of image is more than an uncompressed 16-bit RGBA 8K frame (~265 MB), and
+# 20x OpenAI's 25 MB limit. A value above them is a typo (an extra zero, KB
+# for MB), not a real need.
+OPENAI_AUDIO_MAX_PART_SIZE_MB_LIMIT = 2048
+OPENAI_IMAGE_MAX_PART_SIZE_MB_LIMIT = 512
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -564,7 +574,12 @@ class Settings(BaseSettings):
 
     # OpenAI audio uploads
     # Maximum allowed size per multipart part (in MB) for /v1/audio/transcriptions.
-    openai_audio_max_part_size_mb: int = 256
+    openai_audio_max_part_size_mb: int = Field(
+        default=256,
+        ge=1,
+        le=OPENAI_AUDIO_MAX_PART_SIZE_MB_LIMIT,
+        description="Max size in MB of each multipart part uploaded to /v1/audio/transcriptions.",
+    )
     # Whisper worker startup deadline (seconds). Diarization cold starts may need extra time.
     whisper_startup_timeout_s: int = 300
 
@@ -1090,6 +1105,7 @@ class Settings(BaseSettings):
     openai_image_max_part_size_mb: int = Field(
         default=25,
         ge=1,
+        le=OPENAI_IMAGE_MAX_PART_SIZE_MB_LIMIT,
         description="Max size in MB for image uploads at /v1/images/edits and /v1/images/upscale.",
     )
     # Cap for the video segment uploaded to /ocabra/video/upscale. Segments are

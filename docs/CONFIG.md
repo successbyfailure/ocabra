@@ -195,8 +195,8 @@ mundo: se pueden añadir a `.env`, pero rara vez hace falta.
 | `BENCHMARK_DIAGNOSIS_RETENTION_DAYS` | `30` | .env (avanzado; casi nunca hace falta) | Días que se guardan los diagnósticos de fallos terminados (0 = siempre). |
 | `BENCHMARK_GIT_TOKEN` | — | .env (avanzado; casi nunca hace falta) | Token de solo lectura si algún repositorio de datasets es privado. |
 | `BENCHMARK_CORRALA_DATABASE_URL` | — | .env (avanzado; casi nunca hace falta) | Corrala resetea por completo esta base. Vacío crea <DATABASE_URL>_bench. |
-| `OPENAI_AUDIO_MAX_PART_SIZE_MB` | `256` | Backends (tarjeta del backend) | Tamaño máximo por parte multipart en /v1/audio/transcriptions y en /v1/images/edits (MB). |
-| `OPENAI_IMAGE_MAX_PART_SIZE_MB` | `25` | .env (avanzado; casi nunca hace falta) | Tamaño máximo por parte multipart en /v1/audio/transcriptions y en /v1/images/edits (MB). |
+| `OPENAI_AUDIO_MAX_PART_SIZE_MB` | `256` | Backends (tarjeta del backend) | Tamaño máximo por parte multipart en /v1/audio/transcriptions (1–2048) y en /v1/images/edits y /v1/images/upscale (1–512), en MB. Fuera de rango, la api no arranca. |
+| `OPENAI_IMAGE_MAX_PART_SIZE_MB` | `25` | .env (avanzado; casi nunca hace falta) | Tamaño máximo por parte multipart en /v1/audio/transcriptions (1–2048) y en /v1/images/edits y /v1/images/upscale (1–512), en MB. Fuera de rango, la api no arranca. |
 | `VIDEO_UPSCALE_MAX_UPLOAD_MB` | `512` | .env (avanzado; casi nunca hace falta) | Tamaño máximo del segmento de vídeo subido a /ocabra/video/upscale (MB). |
 | `IMAGE_URL_TTL_SECONDS` | `3600` | .env (avanzado; casi nunca hace falta) | Segundos antes de borrar una imagen generada con response_format=url. |
 

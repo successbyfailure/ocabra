@@ -64,7 +64,7 @@ const DEFAULTS: Record<string, { fields: Field[]; note?: string }> = {
   whisper: {
     fields: [
       { key: "whisperStartupTimeoutSeconds", label: "Tiempo máximo de arranque (s)", kind: "number", min: 1 },
-      { key: "openaiAudioMaxPartSizeMb", label: "Tamaño máximo por trozo de audio (MB)", kind: "number", min: 1, help: "Aplica a toda transcripción por /v1/audio." },
+      { key: "openaiAudioMaxPartSizeMb", label: "Tamaño máximo por trozo de audio (MB)", kind: "number", min: 1, max: 2048, help: "Aplica a toda transcripción por /v1/audio." },
     ],
   },
   tensorrt_llm: {
