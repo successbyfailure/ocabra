@@ -493,6 +493,30 @@ describe("ModelEditor", () => {
     expect(within(screen.getByTestId("device-placement")).getByLabelText("Preferida GPU 1")).toBeTruthy()
   })
 
+  it("an automatic preset that does not fit for lack of RAM says so (backends#57)", async () => {
+    const preset = {
+      id: "normal", profileId: "m", presetKey: "normal", label: "normal", contextMode: "fixed", contextTokens: 32768, parallelism: 1,
+      kvCacheDtype: "q8", placementPolicy: "forced", preferredGpus: [1], enabled: true, isDefault: true, priority: 10,
+      createdAt: null, updatedAt: null,
+      placement: { splitPolicy: null, splitMode: null, tensorSplit: null, gpuLayers: null, nCpuMoe: 41, auto: true },
+    }
+    api.profiles.listByModel.mockResolvedValue([
+      { profileId: "m", profileKind: "execution", baseModelId: "llamacpp_mks/m", displayName: "m", description: null, category: "llm",
+        loadOverrides: null, requestDefaults: null, assets: null, enabled: true, isDefault: true, routingTargets: null,
+        runtimePolicy: null, runtimePresets: [preset], aliases: [], createdAt: null, updatedAt: null },
+    ])
+    const reason = "Falta RAM del sistema: este reparto necesita 11.4 GB (más 1 GB de margen) y hay 9.5 GB disponibles de 24 GB."
+    modelEditorApi.autoPlacement.mockResolvedValue({
+      fits: false, placement: { gpu_layers: null, n_cpu_moe: 41 }, vramByGpu: {}, hostMb: 0, maxContext: 0, estimated: false,
+      reason, ram: { neededMb: 11700, availableMb: 9700, marginMb: 1024, totalMb: 24576 },
+    })
+    renderEditor("capacity")
+    expect(await screen.findByText("Peldaño «normal»")).toBeTruthy()
+    // Antes: «No cabe así ni dejando en la RAM todo lo posible», sin decir que era la RAM.
+    expect(await screen.findByText(new RegExp(reason.replace(/[.()]/g, "\\$&")), {}, { timeout: 3000 })).toBeTruthy()
+    expect(screen.queryByText(/ni dejando en la RAM todo lo posible/)).toBeNull()
+  })
+
   it("embedding models get the encoder canvas and no preset ladder", async () => {
     modelEditorApi.get.mockResolvedValue(
       model({

@@ -285,6 +285,11 @@ class _Projector:
         self.lazy_mb: int = 0
         #: Some projection came back but went over ``host_limit_mb``.
         self.hit_ram_limit = False
+        #: The least RAM a split that fits the GPUs needed when even that one
+        #: did not fit in RAM: ``{"needed_mb", "limit_mb"}`` (see
+        #: ``note_ram_short``), so «does not fit» can say it is the RAM and
+        #: by how much. None while nothing failed for RAM alone.
+        self.ram_short: dict[str, int] | None = None
         #: The backend returned no projection at all (no llama-fit-params).
         self.unavailable = False
         #: MiB of MoE experts per layer (GGUF), to size the expert cache.
@@ -292,6 +297,15 @@ class _Projector:
         #: The model's config sets its micro-batch: the plan keeps it.
         section = self._extra.get("llama_cpp") if isinstance(self._extra, dict) else None
         self.fixed_ubatch = bool(isinstance(section, dict) and section.get("ubatch_size"))
+
+    def note_ram_short(self, host_mb: int, limit_mb: int | None) -> None:
+        """Remember that a split fitting the GPUs needed ``host_mb`` of host
+        side and the RAM only had ``limit_mb`` (keeps the smallest need)."""
+        if limit_mb is None:
+            return
+        need = int(self.ram_need(int(host_mb or 0)))
+        if self.ram_short is None or need < self.ram_short["needed_mb"]:
+            self.ram_short = {"needed_mb": need, "limit_mb": int(limit_mb)}
 
     async def __call__(self, gpus: list[int], overrides: dict[str, Any]) -> dict | None:
         extra = copy.deepcopy(self._extra)
@@ -530,7 +544,12 @@ async def min_offload(
         return balanced
 
     def _result(n: int, proj: dict) -> tuple[int | None, dict | None]:
-        return (None, None) if proj.get("over_ram") else (n, proj)
+        if proj.get("over_ram"):
+            # The fewest layers in RAM that fit the GPUs is also the split
+            # that needs the least RAM (see above): that is what is missing.
+            project.note_ram_short(int(proj.get("host_mb") or 0), project.host_limit_mb)
+            return None, None
+        return n, proj
 
     best = await _try(layers)
     if best is None:
@@ -810,6 +829,7 @@ async def _split_to_ram(
     elif ctx and not _mapped_fits(project, host_mb):
         # Mapped, it would only fit by counting the ARC: the host would page.
         project.hit_ram_limit = True
+        project.note_ram_short(host_mb, (project.offload_limit_mb or 0) - project.arc_mb)
         return 0, placement, proj
     return ctx, placement, proj
 
@@ -1046,10 +1066,14 @@ async def _plan_setup(
                 "No cabe en las GPU elegidas: marca también la CPU para dejar parte en RAM."
             )
         elif project.hit_ram_limit and ram_limit_mb is not None:
+            short = ram_shortfall(project)
             plan.warnings.append(
-                "No cabe ni repartido entre GPU y RAM: haría falta más RAM libre de la que "
-                f"hay ({ram_limit_mb / 1024:.1f} GB disponibles). Prueba una cuantización "
-                "más pequeña."
+                f"No cabe ni repartido entre GPU y RAM. {short['message']} Prueba una "
+                "cuantización más pequeña o libera RAM."
+                if short
+                else "No cabe ni repartido entre GPU y RAM: haría falta más RAM libre de la "
+                f"que hay ({ram_limit_mb / 1024:.1f} GB disponibles). Prueba una "
+                "cuantización más pequeña."
             )
         else:
             plan.warnings.append(
@@ -1283,6 +1307,42 @@ async def apply_setup(registry: Any, profile: Any, plan: SetupPlan) -> list[str]
     return [r.key for r in plan.rungs]
 
 
+def ram_shortfall(project: _Projector) -> dict[str, Any] | None:
+    """What is missing when a plan failed for host RAM alone, or None.
+
+    ``{"needed_mb", "available_mb", "margin_mb", "total_mb", "message"}``:
+    ``needed_mb`` is what the least RAM-hungry split that fits the GPUs must
+    keep resident, ``available_mb`` what the host had for it (MemAvailable,
+    plus the reclaimable ZFS ARC when it gives way) and ``margin_mb`` what
+    oCabra keeps free on top (``host_memory.RAM_MARGIN_MB``). Before, the
+    editor's «Auto» answered ``vramByGpu {}``, ``maxContext 0`` and «No cabe
+    así ni dejando en la RAM todo lo posible» on a VM with 9.7 GB of its 24
+    available, without a word about RAM (tester, 2026-12-22, backends#57).
+    """
+    from ocabra.core import host_memory
+
+    short = project.ram_short
+    if not short:
+        return None
+    margin = host_memory.RAM_MARGIN_MB
+    available = max(0, int(short["limit_mb"]) + margin)
+    needed = int(short["needed_mb"])
+    mem = host_memory.read_host_memory() or {}
+    total = int(mem.get("total_mb") or 0)
+    of_total = f" de {total / 1024:.0f} GB" if total else ""
+    return {
+        "needed_mb": needed,
+        "available_mb": available,
+        "margin_mb": margin,
+        "total_mb": total,
+        "message": (
+            f"Falta RAM libre del sistema: este reparto necesita {needed / 1024:.1f} GB "
+            f"(más {margin / 1024:.0f} GB de margen) y hay {available / 1024:.1f} GB "
+            f"disponibles{of_total}."
+        ),
+    }
+
+
 _KV_TYPES = {"q8": "q8_0", "q4": "q4_0", "fp16": "f16", "bf16": "bf16", "fp8": "q8_0"}
 
 
@@ -1306,7 +1366,10 @@ async def plan_placement(
     llama.cpp's own (or the formula without ``llama-fit-params``), so the
     editor shows the same numbers the planner and the load use.
 
-    Returns ``{fits, placement, vram_by_gpu, host_mb, max_context, estimated}``.
+    Returns ``{fits, placement, vram_by_gpu, host_mb, max_context, estimated,
+    reason, ram}``: when it does not fit only because of the host RAM,
+    ``ram`` is :func:`ram_shortfall` and ``reason`` its message; both None
+    otherwise.
     """
     from ocabra.core import host_memory
     from ocabra.core import vram_planner as vp
@@ -1355,7 +1418,10 @@ async def plan_placement(
     context = max(GRANULARITY, int(context) // GRANULARITY * GRANULARITY)
 
     def _out(fits: bool, placement: dict[str, Any], proj: dict | None, max_ctx: int) -> dict:
+        short = None if fits else ram_shortfall(project)
         return {
+            "reason": short["message"] if short else None,
+            "ram": {k: v for k, v in short.items() if k != "message"} if short else None,
             "warning": cuda_broken,
             "fits": fits,
             "placement": placement,

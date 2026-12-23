@@ -33,6 +33,10 @@ export interface AutoPlacementResult {
   maxContext: number
   /** Sin llama-fit-params: estimación por fórmula. */
   estimated: boolean
+  /** Si no cabe solo por falta de RAM del sistema: el motivo, listo para mostrar. */
+  reason?: string | null
+  /** Y las cifras: lo que necesita el reparto, lo disponible y el margen (MB). */
+  ram?: { neededMb: number; availableMb: number; marginMb: number; totalMb: number } | null
 }
 
 export interface AutoSetupResult {

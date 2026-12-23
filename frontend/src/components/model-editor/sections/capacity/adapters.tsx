@@ -277,6 +277,7 @@ function writeAutoPlacement(form: RuntimePresetCreate, marked: number[], res: Au
 function describeAuto(res: AutoPlacementResult, marked: number[], cpu: boolean, gpus: GPUState[]): string {
   const name = (i: number) => `#${i} ${shortGpuName(gpus.find((g) => g.index === i)?.name)}`
   if (!res.fits) {
+    if (res.reason) return `No cabe. ${res.reason} Libera RAM, baja el contexto o usa una cuantización más pequeña.`
     return cpu || !marked.length
       ? "No cabe así ni dejando en la RAM todo lo posible: baja el contexto, las peticiones o la precisión de la KV."
       : "No cabe solo en las GPUs marcadas: marca la CPU para dejar parte en la RAM (más lento) o baja el contexto."

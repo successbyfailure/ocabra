@@ -1785,6 +1785,9 @@ async def auto_placement(
     ``n_cpu_moe``, ``split_mode``, ``tensor_split``: what the rung should
     store), ``vramByGpu`` and ``hostMb`` (projected), ``maxContext`` (the
     largest that placement holds) and ``estimated`` (formula, no llama-fit).
+    When it does not fit only for lack of system RAM: ``reason`` (the text to
+    show) and ``ram`` (``neededMb``, ``availableMb``, ``marginMb``,
+    ``totalMb``); both null otherwise.
     """
     from ocabra.core.auto_setup import plan_placement
 
@@ -1814,6 +1817,17 @@ async def auto_placement(
         "hostMb": out["host_mb"],
         "maxContext": out["max_context"],
         "estimated": out["estimated"],
+        "reason": out.get("reason"),
+        "ram": (
+            {
+                "neededMb": out["ram"]["needed_mb"],
+                "availableMb": out["ram"]["available_mb"],
+                "marginMb": out["ram"]["margin_mb"],
+                "totalMb": out["ram"]["total_mb"],
+            }
+            if out.get("ram")
+            else None
+        ),
     }
 
 
