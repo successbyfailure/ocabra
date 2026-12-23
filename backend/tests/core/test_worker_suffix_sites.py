@@ -67,7 +67,7 @@ async def test_a_gguf_preset_worker_shares_capabilities_with_its_own_base(monkey
     worker.capabilities = BackendCapabilities(chat=True, vision=True)
     mm = _mm(repo, base, worker)
 
-    await mm._share_capabilities_with_base(worker)
+    await mm.catalog._share_capabilities_with_base(worker)
 
     assert base.capabilities.vision is True
     assert repo.capabilities.vision is False  # used to land here
@@ -80,16 +80,16 @@ async def test_a_gguf_deployment_does_not_share_capabilities_with_the_repo(monke
     base = _state(GGUF, status=ModelStatus.LOADED)
     base.capabilities = BackendCapabilities(chat=True, vision=True)
     mm = _mm(repo, base)
-    await mm._share_capabilities_with_base(base)
+    await mm.catalog._share_capabilities_with_base(base)
     assert repo.capabilities.vision is False
 
 
 def test_canonical_id_of_an_unknown_key_keeps_the_gguf_file():
     mm = _mm()
-    assert mm._canonical_runtime_model_id(GGUF) == GGUF
-    assert mm._canonical_runtime_model_id(WORKER) == GGUF
+    assert mm.catalog.canonical_id(GGUF) == GGUF
+    assert mm.catalog.canonical_id(WORKER) == GGUF
     assert (
-        mm._canonical_runtime_model_id("whisper/openai/whisper-large-v3-turbo::diarize")
+        mm.catalog.canonical_id("whisper/openai/whisper-large-v3-turbo::diarize")
         == "whisper/openai/whisper-large-v3-turbo"
     )
 
@@ -100,7 +100,7 @@ async def test_a_gguf_preset_worker_inherits_from_its_own_base():
     base.model_key = "mradermacher/Llama-eus-8B-GGUF::Llama-eus-8B.Q4_K_M"
     base.artifact = {"kind": "gguf", "file": "Llama-eus-8B.Q4_K_M.gguf"}
     mm = _mm(base)
-    mm._extract_llama_cpp_fingerprint = AsyncMock(return_value=(None, None, None))
+    mm.catalog._extract_llama_cpp_fingerprint = AsyncMock(return_value=(None, None, None))
     worker = await mm.add_model(WORKER, "llamacpp_mks", persist=False)
     assert worker.model_key == base.model_key
     assert worker.artifact == base.artifact

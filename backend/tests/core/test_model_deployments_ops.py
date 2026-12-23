@@ -154,7 +154,7 @@ async def model_pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         session.add(ModelProfileAlias(alias_id=f"{KEY}-old", profile_id=KEY))
         await session.commit()
     mm = ModelManager(worker_pool=None)
-    await mm._load_configs_from_db()
+    await mm.catalog._load_configs_from_db()
     pr = ProfileRegistry()
     async with AsyncSessionLocal() as session:
         await pr.load_all(session)

@@ -273,3 +273,4 @@ class ManagerHooks:
     estimate_load_footprint: Callable[..., Awaitable[tuple[int, bool]]]
     expected_load_seconds: Callable[..., Awaitable[int | None]]
     spawn: Callable[..., Any]
+    delete_keys_with_prefix: Callable[..., Awaitable[Any]]

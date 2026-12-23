@@ -34,13 +34,15 @@ from ocabra.core.capabilities import (
     heal_cached_capabilities,
     resolve_context_length_fallback,
 )
-from ocabra.core.config_keys import normalize_case
+from ocabra.core.model_catalog import (  # noqa: F401 - _deep_merge_dicts se reexporta
+    ModelCatalog,
+    _deep_merge_dicts,
+)
 from ocabra.core.model_manager_helpers import (
     estimate_bitnet_vram_from_config,
     estimate_llama_cpp_vram_from_config,
     estimate_vllm_vram_from_config,
     is_derived_worker_key,
-    promoted_columns_from_extra_config,
     resolve_bitnet_gpu_layers,
     resolve_llama_cpp_allowed_gpus,
     resolve_llama_cpp_gpu_layers,
@@ -49,10 +51,8 @@ from ocabra.core.model_manager_helpers import (
     strip_worker_suffix,
 )
 from ocabra.core.model_ref import (
-    LLAMA_CPP_FAMILY,
     build_model_ref,
     is_llama_cpp_family,
-    normalize_model_ref,
 )
 from ocabra.core.model_state import (  # noqa: F401 - ModelStatus & co. se reexportan
     ActiveRequest,
@@ -70,7 +70,6 @@ from ocabra.core.vram_arbiter import (
     rank_pressure_candidates,
     wait_for_reading,
 )
-from ocabra.db.model_config import LogicalModel, ModelConfig
 from ocabra.db.stats import ModelLoadStat
 from ocabra.redis_client import (
     delete_keys_with_prefix,
@@ -95,40 +94,6 @@ _WHISPER_RESERVATION_TTL_S = 120.0
 def _whisper_reservation_key(model_id: str) -> str:
     """GPU lock key of a whisper request's growth reservation."""
     return f"reserve:whisper:{model_id}"
-
-
-def _deep_merge_dicts(base: dict, patch: dict) -> dict:
-    """Recursively merge ``patch`` into a copy of ``base``.
-
-    A nested dict value is merged key-by-key rather than replaced wholesale;
-    any other value (scalar, list, None) overwrites. Keys present in
-    ``base`` but absent from ``patch`` are preserved. This is what keeps a
-    partial ``extra_config`` PATCH (e.g. the Models UI, which only knows
-    about its own form fields) from wiping backend-managed nested fields
-    like ``llama_cpp.model_path`` that were never part of the payload —
-    reproduced live 2026-10-29: saving qwen3.8:27b's config from the UI
-    silently dropped ``model_path``, breaking context-capacity planning for
-    every subsequent request until a worker reload.
-
-    A ``None`` value **removes** the key (JSON Merge Patch, RFC 7386): it is
-    how the UI clears a field. Storing the ``null`` instead left the option
-    "set to None", and every option reader (``_get_option`` & co.) returns a
-    present key as-is — so clearing ``ctx_size`` in the form either kept the
-    old value (when the key was omitted) or handed ``None`` to ``int()``.
-    Every option currently stored as ``null`` defaults to ``None``, so this
-    changes nothing for existing configs.
-    """
-    merged = dict(base)
-    for key, value in patch.items():
-        if value is None:
-            merged.pop(key, None)
-            continue
-        existing = merged.get(key)
-        if isinstance(existing, dict) and isinstance(value, dict):
-            merged[key] = _deep_merge_dicts(existing, value)
-        else:
-            merged[key] = value
-    return merged
 
 
 # Request kinds served by single-pass encoder models (see
@@ -256,12 +221,39 @@ def _wired(name: str) -> property:
     return property(_get, _set, _del, doc=f"Alias de ManagerWiring.{name}.")
 
 
+def _owned(piece: str, name: str) -> property:
+    """Alias ``mm.<name>`` del estado ``<name>`` que es de la pieza
+    ``mm.<piece>``: el mismo objeto, así que leerlo, mutarlo, reasignarlo o
+    borrarlo en la fachada lo hace en la pieza."""
+
+    def _get(self: "ModelManager") -> Any:
+        return getattr(getattr(self, piece), name)
+
+    def _set(self: "ModelManager", value: Any) -> None:
+        setattr(getattr(self, piece), name, value)
+
+    def _del(self: "ModelManager") -> None:
+        delattr(getattr(self, piece), name)
+
+    return property(_get, _set, _del, doc=f"Alias de {piece}.{name}.")
+
+
 class ModelManager:
     #: Métodos privados que se han ido a una pieza (deuda-codigo#2) → atributo
     #: de la fachada donde viven ahora. Asignarlos en la fachada (``mm._x =
     #: AsyncMock()``) ya no intercepta nada, así que ``__setattr__`` lo rechaza
     #: en vez de dejar que el test pase sin probar nada.
-    _MOVED: ClassVar[dict[str, str]] = {}
+    _MOVED: ClassVar[dict[str, str]] = {
+        # Paso 1: ModelCatalog.
+        "_load_configs_from_db": "catalog._load_configs_from_db",
+        "_derived_extra_config": "catalog._derived_extra_config",
+        "_share_capabilities_with_base": "catalog._share_capabilities_with_base",
+        "_parse_datetime": "catalog._parse_datetime",
+        "_extract_llama_cpp_fingerprint": "catalog._extract_llama_cpp_fingerprint",
+        "_canonical_runtime_model_id": "catalog.canonical_id",
+        "_notify_event_listeners": "catalog._notify_event_listeners",
+        "_run_event_listener": "catalog._run_event_listener",
+    }
 
     _worker_pool = _wired("worker_pool")
     _gpu_manager = _wired("gpu_manager")
@@ -270,6 +262,11 @@ class ModelManager:
     _session_registry = _wired("session_registry")
     _duration_estimator = _wired("duration_estimator")
     _batch_priority = _wired("batch_priority")
+
+    _states = _owned("catalog", "_states")
+    _persisted_model_ids = _owned("catalog", "_persisted_model_ids")
+    _default_backends = _owned("catalog", "_default_backends")
+    _event_listeners = _owned("catalog", "_event_listeners")
 
     def __setattr__(self, name: str, value: Any) -> None:
         piece = self._MOVED.get(name)
@@ -282,14 +279,33 @@ class ModelManager:
         # (``self._gpu_manager``…) leen y escriben aquí.
         self._wiring = ManagerWiring()
         self._worker_pool = worker_pool
+        # Lo que las piezas piden a la fachada, resuelto al llamarse para que
+        # sustituir ``mm.unload`` o parchear ``model_manager.publish`` en un
+        # test siga interceptando la llamada (ver ManagerHooks).
+        self._hooks = ManagerHooks(
+            unload=lambda *a, **k: self.unload(*a, **k),
+            publish_event=lambda *a, **k: self._publish_event(*a, **k),
+            persist_state=lambda *a, **k: self._persist_state(*a, **k),
+            alert=lambda *a, **k: publish_system_alert(*a, **k),
+            notify_listeners=lambda *a, **k: self.catalog._notify_event_listeners(*a, **k),
+            forget_worker_pid=lambda *a, **k: self._forget_worker_pid(*a, **k),
+            reconcile_ollama=lambda *a, **k: self._reconcile_ollama_state(*a, **k),
+            estimate_load_footprint=lambda *a, **k: self._estimate_load_footprint(*a, **k),
+            expected_load_seconds=lambda *a, **k: self.get_expected_load_seconds(*a, **k),
+            spawn=lambda *a, **k: self._create_background_task(*a, **k),
+            delete_keys_with_prefix=lambda *a, **k: delete_keys_with_prefix(*a, **k),
+        )
         # Automatic multi-GPU splits adapted to the free VRAM, per model
         # (core/split_rebalance): reused by the next loads for a while.
         self._rebalanced_splits: dict[str, dict] = {}
         self._gpu_manager = gpu_manager
         self._gpu_scheduler = gpu_scheduler
         self._service_manager = None
-        self._states: dict[str, ModelState] = {}
         self._load_locks: dict[str, asyncio.Lock] = {}
+        # Configs, estados y oyentes de eventos (``self._states``… son alias).
+        # Los locks por modelo aún son de la fachada: el catálogo recibe el
+        # mismo dict (nadie lo reasigna; pasa al árbitro en el paso 4).
+        self.catalog = ModelCatalog(self._wiring, self._hooks, self._load_locks)
         # Global gate around GPU admission and ``backend.load()`` to serialise
         # cross-backend starts. Ollama's ``llama-server`` GPU discovery has a
         # hardcoded
@@ -332,11 +348,6 @@ class ModelManager:
         # Modelos con un vigilante de recarga de PIN en marcha, para no
         # arrancar dos (un unload puede notificarse por dos vias).
         self._pin_reload_watchers: set[str] = set()
-        self._persisted_model_ids: set[str] = set()
-        # model_key → default backend (``models.default_backend``); kept in sync
-        # by set_default_backend().
-        self._default_backends: dict[str, str] = {}
-        self._event_listeners: list[Callable[[dict], Awaitable[None]]] = []
         # In-flight request tracking
         self._in_flight: dict[str, int] = {}
         self._in_flight_lock = Lock()
@@ -438,21 +449,6 @@ class ModelManager:
         # ({"gpu", "mb", "used_at", "deadline"}), written as the GPU lock
         # ``reserve:whisper:<model_id>`` until the growth shows up.
         self._whisper_reservations: dict[str, dict[str, Any]] = {}
-        # Lo que las piezas piden a la fachada, resuelto al llamarse para que
-        # sustituir ``mm.unload`` o parchear ``model_manager.publish`` en un
-        # test siga interceptando la llamada (ver ManagerHooks).
-        self._hooks = ManagerHooks(
-            unload=lambda *a, **k: self.unload(*a, **k),
-            publish_event=lambda *a, **k: self._publish_event(*a, **k),
-            persist_state=lambda *a, **k: self._persist_state(*a, **k),
-            alert=lambda *a, **k: publish_system_alert(*a, **k),
-            notify_listeners=lambda *a, **k: self._notify_event_listeners(*a, **k),
-            forget_worker_pid=lambda *a, **k: self._forget_worker_pid(*a, **k),
-            reconcile_ollama=lambda *a, **k: self._reconcile_ollama_state(*a, **k),
-            estimate_load_footprint=lambda *a, **k: self._estimate_load_footprint(*a, **k),
-            expected_load_seconds=lambda *a, **k: self.get_expected_load_seconds(*a, **k),
-            spawn=lambda *a, **k: self._create_background_task(*a, **k),
-        )
 
     @asynccontextmanager
     async def _acquire_load_gate(self, purpose: str = "load"):
@@ -754,7 +750,7 @@ class ModelManager:
             return max_inflight
         if request_kind is not None and request_kind in ENCODER_REQUEST_KINDS:
             return max_inflight
-        canonical = self._canonical_runtime_model_id(model_id)
+        canonical = self.catalog.canonical_id(model_id)
         state = self._states.get(canonical) or self._states.get(model_id)
         if state is not None and state.capabilities is not None:
             caps = state.capabilities
@@ -777,14 +773,14 @@ class ModelManager:
         worker key. Requests already in flight are untouched — this only
         gates ``try_begin_request``, called before a request is admitted.
         """
-        canonical = self._canonical_runtime_model_id(model_id)
+        canonical = self.catalog.canonical_id(model_id)
         if enabled:
             self._maintenance_models.add(canonical)
         else:
             self._maintenance_models.discard(canonical)
 
     def is_in_maintenance(self, model_id: str) -> bool:
-        return self._canonical_runtime_model_id(model_id) in self._maintenance_models
+        return self.catalog.canonical_id(model_id) in self._maintenance_models
 
     def try_begin_request(
         self,
@@ -824,7 +820,7 @@ class ModelManager:
                 return None
             if request_class != "background":
                 self._background_only.discard(model_id)
-                self._background_only.discard(self._canonical_runtime_model_id(model_id))
+                self._background_only.discard(self.catalog.canonical_id(model_id))
             request_id = str(uuid.uuid4())
             self._in_flight[model_id] = current + 1
             self._fresh_until.pop(model_id, None)
@@ -2013,7 +2009,8 @@ class ModelManager:
         self._service_manager = service_manager
 
     def register_event_listener(self, listener: Callable[[dict], Awaitable[None]]) -> None:
-        self._event_listeners.append(listener)
+        """Ver :meth:`ModelCatalog.register_event_listener`."""
+        return self.catalog.register_event_listener(listener)
 
     def _create_background_task(
         self,
@@ -2146,7 +2143,7 @@ class ModelManager:
         logger.info("template_capabilities_warmed", models=read, unreadable=failed)
 
     async def start(self) -> None:
-        await self._load_configs_from_db()
+        await self.catalog._load_configs_from_db()
         await self._hydrate_last_request_at_from_redis()
         await self._purge_orphan_redis_states()
         await self._reconcile_ollama_state()
@@ -2292,91 +2289,6 @@ class ModelManager:
                     await task
                 setattr(self, task_attr, None)
 
-    async def _load_configs_from_db(self) -> None:
-        async with database.AsyncSessionLocal() as session:
-            result = await session.execute(sa.select(ModelConfig))
-            configs = list(result.scalars().all())
-
-            canonical_map: dict[str, tuple[ModelConfig, str]] = {}
-            duplicates: list[ModelConfig] = []
-            for cfg in configs:
-                try:
-                    canonical_model_id, backend_model_id = normalize_model_ref(
-                        cfg.backend_type, cfg.model_id
-                    )
-                except ValueError as exc:
-                    logger.warning(
-                        "invalid_model_config_skipped",
-                        model_id=cfg.model_id,
-                        backend_type=cfg.backend_type,
-                        error=str(exc),
-                    )
-                    continue
-
-                normalized_backend = str(cfg.backend_type or "").strip().lower()
-                if cfg.model_id != canonical_model_id:
-                    cfg.model_id = canonical_model_id
-                if cfg.backend_type != normalized_backend:
-                    cfg.backend_type = normalized_backend
-
-                if canonical_model_id in canonical_map:
-                    duplicates.append(cfg)
-                    continue
-                canonical_map[canonical_model_id] = (cfg, backend_model_id)
-
-            for duplicate in duplicates:
-                await session.delete(duplicate)
-
-            await session.commit()
-
-            logical_rows = (await session.execute(sa.select(LogicalModel))).scalars().all()
-            registry_meta = {row.model_key: row.registry_metadata for row in logical_rows}
-            self._default_backends = {row.model_key: row.default_backend for row in logical_rows}
-
-        for canonical_model_id, (cfg, backend_model_id) in canonical_map.items():
-            backend_type = str(cfg.backend_type or "").strip().lower()
-            self._states[canonical_model_id] = ModelState(
-                model_id=canonical_model_id,
-                # The id is ``<backend>/<model_key>``; what the backend needs
-                # (HF repo, Ollama tag, voice...) lives in the artifact.
-                backend_model_id=model_artifacts.backend_ref(cfg.artifact, backend_model_id),
-                model_key=cfg.model_key,
-                artifact=cfg.artifact,
-                display_name=cfg.display_name or backend_model_id,
-                backend_type=backend_type,
-                load_policy=LoadPolicy(cfg.load_policy),
-                pin_permanent=cfg.pin_permanent,
-                preferred_gpu=cfg.preferred_gpu,
-                extra_config=self._derived_extra_config(
-                    backend_type,
-                    cfg.artifact,
-                    cfg.extra_config,
-                    registry_meta.get(cfg.model_key),
-                ),
-                created_at=cfg.created_at,
-                updated_at=cfg.updated_at,
-            )
-            self._load_locks[canonical_model_id] = asyncio.Lock()
-            self._persisted_model_ids.add(canonical_model_id)
-
-    @staticmethod
-    def _derived_extra_config(
-        backend_type: str,
-        artifact: dict | None,
-        extra_config: dict | None,
-        registry_metadata: dict | None = None,
-    ) -> dict:
-        """In-memory extra_config: the persisted one plus what is derived and
-        never stored — the artifact's resolved file paths and the model's
-        upstream ``registry_metadata`` (kept here for the readers that expect
-        it in extra_config)."""
-        extra = model_artifacts.materialize(
-            backend_type, artifact, extra_config, model_artifacts.ollama_root()
-        )
-        if registry_metadata:
-            extra["registry_metadata"] = registry_metadata
-        return extra
-
     async def _purge_orphan_redis_states(self) -> None:
         """Drop ``model:state:*`` keys of models that no longer exist.
 
@@ -2440,7 +2352,7 @@ class ModelManager:
                 {
                     "event": event,
                     "model_id": model_id,
-                    "canonical_model_id": self._canonical_runtime_model_id(model_id),
+                    "canonical_model_id": self.catalog.canonical_id(model_id),
                     "new_status": state.status.value,
                 },
             )
@@ -2474,7 +2386,7 @@ class ModelManager:
             if not isinstance(payload, dict):
                 continue
 
-            parsed = self._parse_datetime(payload.get("last_request_at"))
+            parsed = self.catalog._parse_datetime(payload.get("last_request_at"))
             if parsed is not None:
                 state.last_request_at = parsed
 
@@ -2487,116 +2399,15 @@ class ModelManager:
                 if capabilities_populated(restored):
                     state.capabilities = heal_cached_capabilities(state, restored)
 
-    async def _share_capabilities_with_base(self, state: ModelState) -> None:
-        """Copy a derived worker's live capability flags to its base model.
-
-        Models with presets are only ever served by derived workers
-        (``<base>::<hash>``); the base state, which ``/v1/models`` and the
-        routers read, never loads, so it kept the name heuristic forever.
-        2026-11-15: ``ornith-1.5:35b`` loads its vision projector and answers
-        images, yet was listed (and routed) as ``vision: false``.
-
-        Only the boolean flags are shared: numeric fields (context, slots) are
-        the preset's own, and the public context comes from the presets.
-        A loaded base keeps its own live capabilities.
-        """
-        if not is_derived_worker_key(state.model_id):
-            return
-        base = self._states.get(strip_worker_suffix(state.model_id))
-        if base is None or base.status == ModelStatus.LOADED:
-            return
-        merged = base.capabilities.to_dict()
-        for key, value in state.capabilities.to_dict().items():
-            if isinstance(value, bool):
-                merged[key] = value
-        base.capabilities = BackendCapabilities.from_dict(merged)
-        # Persisted so the base keeps them ("cached") across restarts.
-        await self._persist_state(base.model_id)
-
-    @staticmethod
-    def _parse_datetime(value: object) -> datetime | None:
-        if not isinstance(value, str) or not value.strip():
-            return None
-
-        normalized = value.strip().replace("Z", "+00:00")
-        try:
-            parsed = datetime.fromisoformat(normalized)
-        except ValueError:
-            return None
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=UTC)
-        return parsed.astimezone(UTC)
-
     async def touch_last_request_at(self, model_id: str, at: datetime | None = None) -> None:
-        state = self._states.get(model_id)
-        if not state:
-            raise KeyError(f"Model '{model_id}' not configured")
-
-        state.last_request_at = at or datetime.now(UTC)
-        await self._persist_state(model_id)
+        """Ver :meth:`ModelCatalog.touch_last_request_at`."""
+        return await self.catalog.touch_last_request_at(model_id, at)
 
     async def mark_runtime_request(
-        self,
-        model_id: str,
-        required_tokens: int | None = None,
-        at: datetime | None = None,
+        self, model_id: str, required_tokens: int | None = None, at: datetime | None = None
     ) -> None:
-        """Record demand that should keep a high-context runtime resident.
-
-        Small requests routed through an already-loaded large context do not
-        normally extend its grace period. This is separate from the generic
-        LRU timestamp, which every successful request must still update.
-        """
-
-        state = self._states.get(model_id)
-        if state is None or not isinstance(state.extra_config, dict):
-            return
-        runtime = state.extra_config.get("_runtime")
-        if not isinstance(runtime, dict):
-            return
-        effective = int(runtime.get("effective_context") or 0)
-        default = int(runtime.get("default_context") or effective)
-        required = int(required_tokens or 0)
-        extend_small = bool(runtime.get("small_requests_extend_large_ttl", False))
-        if effective <= default or required > default or extend_small:
-            runtime["last_large_request_at"] = (at or datetime.now(UTC)).isoformat()
-            await self._persist_state(model_id)
-
-    def _notify_event_listeners(self, event: str, state: "ModelState") -> None:
-        if not self._event_listeners:
-            return
-
-        payload = {
-            "event": event,
-            "model_id": state.model_id,
-            "backend_type": state.backend_type,
-            "display_name": state.display_name,
-            "load_policy": state.load_policy.value,
-            "new_status": state.status.value,
-            "status": state.status.value,
-        }
-        for listener in list(self._event_listeners):
-            self._create_background_task(
-                self._run_event_listener(listener, payload),
-                task_name=f"listener:{payload.get('event')}:{payload.get('model_id')}",
-                model_id=payload.get("model_id"),
-                event=payload.get("event"),
-            )
-
-    async def _run_event_listener(
-        self,
-        listener: Callable[[dict], Awaitable[None]],
-        payload: dict,
-    ) -> None:
-        try:
-            await listener(payload)
-        except Exception as exc:
-            logger.warning(
-                "model_event_listener_failed",
-                lifecycle_event=payload.get("event"),
-                model_id=payload.get("model_id"),
-                error=str(exc),
-            )
+        """Ver :meth:`ModelCatalog.mark_runtime_request`."""
+        return await self.catalog.mark_runtime_request(model_id, required_tokens, at)
 
     async def _estimate_load_footprint(self, state: "ModelState", backend: Any) -> tuple[int, bool]:
         """Pre-load VRAM estimate (MB) plus whether it is a hand-validated
@@ -3130,7 +2941,7 @@ class ModelManager:
             await _measure_process_ram_mb(worker_info.pid) if not actual_gpu_indices else 0
         )
         state.capabilities = capabilities
-        await self._share_capabilities_with_base(state)
+        await self.catalog._share_capabilities_with_base(state)
         state.status = ModelStatus.LOADED
         state.live_context = self._initial_live_context(state, backend)
         self._live_context_unsupported.discard(state.model_id)
@@ -3530,7 +3341,7 @@ class ModelManager:
                 else:
                     self._background_only.discard(model_id)
                 await self._publish_event(model_id, "status_changed")
-                self._notify_event_listeners("load", state)
+                self.catalog._notify_event_listeners("load", state)
                 logger.info(
                     "model_loaded",
                     model_id=model_id,
@@ -4073,7 +3884,7 @@ class ModelManager:
                 and bool(other.current_gpu)
                 and mid not in self._load_in_progress
                 and self.inflight_count(mid) == 0
-                and self.inflight_count(self._canonical_runtime_model_id(mid)) == 0
+                and self.inflight_count(self.catalog.canonical_id(mid)) == 0
             )
 
         try:
@@ -5056,36 +4867,7 @@ class ModelManager:
     def runtime_transition(self, model_id: str) -> str | None:
         """Return the elastic transition for a canonical or derived id."""
 
-        return self._runtime_transitions.get(self._canonical_runtime_model_id(model_id))
-
-    def _canonical_runtime_model_id(self, model_id: str) -> str:
-        """Resolve a derived worker id without corrupting GGUF ``repo::file`` ids."""
-
-        persisted = [
-            candidate
-            for candidate in self._persisted_model_ids
-            if model_id == candidate or model_id.startswith(f"{candidate}::")
-        ]
-        if persisted:
-            return max(persisted, key=len)
-
-        def _is_base(candidate: ModelState) -> bool:
-            runtime = (
-                candidate.extra_config.get("_runtime")
-                if isinstance(candidate.extra_config, dict)
-                else None
-            )
-            return not isinstance(runtime, dict)
-
-        configured = [
-            candidate.model_id
-            for candidate in self._states.values()
-            if _is_base(candidate)
-            and (model_id == candidate.model_id or model_id.startswith(f"{candidate.model_id}::"))
-        ]
-        if configured:
-            return max(configured, key=len)
-        return strip_worker_suffix(model_id)
+        return self._runtime_transitions.get(self.catalog.canonical_id(model_id))
 
     async def cancel_load(self, model_id: str) -> list[str]:
         """Cancel active loads for a canonical model and all its variants.
@@ -5096,11 +4878,11 @@ class ModelManager:
         the coroutine's back.
         """
 
-        base_id = self._canonical_runtime_model_id(model_id)
+        base_id = self.catalog.canonical_id(model_id)
         target_ids = [
             worker_id
             for worker_id, state in self._states.items()
-            if (worker_id == model_id or self._canonical_runtime_model_id(worker_id) == base_id)
+            if (worker_id == model_id or self.catalog.canonical_id(worker_id) == base_id)
             and state.status == ModelStatus.LOADING
         ]
         current_task = asyncio.current_task()
@@ -5588,7 +5370,7 @@ class ModelManager:
             if context <= 0:
                 return
             await observed_vram.record_curve_point(
-                self._canonical_runtime_model_id(model_id),
+                self.catalog.canonical_id(model_id),
                 key=observed_vram.curve_key(llama, gpus),
                 context_tokens=context,
                 total_mb=int(sum(per_gpu_mb.values())),
@@ -6645,10 +6427,10 @@ class ModelManager:
     async def downsize_runtime(self, model_id: str) -> str:
         """Restore an idle multi-GPU derived runtime to its default preset."""
 
-        base_id = self._canonical_runtime_model_id(model_id)
+        base_id = self.catalog.canonical_id(model_id)
         candidates: list[ModelState] = []
         for state in self._states.values():
-            if self._canonical_runtime_model_id(state.model_id) != base_id:
+            if self.catalog.canonical_id(state.model_id) != base_id:
                 continue
             runtime = (
                 state.extra_config.get("_runtime") if isinstance(state.extra_config, dict) else None
@@ -6703,13 +6485,13 @@ class ModelManager:
             # every currently-loaded derived sibling instead of just the
             # canonical key — "unload this model" should mean exactly that,
             # regardless of which preset(s) happen to be resident.
-            if self._canonical_runtime_model_id(model_id) == model_id:
+            if self.catalog.canonical_id(model_id) == model_id:
                 derived_loaded = [
                     sibling_id
                     for sibling_id, sibling in self._states.items()
                     if sibling.status == ModelStatus.LOADED
                     and sibling_id != model_id
-                    and self._canonical_runtime_model_id(sibling_id) == model_id
+                    and self.catalog.canonical_id(sibling_id) == model_id
                 ]
                 for sibling_id in derived_loaded:
                     await self.unload(sibling_id, reason=reason)
@@ -6868,7 +6650,7 @@ class ModelManager:
             state.worker_info = None
             state.loaded_at = None
             await self._publish_event(model_id, "status_changed")
-            self._notify_event_listeners("unload", state)
+            self.catalog._notify_event_listeners("unload", state)
             logger.info("model_unloaded", model_id=model_id, reason=reason)
             if churn["loaded_at"] is not None:
                 from ocabra.core.model_churn import record_unload
@@ -6991,7 +6773,7 @@ class ModelManager:
         base_id = (
             str(runtime.get("base_model_id"))
             if isinstance(runtime, dict) and runtime.get("base_model_id")
-            else self._canonical_runtime_model_id(model_id)
+            else self.catalog.canonical_id(model_id)
         )
         self._runtime_transitions[base_id] = "downsizing"
         try:
@@ -7282,7 +7064,7 @@ class ModelManager:
                 if effective > default_context and restore_default and not self.is_busy(model_id):
                     loaded_at = state.loaded_at or now
                     residence_s = (now - loaded_at).total_seconds()
-                    last_large = self._parse_datetime(runtime.get("last_large_request_at"))
+                    last_large = self.catalog._parse_datetime(runtime.get("last_large_request_at"))
                     demand_anchor = last_large or loaded_at
                     grace_s = max(0, int(runtime.get("downgrade_grace_seconds", 600)))
                     min_residence_s = max(0, int(runtime.get("minimum_residency_seconds", 120)))
@@ -7339,75 +7121,9 @@ class ModelManager:
                     model_id=model_id,
                 )
 
-    async def _extract_llama_cpp_fingerprint(
-        self, model_id: str, extra_config: dict
-    ) -> tuple[int | None, int | None, int | None]:
-        """Extract ``(vocab_size, bos_id, eos_id)`` from the GGUF for a llama.cpp model.
-
-        Best-effort: any error (backend unavailable, file missing, malformed
-        GGUF) returns ``(None, None, None)`` without raising. The values are
-        used to populate the ``model_configs`` row at registration time so the
-        ``GET /ocabra/models/{id}/speculative-candidates`` endpoint can match
-        compatible draft models without requiring the user to load anything.
-        """
-        from ocabra.registry.local_scanner import parse_gguf_tokenizer_fingerprint
-
-        try:
-            backend = await self._worker_pool.get_backend("llama_cpp")
-        except Exception:
-            return (None, None, None)
-        resolver = getattr(backend, "_resolve_model_file", None)
-        if not callable(resolver):
-            return (None, None, None)
-        try:
-            path = await asyncio.to_thread(resolver, model_id, extra_config)
-        except Exception:
-            return (None, None, None)
-        try:
-            return await asyncio.to_thread(parse_gguf_tokenizer_fingerprint, path)
-        except Exception:
-            return (None, None, None)
-
     async def refresh_tokenizer_fingerprints(self) -> dict[str, int]:
-        """Backfill ``vocab_size``/``bos_id``/``eos_id`` for existing llama.cpp models.
-
-        Iterates over registered ``llama_cpp`` model_configs, parses the GGUF
-        header and writes the fingerprint columns. Returns a summary
-        ``{updated: int, skipped: int, missing: int}``.
-        """
-        updated = 0
-        skipped = 0
-        missing = 0
-        async with database.AsyncSessionLocal() as session:
-            from sqlalchemy import select, update
-
-            rows = (
-                (
-                    await session.execute(
-                        select(ModelConfig).where(ModelConfig.backend_type.in_(LLAMA_CPP_FAMILY))
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            for row in rows:
-                vocab, bos, eos = await self._extract_llama_cpp_fingerprint(
-                    row.model_id, row.extra_config or {}
-                )
-                if vocab is None and bos is None and eos is None:
-                    missing += 1
-                    continue
-                if row.vocab_size == vocab and row.bos_id == bos and row.eos_id == eos:
-                    skipped += 1
-                    continue
-                await session.execute(
-                    update(ModelConfig)
-                    .where(ModelConfig.model_id == row.model_id)
-                    .values(vocab_size=vocab, bos_id=bos, eos_id=eos)
-                )
-                updated += 1
-            await session.commit()
-        return {"updated": updated, "skipped": skipped, "missing": missing}
+        """Ver :meth:`ModelCatalog.refresh_tokenizer_fingerprints`."""
+        return await self.catalog.refresh_tokenizer_fingerprints()
 
     @staticmethod
     def _resolve_keep_alive_seconds(state: "ModelState", global_default: int) -> int:
@@ -7434,55 +7150,24 @@ class ModelManager:
         return int(global_default)
 
     def default_backend_of(self, model_key: str | None) -> str | None:
-        """Backend that serves ``model_key``'s public name (None if unknown)."""
-        return self._default_backends.get(model_key) if model_key else None
+        """Ver :meth:`ModelCatalog.default_backend_of`."""
+        return self.catalog.default_backend_of(model_key)
 
     def note_default_backend(self, model_key: str, backend: str) -> None:
-        self._default_backends[model_key] = backend
+        """Ver :meth:`ModelCatalog.note_default_backend`."""
+        return self.catalog.note_default_backend(model_key, backend)
 
     def is_default_deployment(self, state: "ModelState") -> bool:
-        """True for the deployment that serves its model's public name.
-
-        States without a model (in-memory Ollama inventory, derived workers)
-        count as default so legacy resolution keeps treating them as before.
-        """
-        default = self.default_backend_of(state.model_key)
-        return default is None or default == state.backend_type
+        """Ver :meth:`ModelCatalog.is_default_deployment`."""
+        return self.catalog.is_default_deployment(state)
 
     async def get_state(self, model_id: str) -> "ModelState | None":
-        return self._states.get(model_id)
+        """Ver :meth:`ModelCatalog.get_state`."""
+        return await self.catalog.get_state(model_id)
 
     async def list_states(self, *, include_derived: bool = False) -> list["ModelState"]:
-        """Return the registered ModelState list.
-
-        Derived workers (created by ``_ensure_worker_loaded`` for profiles
-        with non-empty ``load_overrides``) would surface in the model list as
-        phantom ``(override)`` entries. Se reconocen por su id
-        ``<canonico>::<hash>`` — ``_canonical_runtime_model_id`` lo resuelve
-        sin confundirse con los ids GGUF ``repo::fichero``, que llevan ``::``
-        y no son derivados.
-
-        Callers that render the user-facing model catalog pass the default
-        ``include_derived=False``; the scheduler / eviction watchdog / stats
-        code paths that need the full picture pass ``True``.
-        """
-        if include_derived:
-            return list(self._states.values())
-        return [
-            state
-            for state in self._states.values()
-            # Tener fila en ``model_configs`` implica ser canonico.
-            if state.model_id in self._persisted_model_ids
-            # Y un estado sin fila tampoco es derivado si su id ya es el
-            # canonico. El filtro usaba solo ``_persisted_model_ids``, que
-            # significa "esta en la base de datos", no "no es derivado": por
-            # eso los modelos que ``sync_ollama_models`` descubre instalados en
-            # Ollama pero sin registrar en oCabra se caian del listado. El
-            # endpoint GET /ocabra/models sincroniza el inventario y acto
-            # seguido llamaba a list_states(), que descartaba justo lo que la
-            # sincronizacion acababa de anadir.
-            or self._canonical_runtime_model_id(state.model_id) == state.model_id
-        ]
+        """Ver :meth:`ModelCatalog.list_states`."""
+        return await self.catalog.list_states(include_derived=include_derived)
 
     async def sync_ollama_models(self, model_ids: list[str]) -> int:
         """Ensure native Ollama models are present in the internal inventory."""
@@ -7672,9 +7357,9 @@ class ModelManager:
             if not state:
                 continue
             if state.status == ModelStatus.LOADED:
-                self._notify_event_listeners("load", state)
+                self.catalog._notify_event_listeners("load", state)
             elif state.status == ModelStatus.UNLOADED:
-                self._notify_event_listeners("unload", state)
+                self.catalog._notify_event_listeners("unload", state)
 
         return added
 
@@ -7693,335 +7378,32 @@ class ModelManager:
         model_key: str | None = None,
         artifact: dict | None = None,
     ) -> "ModelState":
-        """Register a model with ModelManager.
-
-        A persisted model is a *deployment* (``<backend>/<model_key>``) of a
-        logical model; the ``models`` row is created on the fly when the key
-        is new, with this backend as its default. ``model_key`` defaults to
-        the id without the backend prefix. Without an explicit ``artifact``,
-        one is derived from the legacy ``model_path``-style keys in
-        ``extra_config`` (which are then not persisted: the artifact owns them).
-
-        ``persist=True`` (default) writes a row to ``model_configs`` and
-        marks the model as user-visible in ``/v1/models``. ``persist=False``
-        keeps the state in memory only — used for derived workers created
-        by ``_ensure_worker_loaded`` when a profile carries non-empty
-        ``load_overrides``: the base ``model_config`` already covers the
-        weights on disk, and the override tag lives on the profile, so a
-        second DB row would just clutter the model list and the estimator.
-        """
-        normalized_model_id, backend_model_id = normalize_model_ref(backend_type, model_id)
-        if isinstance(extra_config, dict) and persist:
-            extra_config = normalize_case(extra_config, prefer="camel")[0]
-        if backend_model_id_override:
-            backend_model_id = str(backend_model_id_override)
-        normalized_backend = str(backend_type or "").strip().lower()
-
-        adopt: ModelState | None = None
-        if normalized_model_id in self._states:
-            if not persist or normalized_model_id in self._persisted_model_ids:
-                return self._states[normalized_model_id]
-            # In memory only (an Ollama tag seen by the inventory sync, ...):
-            # registering it must persist it. Returning the memory-only state
-            # answered 200 and wrote nothing, so the model had no logical
-            # model nor public profile, and a deployment added on its backend
-            # vanished (inkling-2-mini on ollama, 2026-11-21).
-            adopt = self._states[normalized_model_id]
-
-        # Derived workers (``<id>::<hash>``, per-profile load overrides) inherit
-        # the base deployment's model and artifact so loads re-resolve paths.
-        derived_base = (
-            self._states.get(strip_worker_suffix(normalized_model_id))
-            if is_derived_worker_key(normalized_model_id)
-            else None
-        )
-        if model_key is None:
-            if derived_base is not None:
-                model_key = derived_base.model_key
-            elif persist:
-                model_key = normalized_model_id.split("/", 1)[1]
-        if artifact is None:
-            if derived_base is not None:
-                artifact = derived_base.artifact
-            elif persist:
-                artifact = model_artifacts.artifact_from_legacy_extra(
-                    normalized_backend, backend_model_id, extra_config
-                )
-        persisted_extra = (
-            model_artifacts.strip_derived(normalized_backend, extra_config)
-            if persist and artifact
-            else extra_config
-        )
-        if not backend_model_id_override:
-            backend_model_id = model_artifacts.backend_ref(artifact, backend_model_id)
-
-        # Sprint 17.4 — extract GGUF tokenizer fingerprint at registration time
-        # so /speculative-candidates can match draft↔target models without
-        # waiting for the first load. Best-effort: failures yield (None,None,None).
-        vocab_size = bos_id = eos_id = None
-        if is_llama_cpp_family(normalized_backend):
-            vocab_size, bos_id, eos_id = await self._extract_llama_cpp_fingerprint(
-                normalized_model_id, extra_config or {}
-            )
-
-        if persist:
-            from sqlalchemy.dialects.postgresql import insert as pg_insert
-
-            async with database.AsyncSessionLocal() as session:
-                await session.execute(
-                    pg_insert(LogicalModel)
-                    .values(
-                        model_key=model_key,
-                        display_name=display_name or backend_model_id,
-                        default_backend=normalized_backend,
-                    )
-                    .on_conflict_do_nothing(index_elements=["model_key"])
-                )
-                self._default_backends.setdefault(
-                    model_key,
-                    await session.scalar(
-                        sa.select(LogicalModel.default_backend).where(
-                            LogicalModel.model_key == model_key
-                        )
-                    )
-                    or normalized_backend,
-                )
-                cfg = ModelConfig(
-                    model_id=normalized_model_id,
-                    model_key=model_key,
-                    artifact=artifact,
-                    display_name=display_name or backend_model_id,
-                    backend_type=normalized_backend,
-                    load_policy=load_policy,
-                    pin_permanent=pin_permanent,
-                    preferred_gpu=preferred_gpu,
-                    extra_config=persisted_extra,
-                    vocab_size=vocab_size,
-                    bos_id=bos_id,
-                    eos_id=eos_id,
-                    # REF-20: keep the promoted columns in sync with extra_config.
-                    **promoted_columns_from_extra_config(persisted_extra, normalized_backend),
-                )
-                session.add(cfg)
-                await session.commit()
-
-        state = ModelState(
-            model_id=normalized_model_id,
-            backend_model_id=backend_model_id,
+        """Ver :meth:`ModelCatalog.add_model`."""
+        return await self.catalog.add_model(
+            model_id,
+            backend_type,
+            display_name,
+            load_policy,
+            pin_permanent,
+            preferred_gpu,
+            extra_config,
+            persist=persist,
+            backend_model_id_override=backend_model_id_override,
             model_key=model_key,
             artifact=artifact,
-            display_name=display_name or backend_model_id,
-            backend_type=normalized_backend,
-            load_policy=LoadPolicy(load_policy),
-            pin_permanent=pin_permanent,
-            preferred_gpu=preferred_gpu,
-            extra_config=(
-                self._derived_extra_config(normalized_backend, artifact, persisted_extra)
-                if persist
-                else extra_config or {}
-            ),
         )
-        # The membership check at the top of this method is not enough to
-        # make registration race-safe: it runs before the awaits above
-        # (fingerprint extraction, DB persist), so two concurrent calls for
-        # the same derived worker key (e.g. two requests racing to create
-        # ``llama_cpp/qwen3.8-27b::<hash>``) can both pass it and both reach
-        # here. Without a re-check, the second writer clobbers the first
-        # one's ModelState *and* its asyncio.Lock — a load already running
-        # on the first object keeps mutating it, but ``get_state`` (and the
-        # next ``_load_model`` call, which gets a brand new unlocked Lock)
-        # can no longer see it, so the real worker loads successfully onto
-        # an orphaned state object while everything else believes the model
-        # was never loaded. Reproduced live 2026-10-26: qwen3.8:27b's own
-        # VRAM lock ended up blocking its own future admissions forever.
-        # setdefault makes the actual insert atomic: whoever loses adopts
-        # the winner's objects instead of overwriting them.
-        existing = self._states.setdefault(normalized_model_id, state)
-        if existing is not state:
-            if existing is adopt and persist:
-                # Keep the live object (its status, worker and lock) and give
-                # it what the registration persisted.
-                for name in (
-                    "backend_model_id",
-                    "model_key",
-                    "artifact",
-                    "display_name",
-                    "load_policy",
-                    "pin_permanent",
-                    "preferred_gpu",
-                    "extra_config",
-                ):
-                    setattr(existing, name, getattr(state, name))
-                self._persisted_model_ids.add(normalized_model_id)
-                self._notify_event_listeners("register", existing)
-            return existing
-        self._load_locks.setdefault(normalized_model_id, asyncio.Lock())
-        if persist:
-            self._persisted_model_ids.add(normalized_model_id)
-        self._notify_event_listeners("register", state)
-        return state
 
     async def set_registry_metadata(self, model_id: str, metadata: dict) -> bool:
-        """Merge ``metadata`` under ``extra_config['registry_metadata']``.
-
-        Returns True if the model was found and updated.
-        """
-        state = self._states.get(model_id)
-        if not state:
-            return False
-        if state.model_key and model_id in self._persisted_model_ids:
-            # Upstream metadata belongs to the logical model, not to one of
-            # its deployments; extra_config only mirrors it in memory.
-            async with database.AsyncSessionLocal() as session:
-                await session.execute(
-                    sa.update(LogicalModel)
-                    .where(LogicalModel.model_key == state.model_key)
-                    .values(registry_metadata=metadata)
-                )
-                await session.commit()
-            for other in self._states.values():
-                if other.model_key == state.model_key:
-                    other.extra_config = {
-                        **(other.extra_config or {}),
-                        "registry_metadata": metadata,
-                    }
-        else:
-            existing = state.extra_config if isinstance(state.extra_config, dict) else {}
-            await self.update_config(
-                model_id, {"extra_config": {**existing, "registry_metadata": metadata}}
-            )
-        await self._publish_event(model_id, "metadata_updated")
-        return True
+        """Ver :meth:`ModelCatalog.set_registry_metadata`."""
+        return await self.catalog.set_registry_metadata(model_id, metadata)
 
     async def update_config(self, model_id: str, patch: dict) -> "ModelState":
-        state = self._states.get(model_id)
-        if not state:
-            raise KeyError(f"Model '{model_id}' not found")
-
-        allowed_fields = {
-            "display_name",
-            "load_policy",
-            "pin_permanent",
-            "preferred_gpu",
-            "extra_config",
-        }
-        unsupported_fields = sorted(set(patch) - allowed_fields)
-        if unsupported_fields:
-            raise ValueError("Unsupported model config fields: " + ", ".join(unsupported_fields))
-        if isinstance(patch.get("extra_config"), dict):
-            # One spelling per key (snake_case). In an incoming edit the
-            # camelCase twin is what the UI form just wrote, so it wins.
-            patch = {
-                **patch,
-                "extra_config": normalize_case(patch["extra_config"], prefer="camel")[0],
-            }
-
-        # The extra_config patch, computed once and merged the same way into
-        # the database row and into memory. They used to differ: the row got
-        # the patch stripped of derived paths and registry_metadata, memory the
-        # raw one, so a UI round-trip wrote stale registry_metadata (or a
-        # path) into memory that the database never had, and the two only
-        # agreed again after a restart.
-        raw_extra: dict | None = None
-        extra_patch: dict | None = None
-        if "extra_config" in patch:
-            raw_extra = patch["extra_config"] or {}
-            extra_patch = raw_extra
-            if state.artifact:
-                # The UI round-trips what GET returned, derived paths and
-                # registry metadata included; those are owned by the artifact /
-                # the model row, never by extra_config.
-                extra_patch = model_artifacts.strip_derived(state.backend_type, raw_extra) or {}
-                extra_patch = {k: v for k, v in extra_patch.items() if k != "registry_metadata"}
-
-        if model_id in self._persisted_model_ids:
-            async with database.AsyncSessionLocal() as session:
-                result = await session.execute(
-                    sa.select(ModelConfig).where(ModelConfig.model_id == model_id)
-                )
-                cfg = result.scalar_one_or_none()
-                if cfg:
-                    for key, val in patch.items():
-                        if key == "load_policy":
-                            setattr(cfg, key, LoadPolicy(val).value)
-                        elif key == "preferred_gpu":
-                            setattr(cfg, key, int(val) if val is not None else None)
-                        elif key == "pin_permanent":
-                            setattr(cfg, key, bool(val))
-                        elif key == "extra_config":
-                            existing_extra = (
-                                cfg.extra_config if isinstance(cfg.extra_config, dict) else {}
-                            )
-                            if cfg.artifact:
-                                new_artifact = model_artifacts.apply_path_edits(
-                                    state.backend_type, cfg.artifact, raw_extra, state.extra_config
-                                )
-                                if new_artifact != cfg.artifact:
-                                    cfg.artifact = new_artifact
-                                    state.artifact = new_artifact
-                            setattr(cfg, key, _deep_merge_dicts(existing_extra, extra_patch or {}))
-                        else:
-                            setattr(cfg, key, val)
-                    if "extra_config" in patch:
-                        # REF-20: resync the promoted columns from the merged
-                        # extra_config. Read-only on extra_config (the deep-merge
-                        # above already ran), so the PATCH data-loss fix stands.
-                        for col, value in promoted_columns_from_extra_config(
-                            cfg.extra_config, state.backend_type
-                        ).items():
-                            setattr(cfg, col, value)
-                    await session.commit()
-
-        for key, val in patch.items():
-            if key == "load_policy":
-                setattr(state, key, LoadPolicy(val))
-            elif key == "preferred_gpu":
-                setattr(state, key, int(val) if val is not None else None)
-            elif key == "pin_permanent":
-                setattr(state, key, bool(val))
-            elif key == "extra_config":
-                existing_extra = state.extra_config if isinstance(state.extra_config, dict) else {}
-                merged = _deep_merge_dicts(existing_extra, extra_patch or {})
-                if state.artifact:
-                    # paths always come from the (possibly just edited) artifact
-                    merged = model_artifacts.materialize(
-                        state.backend_type, state.artifact, merged, model_artifacts.ollama_root()
-                    )
-                setattr(state, key, merged)
-            else:
-                setattr(state, key, val)
-
-        return state
+        """Ver :meth:`ModelCatalog.update_config`."""
+        return await self.catalog.update_config(model_id, patch)
 
     async def delete_model(self, model_id: str) -> None:
-        if model_id in self._states and self._states[model_id].status == ModelStatus.LOADED:
-            await self.unload(model_id)
-
-        model_key = self._states[model_id].model_key if model_id in self._states else None
-        async with database.AsyncSessionLocal() as session:
-            await session.execute(sa.delete(ModelConfig).where(ModelConfig.model_id == model_id))
-            if model_key:
-                remaining = await session.scalar(
-                    sa.select(sa.func.count())
-                    .select_from(ModelConfig)
-                    .where(ModelConfig.model_key == model_key)
-                )
-                if not remaining:
-                    await session.execute(
-                        sa.delete(LogicalModel).where(LogicalModel.model_key == model_key)
-                    )
-            await session.commit()
-
-        self._states.pop(model_id, None)
-        self._load_locks.pop(model_id, None)
-        self._persisted_model_ids.discard(model_id)
-        # El estado en Redis no se borraba nunca y esas claves no caducan, asi
-        # que cada modelo eliminado o renombrado dejaba una huerfana para
-        # siempre: el 2026-11-07 habia 94 de 154 claves sin modelo detras, casi
-        # todas del renombrado de backend llama_cpp -> llamacpp_mks. Se borran
-        # tambien las de los workers derivados (``<id>::<hash>``).
-        with suppress(Exception):
-            await delete_keys_with_prefix(f"model:state:{model_id}")
+        """Ver :meth:`ModelCatalog.delete_model`."""
+        return await self.catalog.delete_model(model_id)
 
 
 # ── Capability display resolution ──────────────────────────────────────────

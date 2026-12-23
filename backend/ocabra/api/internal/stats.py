@@ -297,16 +297,14 @@ async def recent_requests(
         all_states = await mm.list_states(include_derived=True)
         slots_by_canonical: dict[str, int] = {}
         for state in all_states:
-            canonical = mm._canonical_runtime_model_id(state.model_id)
+            canonical = mm.catalog.canonical_id(state.model_id)
             p = resolve_worker_slots(state) or 0
             if p > 0:
                 slots_by_canonical[canonical] = max(slots_by_canonical.get(canonical, 0), p)
         # Agrupa índices por canonical (los más viejos primero → procesando).
         grouped: dict[str, list[int]] = {}
         for idx, row in enumerate(in_flight_rows):
-            canonical = mm._canonical_runtime_model_id(
-                row.get("workerKey") or row["modelId"]
-            )
+            canonical = mm.catalog.canonical_id(row.get("workerKey") or row["modelId"])
             grouped.setdefault(canonical, []).append(idx)
         p50_cache: dict[str, float | None] = {}
 

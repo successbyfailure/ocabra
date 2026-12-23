@@ -168,7 +168,7 @@ async def test_pin_policy_loads_on_start(worker_pool):
     with (
         patch("ocabra.core.model_manager.publish", new=AsyncMock()),
         patch("ocabra.core.model_manager.set_key", new=AsyncMock()),
-        patch.object(mm, "_load_configs_from_db", new=AsyncMock()),
+        patch.object(mm.catalog, "_load_configs_from_db", new=AsyncMock()),
     ):
         await add_test_model(mm, load_policy="pin")
         await mm.start()
@@ -184,7 +184,7 @@ async def test_start_does_not_reload_reconciled_pin(worker_pool):
     mm = ModelManager(worker_pool)
 
     with (
-        patch.object(mm, "_load_configs_from_db", new=AsyncMock()),
+        patch.object(mm.catalog, "_load_configs_from_db", new=AsyncMock()),
         patch.object(mm, "_hydrate_last_request_at_from_redis", new=AsyncMock()),
         patch.object(mm, "_reconcile_ollama_state", new=AsyncMock()),
         patch.object(mm, "_load_model", new=AsyncMock()) as load_model,
@@ -205,7 +205,7 @@ async def test_warm_policy_stays_lazy_on_start(worker_pool):
     with (
         patch("ocabra.core.model_manager.publish", new=AsyncMock()),
         patch("ocabra.core.model_manager.set_key", new=AsyncMock()),
-        patch.object(mm, "_load_configs_from_db", new=AsyncMock()),
+        patch.object(mm.catalog, "_load_configs_from_db", new=AsyncMock()),
     ):
         await add_test_model(mm, load_policy="warm")
         await mm.start()
@@ -2868,7 +2868,7 @@ async def test_add_model_concurrent_calls_for_same_derived_key_share_one_state()
         return (None, None, None)
 
     with patch.object(
-        mm, "_extract_llama_cpp_fingerprint", new=AsyncMock(side_effect=_slow_fingerprint)
+        mm.catalog, "_extract_llama_cpp_fingerprint", new=AsyncMock(side_effect=_slow_fingerprint)
     ):
         task_a = asyncio.create_task(
             mm.add_model(model_id=model_id, backend_type="llama_cpp", persist=False)

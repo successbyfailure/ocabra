@@ -286,7 +286,7 @@ async def test_pin_policy_auto_loads_on_start():
     mm = _make_manager()
     p1, p2, p3, p4 = _patch_externals()
     with p1, p2, p3, p4, \
-         patch.object(mm, "_load_configs_from_db", new=AsyncMock()):
+         patch.object(mm.catalog, "_load_configs_from_db", new=AsyncMock()):
         await _add_model(mm, model_id="mock/pinned", load_policy="pin")
         await mm.start()
         # Let background task run
@@ -302,7 +302,7 @@ async def test_warm_policy_does_not_auto_load():
     mm = _make_manager()
     p1, p2, p3, p4 = _patch_externals()
     with p1, p2, p3, p4, \
-         patch.object(mm, "_load_configs_from_db", new=AsyncMock()):
+         patch.object(mm.catalog, "_load_configs_from_db", new=AsyncMock()):
         await _add_model(mm, model_id="mock/warm", load_policy="warm")
         await mm.start()
         await asyncio.sleep(0.05)
@@ -318,7 +318,7 @@ async def test_on_demand_does_not_auto_load():
     mm = _make_manager()
     p1, p2, p3, p4 = _patch_externals()
     with p1, p2, p3, p4, \
-         patch.object(mm, "_load_configs_from_db", new=AsyncMock()):
+         patch.object(mm.catalog, "_load_configs_from_db", new=AsyncMock()):
         await _add_model(mm, model_id="mock/od", load_policy="on_demand")
         await mm.start()
         await asyncio.sleep(0.05)

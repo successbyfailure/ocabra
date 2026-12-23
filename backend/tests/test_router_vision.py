@@ -242,7 +242,7 @@ async def test_el_worker_derivado_comparte_sus_capacidades_con_el_base(monkeypat
     )
     mm._states = {base.model_id: base, derivado.model_id: derivado}
 
-    await mm._share_capabilities_with_base(derivado)
+    await mm.catalog._share_capabilities_with_base(derivado)
 
     caps, fuente = resolve_display_capabilities(base)
     assert fuente == "cached"
@@ -261,7 +261,7 @@ async def test_un_base_cargado_conserva_sus_capacidades(monkeypatch):
     base = _estado("m/x", vision=True, status=ModelStatus.LOADED)
     derivado = _estado("m/x::781a0367a8ba", vision=False, status=ModelStatus.LOADED)
     mm._states = {base.model_id: base, derivado.model_id: derivado}
-    await mm._share_capabilities_with_base(derivado)
+    await mm.catalog._share_capabilities_with_base(derivado)
     assert base.capabilities.vision is True
 
 

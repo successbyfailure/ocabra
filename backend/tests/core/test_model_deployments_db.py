@@ -80,7 +80,7 @@ async def test_deployment_loads_with_backend_ref_and_paths_from_its_artifact(
         await session.commit()
 
     mm = ModelManager(worker_pool=None)
-    await mm._load_configs_from_db()
+    await mm.catalog._load_configs_from_db()
 
     llama = mm._states[f"llamacpp_mks/{KEY}"]
     assert llama.model_key == KEY

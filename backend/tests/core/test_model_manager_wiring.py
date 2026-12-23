@@ -106,8 +106,40 @@ def test_setattr_guard_rejects_moved_methods(monkeypatch):
     assert mm._states == {}
 
 
-def test_moved_is_empty_until_a_piece_moves():
-    assert ModelManager._MOVED == {}
+def test_every_moved_name_points_at_where_it_lives_now():
+    mm = ModelManager(WorkerPool())
+    assert ModelManager._MOVED
+    for name, target in ModelManager._MOVED.items():
+        assert not hasattr(ModelManager, name), name
+        piece, attr = target.split(".")
+        assert callable(getattr(getattr(mm, piece), attr)), target
+        with pytest.raises(AttributeError, match=rf"mm\.{piece}\.{attr}"):
+            setattr(mm, name, AsyncMock())
+
+
+def test_catalog_state_is_aliased_on_the_facade():
+    mm = ModelManager(WorkerPool())
+    for name in ("_states", "_persisted_model_ids", "_default_backends", "_event_listeners"):
+        assert getattr(mm, name) is getattr(mm.catalog, name), name
+        assert name not in vars(mm), name
+    states = {}
+    mm._states = states  # reasignación, como hacen seis tests
+    assert mm.catalog._states is states
+    # El catálogo comparte los colaboradores y los locks por modelo.
+    assert mm.catalog._wiring is mm._wiring
+    assert mm.catalog._load_locks is mm._load_locks
+
+
+@pytest.mark.asyncio
+async def test_catalog_reaches_the_facade_through_late_hooks():
+    """Un test que sustituye ``mm.unload`` o ``mm._persist_state`` sigue
+    interceptando la llamada aunque la haga el catálogo."""
+    mm = ModelManager(WorkerPool())
+    state = ModelState(model_id="mock/m", display_name="m", backend_type="mock")
+    mm._states[state.model_id] = state
+    mm._persist_state = AsyncMock()
+    await mm.touch_last_request_at(state.model_id)
+    mm._persist_state.assert_awaited_once_with(state.model_id)
 
 
 @pytest.mark.asyncio
