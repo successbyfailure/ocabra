@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import os
 import signal
 import sys
@@ -342,6 +343,93 @@ def _read_gpu(index: int) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _apply_power_limit_request(raw: str | bytes) -> int | None:
+    """Apply one ``gpu:set_power_limit`` message, kept inside the GPU's range.
+
+    Returns the limit applied in mW, or ``None`` when the request is refused.
+    Anything that reaches the card has been checked against
+    ``nvmlDeviceGetPowerManagementLimitConstraints``: an in-range request goes
+    through untouched and a finite positive one outside the range is clamped to
+    the nearest bound (the api does not check the range, and its thermal
+    throttle can ask for less than the card's minimum: clamping still lowers
+    the power as far as the card allows, like ``_apply_thermal_caps``). Values
+    that are not a positive finite number, an unknown GPU index or a missing
+    range are refused without touching the card. Never raises: a bad message
+    must not take down the listener.
+    """
+    try:
+        data = json.loads(raw)
+        gpu_index_raw = data["gpu_index"]
+        limit_raw = data["limit_w"]
+    except Exception as exc:
+        logger.warning("power_limit_rejected", reason="malformed_message", error=str(exc))
+        return None
+
+    # bool is an int subclass: ``True`` must not become GPU 1 or 1 W.
+    if isinstance(gpu_index_raw, bool) or not isinstance(gpu_index_raw, int):
+        logger.warning("power_limit_rejected", reason="invalid_gpu_index", gpu=repr(gpu_index_raw))
+        return None
+    if isinstance(limit_raw, bool) or not isinstance(limit_raw, int | float):
+        logger.warning(
+            "power_limit_rejected",
+            reason="not_a_number",
+            gpu=gpu_index_raw,
+            requested_w=repr(limit_raw),
+        )
+        return None
+    limit_w = float(limit_raw)
+    if not math.isfinite(limit_w) or limit_w <= 0:
+        logger.warning(
+            "power_limit_rejected",
+            reason="not_positive_finite",
+            gpu=gpu_index_raw,
+            requested_w=repr(limit_raw),
+        )
+        return None
+    gpu_index = gpu_index_raw
+    try:
+        if gpu_index < 0 or gpu_index >= pynvml.nvmlDeviceGetCount():
+            raise IndexError(gpu_index)
+        handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
+    except Exception as exc:
+        logger.warning("power_limit_rejected", reason="unknown_gpu", gpu=gpu_index, error=str(exc))
+        return None
+    try:
+        min_mw, max_mw = (
+            int(v) for v in pynvml.nvmlDeviceGetPowerManagementLimitConstraints(handle)
+        )
+        if min_mw <= 0 or max_mw < min_mw:
+            raise ValueError(f"bad constraints {min_mw}..{max_mw} mW")
+    except Exception as exc:
+        logger.warning(
+            "power_limit_rejected",
+            reason="range_unavailable",
+            gpu=gpu_index,
+            requested_w=limit_w,
+            error=str(exc),
+        )
+        return None
+
+    requested_mw = int(round(limit_w * 1000))
+    limit_mw = min(max(requested_mw, min_mw), max_mw)
+    if limit_mw != requested_mw:
+        logger.warning(
+            "power_limit_clamped",
+            gpu=gpu_index,
+            requested_w=limit_w,
+            min_w=min_mw / 1000,
+            max_w=max_mw / 1000,
+            applied_w=limit_mw / 1000,
+        )
+    try:
+        pynvml.nvmlDeviceSetPowerManagementLimit(handle, limit_mw)
+    except Exception as exc:
+        logger.error("power_limit_error", gpu=gpu_index, limit_w=limit_mw / 1000, error=str(exc))
+        return None
+    logger.info("power_limit_set", gpu=gpu_index, limit_w=limit_mw / 1000)
+    return limit_mw
+
+
 async def _power_limit_listener() -> None:
     """Subscribe to ``gpu:set_power_limit`` and apply power limits via NVML.
 
@@ -374,13 +462,7 @@ async def _power_limit_listener() -> None:
                     if message is None or message.get("type") != "message":
                         continue
                     try:
-                        data = json.loads(message["data"])
-                        gpu_index = int(data["gpu_index"])
-                        limit_w = float(data["limit_w"])
-                        handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
-                        limit_mw = int(limit_w * 1000)
-                        pynvml.nvmlDeviceSetPowerManagementLimit(handle, limit_mw)
-                        logger.info("power_limit_set", gpu=gpu_index, limit_w=limit_w)
+                        _apply_power_limit_request(message["data"])
                     except Exception as exc:
                         logger.error("power_limit_error", error=str(exc))
             finally:
